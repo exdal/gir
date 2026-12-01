@@ -33,9 +33,13 @@ GirValueId gir_module_lower_export(
     GirModule *module, GirValueId resource, GirValueId access, GirDomainFlag dst_domain
 );
 GirValueId gir_module_lower_return(GirModule *module);
-GirValueId gir_module_lower_label(GirModule *module, GirLabelId label);
-GirValueId gir_module_lower_selection_merge(GirModule *module, GirLabelId merge);
-GirValueId gir_module_lower_branch(GirModule *module, GirLabelId target);
+GirValueId gir_module_lower_label(GirModule *module, GirValueId label);
+GirValueId gir_module_lower_selection_merge(GirModule *module, GirValueId merge);
+GirValueId gir_module_lower_branch(GirModule *module, GirValueId target);
+GirValueId gir_module_lower_branch_conditional(
+    GirModule *module, GirValueId condition, GirValueId merge, GirValueId true_label,
+    GirValueId false_label
+);
 
 static inline u64
 gir_constant_table_hash(const GirConstant constant) {

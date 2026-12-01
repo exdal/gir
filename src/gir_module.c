@@ -210,7 +210,7 @@ gir_module_lower_return(GirModule *module) {
 }
 
 GirValueId
-gir_module_lower_label(GirModule *module, GirLabelId label) {
+gir_module_lower_label(GirModule *module, GirValueId label) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -221,7 +221,7 @@ gir_module_lower_label(GirModule *module, GirLabelId label) {
 }
 
 GirValueId
-gir_module_lower_selection_merge(GirModule *module, GirLabelId merge) {
+gir_module_lower_selection_merge(GirModule *module, GirValueId merge) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -232,12 +232,31 @@ gir_module_lower_selection_merge(GirModule *module, GirLabelId merge) {
 }
 
 GirValueId
-gir_module_lower_branch(GirModule *module, GirLabelId target) {
+gir_module_lower_branch(GirModule *module, GirValueId target) {
     return gir_module_emit(
         module,
         (GirIR){
             .kind = GIR_IR_BRANCH, //
             .branch = {.target = target}
+        }
+    );
+}
+
+GirValueId
+gir_module_lower_branch_conditional(
+    GirModule *module, GirValueId condition, GirValueId merge, GirValueId true_label,
+    GirValueId false_label
+) {
+    return gir_module_emit(
+        module,
+        (GirIR){
+            .kind = GIR_IR_BRANCH_CONDITIONAL, //
+            .branch_conditional = {
+                .condition = condition,
+                .merge = merge,
+                .true_label = true_label,
+                .false_label = false_label
+            }
         }
     );
 }

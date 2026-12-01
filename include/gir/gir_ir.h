@@ -67,12 +67,10 @@ struct GirVariable {
     GirValueId name;
 };
 
-typedef u32 GirLabelId;
-
 typedef struct GirPhiIncoming GirPhiIncoming;
 struct GirPhiIncoming {
     GirValueId value;
-    GirLabelId label;
+    GirValueId label;
 };
 
 typedef struct GirPhi GirPhi;
@@ -83,12 +81,20 @@ struct GirPhi {
 
 typedef struct GirSelectionMerge GirSelectionMerge;
 struct GirSelectionMerge {
-    GirLabelId merge;
+    GirValueId merge;
 };
 
 typedef struct GirBranch GirBranch;
 struct GirBranch {
-    GirLabelId target;
+    GirValueId target;
+};
+
+typedef struct GirBranchConditional GirBranchConditional;
+struct GirBranchConditional {
+    GirValueId condition;
+    GirValueId merge;
+    GirValueId true_label;
+    GirValueId false_label;
 };
 
 typedef enum GirUnderlyingObjectKind GirUnderlyingObjectKind;
@@ -137,6 +143,7 @@ enum GirIRKind {
     GIR_IR_PHI,
     GIR_IR_SELECTION_MERGE,
     GIR_IR_BRANCH,
+    GIR_IR_BRANCH_CONDITIONAL,
 };
 
 typedef struct GirIR GirIR;
@@ -149,10 +156,11 @@ struct GirIR {
         GirIndex index;
         GirVariable variable;
         GirExport export;
-        GirLabelId label;
+        GirValueId label;
         GirPhi phi;
         GirSelectionMerge selection_merge;
         GirBranch branch;
+        GirBranchConditional branch_conditional;
     };
 };
 
