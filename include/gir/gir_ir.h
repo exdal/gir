@@ -5,7 +5,7 @@
 #include "gir/gir_common.h"
 #include "gir/gir_geom.h"
 
-typedef u32 GirValueId;
+typedef u32 GirInstrId;
 typedef u32 GirStringId;
 
 typedef enum GirConstantKind GirConstantKind;
@@ -38,39 +38,41 @@ struct GirConstant {
 
 typedef enum GirType GirType;
 enum GirType {
+    GIR_TYPE_NONE,
     GIR_TYPE_BOOL,
     GIR_TYPE_I32,
     GIR_TYPE_U32,
     GIR_TYPE_I64,
     GIR_TYPE_U64,
+    GIR_TYPE_SIZE,
     GIR_TYPE_EXTENT_2D,
     GIR_TYPE_EXTENT_3D,
 };
 
 typedef struct GirArray GirArray;
 struct GirArray {
-    GirValueId ty;
+    GirInstrId ty;
     u32 elements_len;
-    GirValueId *elements;
+    GirInstrId *elements;
 };
 
 typedef struct GirIndex GirIndex;
 struct GirIndex {
-    GirValueId array;
-    GirValueId index;
+    GirInstrId array;
+    GirInstrId index;
 };
 
 typedef struct GirVariable GirVariable;
 struct GirVariable {
     u32 slot;
     GirType kind;
-    GirValueId name;
+    GirInstrId name;
 };
 
 typedef struct GirPhiIncoming GirPhiIncoming;
 struct GirPhiIncoming {
-    GirValueId value;
-    GirValueId label;
+    GirInstrId value;
+    GirInstrId label;
 };
 
 typedef struct GirPhi GirPhi;
@@ -81,20 +83,20 @@ struct GirPhi {
 
 typedef struct GirSelectionMerge GirSelectionMerge;
 struct GirSelectionMerge {
-    GirValueId merge;
+    GirInstrId merge;
 };
 
 typedef struct GirBranch GirBranch;
 struct GirBranch {
-    GirValueId target;
+    GirInstrId target;
 };
 
 typedef struct GirBranchConditional GirBranchConditional;
 struct GirBranchConditional {
-    GirValueId condition;
-    GirValueId merge;
-    GirValueId true_label;
-    GirValueId false_label;
+    GirInstrId condition;
+    GirInstrId merge;
+    GirInstrId true_label;
+    GirInstrId false_label;
 };
 
 typedef enum GirUnderlyingObjectKind GirUnderlyingObjectKind;
@@ -110,20 +112,20 @@ typedef struct GirUnderlyingObject GirUnderlying;
 struct GirUnderlyingObject {
     GirUnderlyingObjectKind kind;
     union {
-        GirValueId forwards;
-        GirValueId element;
+        GirInstrId forwards;
+        GirInstrId element;
     };
 };
 
 GirUnderlying gir_underlying_base(void);
-GirUnderlying gir_underlying_forwards(GirValueId value);
-GirUnderlying gir_underlying_element(GirValueId value);
+GirUnderlying gir_underlying_forwards(GirInstrId value);
+GirUnderlying gir_underlying_element(GirInstrId value);
 GirUnderlying gir_underlying_none(void);
 
 typedef struct GirExport GirExport;
 struct GirExport {
-    GirValueId resource;
-    GirValueId access;
+    GirInstrId resource;
+    GirInstrId access;
     GirDomainFlag dst_domain;
 };
 
@@ -156,7 +158,7 @@ struct GirIR {
         GirIndex index;
         GirVariable variable;
         GirExport export;
-        GirValueId label;
+        GirInstrId label;
         GirPhi phi;
         GirSelectionMerge selection_merge;
         GirBranch branch;

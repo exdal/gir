@@ -8,7 +8,7 @@ gir_underlying_base(void) {
 }
 
 GirUnderlying
-gir_underlying_forwards(GirValueId value) {
+gir_underlying_forwards(GirInstrId value) {
     return (GirUnderlying){
         .kind = GIR_UNDERLYING_FORWARDS,
         .forwards = value,
@@ -16,7 +16,7 @@ gir_underlying_forwards(GirValueId value) {
 }
 
 GirUnderlying
-gir_underlying_element(GirValueId value) {
+gir_underlying_element(GirInstrId value) {
     return (GirUnderlying){
         .kind = GIR_UNDERLYING_ELEMENT,
         .element = value,
