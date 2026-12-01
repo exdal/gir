@@ -97,6 +97,16 @@ enum GirAccess {
         GIR_ACCESS_HOST_WRITE | GIR_ACCESS_MEMORY_WRITE
 };
 
+typedef enum GirDomainFlag GirDomainFlag;
+enum GirDomainFlag {
+    GIR_DOMAIN_NONE = 0,
+    GIR_DOMAIN_HOST = 1ULL << 0,
+    GIR_DOMAIN_PRESENT = 1ULL << 1,
+    GIR_DOMAIN_GRAPHICS = 1ULL << 2,
+    GIR_DOMAIN_COMPUTE = 1ULL << 3,
+    GIR_DOMAIN_TRANSFER = 1ULL << 4,
+};
+
 typedef enum GirShaderStage GirShaderStage;
 enum GirShaderStage {
     GIR_SHADER_STAGE_VERTEX = 1ULL << 0,

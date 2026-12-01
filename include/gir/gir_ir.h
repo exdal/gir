@@ -91,6 +91,13 @@ struct GirBranch {
     GirLabelId target;
 };
 
+typedef struct GirExport GirExport;
+struct GirExport {
+    GirValueId resource;
+    GirValueId access;
+    GirDomainFlag dst_domain;
+};
+
 typedef enum GirIRKind GirIRKind;
 enum GirIRKind {
     // Base nodes
@@ -99,7 +106,9 @@ enum GirIRKind {
     GIR_IR_ARRAY,
     GIR_IR_INDEX,
     GIR_IR_VARIABLE,
+    GIR_IR_EXPORT,
     // Control flow
+    GIR_IR_RETURN,
     GIR_IR_LABEL,
     GIR_IR_PHI,
     GIR_IR_SELECTION_MERGE,
@@ -114,6 +123,7 @@ struct GirIR {
         GirArray array;
         GirIndex index;
         GirVariable variable;
+        GirExport export;
         GirLabelId label;
         GirPhi phi;
         GirSelectionMerge selection_merge;
