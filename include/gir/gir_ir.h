@@ -91,6 +91,29 @@ struct GirBranch {
     GirLabelId target;
 };
 
+typedef enum GirUnderlyingObjectKind GirUnderlyingObjectKind;
+enum GirUnderlyingObjectKind {
+    GIR_UNDERLYING_BASE,
+    // The instruction passes the same resource on through this operand.
+    GIR_UNDERLYING_FORWARDS,
+    GIR_UNDERLYING_ELEMENT,
+    GIR_UNDERLYING_NONE,
+};
+
+typedef struct GirUnderlyingObject GirUnderlying;
+struct GirUnderlyingObject {
+    GirUnderlyingObjectKind kind;
+    union {
+        GirValueId forwards;
+        GirValueId element;
+    };
+};
+
+GirUnderlying gir_underlying_base(void);
+GirUnderlying gir_underlying_forwards(GirValueId value);
+GirUnderlying gir_underlying_element(GirValueId value);
+GirUnderlying gir_underlying_none(void);
+
 typedef struct GirExport GirExport;
 struct GirExport {
     GirValueId resource;
@@ -130,5 +153,7 @@ struct GirIR {
         GirBranch branch;
     };
 };
+
+GirUnderlying gir_underlying(const GirIR *ir);
 
 #endif
