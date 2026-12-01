@@ -14,6 +14,7 @@ endif()
 
 add_library(gir STATIC
     src/gir_arena.c
+    src/gir_geom.c
     ${GIR_OS_SOURCE}
     )
 target_include_directories(gir PUBLIC include)

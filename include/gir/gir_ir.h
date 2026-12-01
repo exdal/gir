@@ -3,6 +3,7 @@
 
 #include "gir/gir_access.h"
 #include "gir/gir_common.h"
+#include "gir/gir_geom.h"
 
 typedef u32 GirValueId;
 
@@ -14,15 +15,22 @@ enum GirConstantKind {
     GIR_CONST_I64,
     GIR_CONST_U64,
     GIR_CONST_ACCESS,
+    GIR_CONST_EXTENT_2D,
+    GIR_CONST_EXTENT_3D,
 };
 
-typedef union GirConstant GirConstant;
-union GirConstant {
-    i32 i32;
-    u32 u32;
-    i64 i64;
-    u64 u64;
-    GirAccess access;
+typedef struct GirConstant GirConstant;
+struct GirConstant {
+    GirConstantKind kind;
+    union {
+        i32 i32;
+        u32 u32;
+        i64 i64;
+        u64 u64;
+        GirAccess access;
+        GirExtent2D extent2d;
+        GirExtent3D extent3d;
+    };
 };
 
 typedef struct GirArray GirArray;
@@ -62,7 +70,7 @@ struct GirBranch {
     GirLabelId target;
 };
 
-typedef enum GirIrKind GirIRKind;
+typedef enum GirIRKind GirIRKind;
 enum GirIRKind {
     // Base nodes
     GIR_IR_NOOP,
@@ -76,15 +84,18 @@ enum GirIRKind {
     GIR_IR_BRANCH,
 };
 
-typedef union GirIR GirIR;
-union GirIR {
-    GirConstant constant;
-    GirArray array;
-    GirIndex index;
-    GirLabelId label;
-    GirPhi phi;
-    GirSelectionMerge selection_merge;
-    GirBranch branch;
+typedef struct GirIR GirIR;
+struct GirIR {
+    GirIRKind kind;
+    union {
+        GirConstant constant;
+        GirArray array;
+        GirIndex index;
+        GirLabelId label;
+        GirPhi phi;
+        GirSelectionMerge selection_merge;
+        GirBranch branch;
+    };
 };
 
 #endif
