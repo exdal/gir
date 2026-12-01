@@ -1,9 +1,9 @@
 #ifndef GIR_HASH_H
 #define GIR_HASH_H
 
-#include <stdint.h>
-
 #include "gir/gir_common.h"
+
+#include <stdint.h>
 
 typedef struct GirHashSeed GirHashSeed;
 struct GirHashSeed {

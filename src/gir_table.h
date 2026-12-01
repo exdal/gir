@@ -2,6 +2,7 @@
 #define GIR_TABLE_H
 
 #include "gir/gir_common.h"
+#include "gir/gir_config.h"
 #include "gir/gir_ir.h"
 #include "gir_hash.h"
 #include "gir_vec.h"
@@ -67,34 +68,37 @@ gir_table_append(GirTable *table, GIR_BOOL pushed, u64 hash, const void *keys) {
 #define GIR_MAP(K, V)                                                                              \
     struct {                                                                                       \
         GirTable table;                                                                            \
-        GIRVec(K) keys;                                                                            \
-        GIRVec(V) values;                                                                          \
+        K *keys;                                                                                   \
+        V *values;                                                                                 \
     }
 #define GIR_SET(K)                                                                                 \
     struct {                                                                                       \
         GirTable table;                                                                            \
-        GIRVec(K) keys;                                                                            \
+        K *keys;                                                                                   \
     }
 
-#define gir_map_new(map, seed, capacity)                                                           \
-    (gir_table_init(&(map)->table, (seed)),                                                        \
-     gir_vec_new((map)->keys, (capacity)) && gir_vec_new((map)->values, (capacity)))
-#define gir_set_new(set, seed, capacity)                                                           \
-    (gir_table_init(&(set)->table, (seed)), gir_vec_new((set)->keys, (capacity)))
+#define gir_map_new(map, arena)                                                                    \
+    (gir_table_init(&(map)->table, ((GirHashSeed){GIR_HASH_SEED, GIR_HASH_SEED})),                 \
+     gir_vec_new((arena), (map)->keys, GIR_TABLE_MINIMUM) &&                                       \
+         gir_vec_new((arena), (map)->values, GIR_TABLE_MINIMUM))
+#define gir_set_new(set, arena)                                                                    \
+    (gir_table_init(&(set)->table, ((GirHashSeed){GIR_HASH_SEED, GIR_HASH_SEED})),                 \
+     gir_vec_new((arena), (set)->keys, GIR_TABLE_MINIMUM))
 #define gir_map_find(id, map, key, index)                                                          \
     gir_table_find(&(map)->table, id##_table_hash(key), (index))
-#define gir_map_insert(id, map, key, value)                                                        \
+#define gir_map_insert(id, map, arena, key, value)                                                 \
     gir_table_append(&(map)->table,                                                                \
-                     gir_vec_push((map)->keys, (key)) && gir_vec_push((map)->values, (value)),     \
+                     gir_vec_push((arena), (map)->keys, (key)) &&                                  \
+                         gir_vec_push((arena), (map)->values, (value)),                            \
                      id##_table_hash(key), &(map)->keys)
 #define gir_map_delete(map)                                                                        \
     (gir_table_fini(&(map)->table), gir_vec_delete((map)->keys), gir_vec_delete((map)->values))
 #define gir_map_clear(map)                                                                         \
     (gir_table_clear(&(map)->table), gir_vec_clear((map)->keys), gir_vec_clear((map)->values))
 #define gir_set_find gir_map_find
-#define gir_set_insert(id, set, key)                                                               \
-    gir_table_append(&(set)->table, gir_vec_push((set)->keys, (key)), id##_table_hash(key),        \
-                     &(set)->keys)
+#define gir_set_insert(id, set, arena, key)                                                        \
+    gir_table_append(&(set)->table, gir_vec_push((arena), (set)->keys, (key)),                     \
+                     id##_table_hash(key), &(set)->keys)
 #define gir_set_delete(set) (gir_table_fini(&(set)->table), gir_vec_delete((set)->keys))
 #define gir_set_clear(set)  (gir_table_clear(&(set)->table), gir_vec_clear((set)->keys))
 
@@ -109,8 +113,8 @@ gir_u64_table_hash(u64 key) {
 }
 
 static inline u64
-gir_constant_table_hash(const GirConstant *constant) {
-    return gir_hash_bytes(GIR_HASH_SEED, constant, sizeof *constant);
+gir_constant_table_hash(const GirConstant constant) {
+    return gir_hash_bytes(GIR_HASH_SEED, &constant, sizeof constant);
 }
 
 #endif
