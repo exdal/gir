@@ -13,7 +13,4 @@
 // Minimum number of slots a table should start with.
 #define GIR_TABLE_MINIMUM 16
 
-// Ratio of slots to entries above which clearing a table frees the slots.
-#define GIR_TABLE_SHRINK_FACTOR 8
-
 #endif

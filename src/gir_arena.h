@@ -7,11 +7,13 @@
 #define ARENA_HEADER_SIZE 128
 
 #define ARENA_ALLOC(...)                                                                           \
-    arena_alloc(&(ArenaInfo){.reserve_size = GIR_DEFAULT_ARENA_RESERVE,                            \
-                             .commit_size = GIR_DEFAULT_ARENA_COMMIT,                              \
-                             .alloc_file = __FILE__,                                               \
-                             .alloc_file_line = __LINE__,                                          \
-                             __VA_ARGS__})
+    arena_alloc(&(ArenaInfo){                                                                      \
+        .reserve_size = GIR_DEFAULT_ARENA_RESERVE,                                                 \
+        .commit_size = GIR_DEFAULT_ARENA_COMMIT,                                                   \
+        .alloc_file = __FILE__,                                                                    \
+        .alloc_file_line = __LINE__,                                                               \
+        __VA_ARGS__                                                                                \
+    })
 
 typedef struct ArenaInfo ArenaInfo;
 struct ArenaInfo {

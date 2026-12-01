@@ -7,12 +7,12 @@ ColumnLimit: 100
 IndentWidth: 4
 ContinuationIndentWidth: 4
 UseTab: Never
-AlignAfterOpenBracket: Align
+AlignAfterOpenBracket: BlockIndent
 AlignConsecutiveMacros: Consecutive
-BinPackArguments: true
+BinPackArguments: false
 BinPackParameters: BinPack
 AllowAllArgumentsOnNextLine: false
-PenaltyBreakBeforeFirstCallParameter: 1
+PenaltyBreakBeforeFirstCallParameter: 0
 PenaltyExcessCharacter: 100
 
 AlignOperands: Align

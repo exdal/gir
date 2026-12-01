@@ -70,8 +70,12 @@ gir_rect2d_key(GirRect2DSpec spec) {
         GirRect2DRelative rel = spec.data.relative;
         return (GirRect2DKey){
             .kind = 2,
-            .values = {gir_f32_bits(rel.x), gir_f32_bits(rel.y), gir_f32_bits(rel.width),
-                       gir_f32_bits(rel.height)},
+            .values = {
+                gir_f32_bits(rel.x),
+                gir_f32_bits(rel.y),
+                gir_f32_bits(rel.width),
+                gir_f32_bits(rel.height)
+            },
         };
     }
     }

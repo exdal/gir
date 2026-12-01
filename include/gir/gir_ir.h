@@ -126,6 +126,7 @@ enum GirIRKind {
     // Base nodes
     GIR_IR_NOOP,
     GIR_IR_CONST,
+    GIR_IR_TYPE,
     GIR_IR_ARRAY,
     GIR_IR_INDEX,
     GIR_IR_VARIABLE,
@@ -143,6 +144,7 @@ struct GirIR {
     GirIRKind kind;
     union {
         GirConstant constant;
+        GirType type;
         GirArray array;
         GirIndex index;
         GirVariable variable;

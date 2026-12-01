@@ -81,10 +81,12 @@ arena_push(Arena *arena, u64 size, u64 align, GIR_BOOL zero) {
             cmt_size = res_size;
         }
 
-        Arena *new_block = arena_alloc(&(ArenaInfo){.reserve_size = res_size,
-                                                    .commit_size = cmt_size,
-                                                    .alloc_file = arena->alloc_file,
-                                                    .alloc_file_line = arena->alloc_file_line});
+        Arena *new_block = arena_alloc(&(ArenaInfo){
+            .reserve_size = res_size,
+            .commit_size = cmt_size,
+            .alloc_file = arena->alloc_file,
+            .alloc_file_line = arena->alloc_file_line
+        });
 
         size_to_zero = 0;
 

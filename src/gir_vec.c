@@ -26,8 +26,8 @@ gir_vec_new_(Arena *arena, void *vec, usize elem_size, usize capacity) {
     if (capacity > gir_vec_array_limit(elem_size)) {
         gir_vec_panic();
     }
-    GirVecHeader *header = (GirVecHeader *)arena_push(
-        arena, gir_vec_array_bytes(elem_size, capacity), GIR_VEC_ALIGNMENT, (GIR_BOOL)1);
+    GirVecHeader *header = (GirVecHeader *)
+        arena_push(arena, gir_vec_array_bytes(elem_size, capacity), GIR_VEC_ALIGNMENT, (GIR_BOOL)1);
     header->length = 0;
     header->capacity = capacity;
     *(void **)vec = (u8 *)header + GIR_VEC_HEADER_SIZE;
@@ -46,11 +46,14 @@ gir_vec_reserve_(Arena *arena, void *vec, usize elem_size, usize capacity) {
     }
     usize grown = header->capacity < limit / 2 ? header->capacity * 2 : limit;
     grown = GIR_MAX(GIR_MAX(grown, capacity), 8);
-    GirVecHeader *base = (GirVecHeader *)arena_push(arena, gir_vec_array_bytes(elem_size, grown),
-                                                    GIR_VEC_ALIGNMENT, (GIR_BOOL)1);
+    GirVecHeader *base = (GirVecHeader *)
+        arena_push(arena, gir_vec_array_bytes(elem_size, grown), GIR_VEC_ALIGNMENT, (GIR_BOOL)1);
     memcpy(base, header, sizeof *header);
-    memcpy((u8 *)base + GIR_VEC_HEADER_SIZE, (u8 *)header + GIR_VEC_HEADER_SIZE,
-           elem_size * header->length);
+    memcpy(
+        (u8 *)base + GIR_VEC_HEADER_SIZE,
+        (u8 *)header + GIR_VEC_HEADER_SIZE,
+        elem_size * header->length
+    );
     base->capacity = grown;
     *(void **)vec = (u8 *)base + GIR_VEC_HEADER_SIZE;
     return true;

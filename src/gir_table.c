@@ -1,14 +1,14 @@
 #include "gir_table.h"
 
 #include "gir/gir_config.h"
-#include "gir_os.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static const u64 GIR_SIPHASH_START[4] = {0x736f6d6570736575ull, 0x646f72616e646f6dull,
-                                         0x6c7967656e657261ull, 0x7465646279746573ull};
+static const u64 GIR_SIPHASH_START[4] = {
+    0x736f6d6570736575ull, 0x646f72616e646f6dull, 0x6c7967656e657261ull, 0x7465646279746573ull
+};
 
 static u64
 gir_siphash_rotate(u64 value, u32 by) {
@@ -76,22 +76,16 @@ gir_table_place(GirTableSlot *slots, usize capacity, u64 hash, u32 spread, u32 v
 }
 
 GIR_BOOL
-gir_table_insert(GirTable *table, u64 hash, u32 index) {
+gir_table_insert(Arena *arena, GirTable *table, u64 hash, u32 index) {
     if (index == 0xffffffffu) {
-        // The keys vec failed to push; its length underflowed.
         gir_table_panic();
     }
 
     if ((table->count + 1) * 2 > table->capacity) {
         const usize old = table->capacity;
         const usize size = old ? old * 2 : GIR_TABLE_MINIMUM;
-        const u64 page_size = gir_get_system_info()->page_size;
-        const usize reserved = GIR_ALIGN_UP(sizeof(GirTableSlot) * size, page_size);
-        GirTableSlot *slots = (GirTableSlot *)gir_reserve_memory(reserved);
-        if (slots == 0 || !gir_commit_memory(slots, reserved)) {
-            gir_table_panic();
-        }
-        memset(slots, 0, sizeof(GirTableSlot) * size);
+        GirTableSlot *slots = (GirTableSlot *)
+            arena_push(arena, sizeof(GirTableSlot) * size, __alignof__(GirTableSlot), (GIR_BOOL)1);
         usize empty = 0;
         for (; empty < old && table->slots[empty].value != 0; empty++) {}
         for (usize i = 1; i <= old; i++) {
@@ -100,10 +94,6 @@ gir_table_insert(GirTable *table, u64 hash, u32 index) {
                 continue;
             }
             gir_table_place(slots, size, entry->hash, entry->spread, entry->value);
-        }
-
-        if (old != 0) {
-            gir_release_memory(table->slots, GIR_ALIGN_UP(sizeof(GirTableSlot) * old, page_size));
         }
 
         table->slots = slots;
@@ -124,12 +114,6 @@ gir_table_replace(GirTable *table, usize cursor, u32 index) {
 
 void
 gir_table_clear(GirTable *table) {
-    const usize sparse = table->count * GIR_TABLE_SHRINK_FACTOR;
-    if (table->capacity > GIR_TABLE_MINIMUM && table->capacity > sparse) {
-        gir_table_fini(table);
-        return;
-    }
-
     if (table->capacity != 0) {
         memset(table->slots, 0, sizeof(GirTableSlot) * table->capacity);
     }
@@ -138,12 +122,7 @@ gir_table_clear(GirTable *table) {
 }
 
 void
-gir_table_fini(GirTable *table) {
-    if (table->capacity != 0) {
-        const u64 page_size = gir_get_system_info()->page_size;
-        gir_release_memory(table->slots,
-                           GIR_ALIGN_UP(sizeof(GirTableSlot) * table->capacity, page_size));
-    }
-
+gir_table_free(GirTable *table) {
+    // The backing block is arena-owned; memory is reclaimed by arena_clear/arena_release.
     gir_table_init(table, table->seed);
 }
