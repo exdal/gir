@@ -6,6 +6,7 @@
 #include "gir/gir_geom.h"
 
 typedef u32 GirValueId;
+typedef u32 GirStringId;
 
 typedef enum GirConstantKind GirConstantKind;
 enum GirConstantKind {
@@ -17,6 +18,7 @@ enum GirConstantKind {
     GIR_CONST_ACCESS,
     GIR_CONST_EXTENT_2D,
     GIR_CONST_EXTENT_3D,
+    GIR_CONST_STRING,
 };
 
 typedef struct GirConstant GirConstant;
@@ -30,7 +32,19 @@ struct GirConstant {
         GirAccess access;
         GirExtent2D extent2d;
         GirExtent3D extent3d;
+        GirStringId string;
     };
+};
+
+typedef enum GirType GirType;
+enum GirType {
+    GIR_TYPE_BOOL,
+    GIR_TYPE_I32,
+    GIR_TYPE_U32,
+    GIR_TYPE_I64,
+    GIR_TYPE_U64,
+    GIR_TYPE_EXTENT_2D,
+    GIR_TYPE_EXTENT_3D,
 };
 
 typedef struct GirArray GirArray;
@@ -44,6 +58,13 @@ typedef struct GirIndex GirIndex;
 struct GirIndex {
     GirValueId array;
     GirValueId index;
+};
+
+typedef struct GirVariable GirVariable;
+struct GirVariable {
+    u32 slot;
+    GirType kind;
+    GirValueId name;
 };
 
 typedef u32 GirLabelId;
@@ -77,6 +98,7 @@ enum GirIRKind {
     GIR_IR_CONST,
     GIR_IR_ARRAY,
     GIR_IR_INDEX,
+    GIR_IR_VARIABLE,
     // Control flow
     GIR_IR_LABEL,
     GIR_IR_PHI,
@@ -91,6 +113,7 @@ struct GirIR {
         GirConstant constant;
         GirArray array;
         GirIndex index;
+        GirVariable variable;
         GirLabelId label;
         GirPhi phi;
         GirSelectionMerge selection_merge;
