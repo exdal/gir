@@ -1,0 +1,13 @@
+# Build output
+/build/
+compile_commands.json
+
+# Object / library files
+*.o
+*.a
+*.so
+*.d
+
+# Editors
+.vscode/
+.idea/

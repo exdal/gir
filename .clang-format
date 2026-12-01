@@ -1,0 +1,65 @@
+BasedOnStyle: LLVM
+DisableFormat: false
+
+Language: C
+ColumnLimit: 100
+
+IndentWidth: 4
+ContinuationIndentWidth: 4
+UseTab: Never
+AlignAfterOpenBracket: Align
+AlignConsecutiveMacros: Consecutive
+BinPackArguments: true
+BinPackParameters: BinPack
+AllowAllArgumentsOnNextLine: false
+PenaltyBreakBeforeFirstCallParameter: 1
+PenaltyExcessCharacter: 100
+
+AlignOperands: Align
+AlignTrailingComments: true
+SpaceAfterTemplateKeyword: false
+AlwaysBreakAfterReturnType: AllDefinitions
+
+DerivePointerAlignment: false
+PointerAlignment: Right
+SpaceAfterCStyleCast: false
+
+AccessModifierOffset: -4
+
+SpaceBeforeCtorInitializerColon: true
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortBlocksOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: All
+
+BreakBeforeBraces: Custom
+BraceWrapping:
+    AfterControlStatement: Never
+    AfterEnum: false
+    AfterFunction: false
+    AfterStruct: false
+    BeforeElse: false
+    SplitEmptyFunction: false
+    SplitEmptyRecord: false
+    BeforeLambdaBody: true
+
+Cpp11BracedListStyle: true
+SpaceBeforeCpp11BracedList: false
+SpacesInContainerLiterals: false
+
+IncludeBlocks: Regroup
+IncludeCategories:
+    - Regex: '"gir.*'
+      Priority: 1
+    - Regex: '.*\/.*'
+      Priority: 2
+    - Regex: ".*"
+      Priority: 3
+
+MacroBlockBegin: "BEGIN_TEST"
+MacroBlockEnd: "END_TEST"
+CommentPragmas: "^(!|;|>>|~)"
+WhitespaceSensitiveMacros: ["qoShaderModuleCreateInfoGLSL"]
+
+TypenameMacros:
+    - REF
