@@ -47,6 +47,7 @@ enum GirType {
     GIR_TYPE_SIZE,
     GIR_TYPE_EXTENT_2D,
     GIR_TYPE_EXTENT_3D,
+    GIR_TYPE_STRING,
 };
 
 typedef struct GirArray GirArray;
@@ -66,7 +67,7 @@ typedef struct GirVariable GirVariable;
 struct GirVariable {
     u32 slot;
     GirType kind;
-    GirInstrId name;
+    GirStringId name;
 };
 
 typedef struct GirPhiIncoming GirPhiIncoming;

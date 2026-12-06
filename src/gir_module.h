@@ -4,6 +4,8 @@
 #include "gir/gir_ir.h"
 #include "gir_table.h"
 
+#include <string.h>
+
 typedef struct GirModule GirModule;
 struct GirModule {
     Arena *arena;
@@ -11,6 +13,7 @@ struct GirModule {
     GIR_MAP(GirType, GirInstrId) types;
     GIR_VEC(GirIR) instructions;
     GIR_VEC(GirVariable) variables;
+    GIR_SET(char *) strings;
 };
 
 GirModule *gir_module_new(void);
@@ -18,18 +21,21 @@ void gir_module_free(GirModule *module);
 const GirIR *gir_module_get(const GirModule *module, GirInstrId id);
 GirInstrId gir_module_emit(GirModule *module, GirIR ir);
 GirInstrId gir_module_emit_phi(GirModule *module, u32 incoming_len, const GirPhiIncoming *incoming);
+GirStringId gir_module_intern_string(GirModule *module, const char *str);
+const char *gir_module_get_string(const GirModule *module, GirStringId id);
 GirInstrId gir_module_lower_type(GirModule *module, GirType type);
 GirInstrId gir_module_lower_constant(GirModule *module, GirConstant constant);
 GirInstrId gir_module_lower_i32(GirModule *module, i32 value);
 GirInstrId gir_module_lower_u32(GirModule *module, u32 value);
 GirInstrId gir_module_lower_u64(GirModule *module, u64 value);
 GirInstrId gir_module_lower_access(GirModule *module, GirAccess access);
+GirInstrId gir_module_lower_str(GirModule *module, const char *str);
 GirInstrId gir_module_lower_noop(GirModule *module);
 GirInstrId gir_module_lower_array(
     GirModule *module, GirInstrId ty, u32 elements_len, const GirInstrId *elements
 );
 GirInstrId gir_module_lower_index(GirModule *module, GirInstrId array, GirInstrId index);
-GirInstrId gir_module_lower_variable(GirModule *module, u32 slot, GirType kind, GirInstrId name);
+GirInstrId gir_module_lower_variable(GirModule *module, u32 slot, GirType kind, const char *name);
 GirInstrId gir_module_lower_export(
     GirModule *module, GirInstrId resource, GirInstrId access, GirDomainFlag dst_domain
 );
@@ -50,6 +56,11 @@ gir_constant_table_hash(const GirConstant constant) {
 static inline u64
 gir_type_table_hash(GirType type) {
     return (u64)type;
+}
+
+static inline u64
+string_table_hash(const char *str) {
+    return gir_hash_bytes(GIR_HASH_SEED, str, strlen(str) + 1);
 }
 
 #endif

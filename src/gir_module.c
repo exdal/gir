@@ -21,6 +21,7 @@ gir_module_new(void) {
     gir_map_new(&module->types, arena);
     gir_vec_new(arena, module->instructions, GIR_TABLE_MINIMUM);
     gir_vec_new(arena, module->variables, GIR_TABLE_MINIMUM);
+    gir_set_new(&module->strings, arena);
 
     return module;
 }
@@ -59,6 +60,27 @@ gir_module_emit_phi(GirModule *module, u32 incoming_len, const GirPhiIncoming *i
     );
 }
 
+GirStringId
+gir_module_intern_string(GirModule *module, const char *str) {
+    u32 index;
+    if (gir_set_find(string, &module->strings, str, &index)) {
+        return (GirStringId)index;
+    }
+
+    const usize len = strlen(str) + 1;
+    char *copied = push_array(module->arena, char, len);
+    memcpy(copied, str, len);
+
+    const GirStringId id = (GirStringId)gir_vec_length(module->strings.keys);
+    gir_set_insert(string, &module->strings, module->arena, copied);
+    return id;
+}
+
+const char *
+gir_module_get_string(const GirModule *module, GirStringId id) {
+    return module->strings.keys[id];
+}
+
 GirInstrId
 gir_module_lower_type(GirModule *module, GirType type) {
     u32 index;
@@ -73,7 +95,9 @@ gir_module_lower_type(GirModule *module, GirType type) {
             .type = type
         }
     );
+
     gir_map_insert(gir_type, &module->types, module->arena, type, id);
+
     return id;
 }
 
@@ -91,7 +115,9 @@ gir_module_lower_constant(GirModule *module, GirConstant constant) {
             .constant = constant
         }
     );
+
     gir_map_insert(gir_constant, &module->constants, module->arena, constant, id);
+
     return id;
 }
 
@@ -140,6 +166,18 @@ gir_module_lower_access(GirModule *module, GirAccess access) {
 }
 
 GirInstrId
+gir_module_lower_str(GirModule *module, const char *str) {
+    const GirStringId id = gir_module_intern_string(module, str);
+    return gir_module_lower_constant(
+        module,
+        (GirConstant){
+            .kind = GIR_CONST_STRING, //
+            .string = id
+        }
+    );
+}
+
+GirInstrId
 gir_module_lower_noop(GirModule *module) {
     return gir_module_emit(
         module,
@@ -177,9 +215,11 @@ gir_module_lower_index(GirModule *module, GirInstrId array, GirInstrId index) {
 }
 
 GirInstrId
-gir_module_lower_variable(GirModule *module, u32 slot, GirType kind, GirInstrId name) {
-    const GirVariable variable = (GirVariable){.slot = slot, .kind = kind, .name = name};
+gir_module_lower_variable(GirModule *module, u32 slot, GirType kind, const char *name) {
+    const GirStringId name_id = gir_module_intern_string(module, name);
+    const GirVariable variable = (GirVariable){.slot = slot, .kind = kind, .name = name_id};
     gir_vec_push(module->arena, module->variables, variable);
+
     return gir_module_emit(
         module,
         (GirIR){

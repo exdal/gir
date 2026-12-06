@@ -18,6 +18,7 @@ struct GirRuntimeValue {
         usize size;
         GirExtent2D extent2d;
         GirExtent3D extent3d;
+        GirStringId string;
     };
 };
 
