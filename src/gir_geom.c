@@ -54,11 +54,12 @@ gir_rect2d_resolve(GirRect2DSpec spec, GirRect2D area) {
 GirRect2DKey
 gir_rect2d_key(GirRect2DSpec spec) {
     switch (spec.kind) {
-    case GIR_RECT2D_FRAMEBUFFER:
+    case GIR_RECT2D_FRAMEBUFFER: {
         return (GirRect2DKey){
             .kind = 0,
             .values = {0, 0, 0, 0},
         };
+    }
     case GIR_RECT2D_ABSOLUTE: {
         GirRect2D rect = spec.data.absolute.rect;
         return (GirRect2DKey){

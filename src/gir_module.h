@@ -20,6 +20,7 @@ struct GirModule {
 GirModule *gir_module_new(void);
 void gir_module_free(GirModule *module);
 const GirIR *gir_module_get(const GirModule *module, GirInstrId id);
+// Returns NULL for invalid or cyclic value dependencies, duplicate labels, or missing targets.
 GirProgram *gir_module_compile(const GirModule *module, usize roots_len, const GirInstrId *roots);
 GirInstrId gir_module_emit(GirModule *module, GirIR ir);
 GirInstrId gir_module_emit_phi(GirModule *module, u32 incoming_len, const GirPhiIncoming *incoming);

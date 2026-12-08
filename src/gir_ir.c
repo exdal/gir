@@ -41,6 +41,8 @@ gir_underlying(const GirIR *ir) {
     case GIR_IR_PHI:
         return ir->phi.incoming_len > 0 ? gir_underlying_forwards(ir->phi.incoming[0].value)
                                         : gir_underlying_none();
-    default: return gir_underlying_none();
+    default:;
     }
+
+    return gir_underlying_none();
 }

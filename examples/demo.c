@@ -12,6 +12,76 @@ check(int cond, const char *what) {
     return cond;
 }
 
+static int
+check_control_flow(void) {
+    enum { ENTRY = 10, THEN = 20, ELSE = 30, MERGE = 40 };
+    GirModule *module = gir_module_new();
+    const GirInstrId entry = gir_module_lower_label(module, ENTRY);
+    const GirInstrId bool_ty = gir_module_lower_type(module, GIR_TYPE_BOOL);
+    const GirInstrId condition = gir_module_lower_variable(module, 0, GIR_TYPE_BOOL, "condition");
+    const GirInstrId selection = gir_module_lower_selection_merge(module, MERGE);
+    const GirInstrId branch =
+        gir_module_lower_branch_conditional(module, condition, MERGE, THEN, ELSE);
+
+    const GirInstrId then_label = gir_module_lower_label(module, THEN);
+    const GirInstrId ty = gir_module_lower_type(module, GIR_TYPE_U32);
+    const GirInstrId zero = gir_module_lower_u32(module, 0);
+    const GirInstrId one = gir_module_lower_u32(module, 1);
+    const GirInstrId elements[] = {zero, one};
+    const GirInstrId array = gir_module_lower_array(module, ty, 2, elements);
+    const GirInstrId then_value = gir_module_lower_index(module, array, zero);
+    gir_module_lower_noop(module);
+    const GirInstrId then_exit = gir_module_lower_branch(module, MERGE);
+
+    const GirInstrId else_label = gir_module_lower_label(module, ELSE);
+    const GirInstrId else_value = gir_module_lower_index(module, array, one);
+    const GirInstrId else_exit = gir_module_lower_branch(module, MERGE);
+
+    const GirInstrId merge = gir_module_lower_label(module, MERGE);
+    const GirPhiIncoming incoming[] = {{else_value, ELSE}, {then_value, THEN}};
+    const GirInstrId phi = gir_module_emit_phi(module, 2, incoming);
+    const GirInstrId ret = gir_module_lower_return(module);
+
+    GirProgram *program = gir_module_compile(module, 1, &phi);
+    int ok = check(program != GIR_NULLPTR, "compile control flow");
+    if (program) {
+        const GirInstrId expected[] = {
+            ty,
+            zero,
+            one,
+            array,
+            bool_ty,
+            condition,
+            entry,
+            selection,
+            branch,
+            then_label,
+            then_value,
+            then_exit,
+            else_label,
+            else_value,
+            else_exit,
+            merge,
+            phi,
+            ret,
+        };
+        u32 merge_index;
+        ok &= check(
+            program->instructions_len == sizeof expected / sizeof expected[0] &&
+                memcmp(program->instructions, expected, sizeof expected) == 0,
+            "lay out blocks in module order"
+        );
+        ok &= check(
+            gir_program_label_index(program, MERGE, &merge_index) &&
+                program->instructions[merge_index] == merge,
+            "resolve a forward branch target"
+        );
+        gir_program_free(program);
+    }
+    gir_module_free(module);
+    return ok;
+}
+
 int
 main(void) {
     Arena *arena = ARENA_ALLOC();
@@ -61,13 +131,11 @@ main(void) {
     const GirInstrId array = gir_module_lower_array(module, ty, 2, elements);
     const GirInstrId index = gir_module_lower_u32(module, 0);
     const GirInstrId root = gir_module_lower_index(module, array, index);
-    const GirInstrId condition = gir_module_lower_variable(module, 0, GIR_TYPE_BOOL, "condition");
-    gir_module_lower_branch_conditional(module, condition, 0, 1, 2);
     gir_module_lower_noop(module);
     const GirInstrId unused_type = gir_module_lower_type(module, GIR_TYPE_BOOL);
 
     const GirInstrId roots[] = {root, root};
-    const GirInstrId expected[] = {ty, value, array, index, root, condition, unused_type};
+    const GirInstrId expected[] = {ty, value, array, index, root, unused_type};
     GirProgram *program = gir_module_compile(module, 2, roots);
     ok &= check(program != GIR_NULLPTR, "module compile");
     if (program) {
@@ -79,6 +147,8 @@ main(void) {
         gir_program_free(program);
     }
     gir_module_free(module);
+
+    ok &= check_control_flow();
 
     if (ok)
         printf("gir-demo: OK\n");
