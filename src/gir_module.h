@@ -17,6 +17,14 @@ struct GirModule {
     GIR_SET(char *) strings;
 };
 
+typedef struct GirBufferInfo GirBufferInfo;
+struct GirBufferInfo {
+    u64 size;
+    u32 usage;
+    GirMemoryLocation location;
+    const char *name;
+};
+
 GirModule *gir_module_new(void);
 void gir_module_free(GirModule *module);
 const GirIR *gir_module_get(const GirModule *module, GirInstrId id);
@@ -39,6 +47,7 @@ GirInstrId gir_module_lower_array(
 );
 GirInstrId gir_module_lower_index(GirModule *module, GirInstrId array, GirInstrId index);
 GirInstrId gir_module_lower_variable(GirModule *module, u32 slot, GirType kind, const char *name);
+GirInstrId gir_module_transient_buffer(GirModule *module, GirBufferInfo info);
 GirInstrId gir_module_lower_export(
     GirModule *module, GirInstrId resource, GirInstrId access, GirDomainFlag dst_domain
 );

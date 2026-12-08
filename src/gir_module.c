@@ -236,6 +236,28 @@ gir_module_lower_variable(GirModule *module, u32 slot, GirType kind, const char 
 }
 
 GirInstrId
+gir_module_transient_buffer(GirModule *module, GirBufferInfo info) {
+    const GirInstrId size = gir_module_lower_u64(module, info.size);
+    const GirInstrId initial_access = gir_module_lower_access(module, GIR_ACCESS_NONE);
+    const GirStringId name = gir_module_intern_string(module, info.name ? info.name : "");
+    gir_module_lower_type(module, GIR_TYPE_BUFFER);
+
+    return gir_module_emit(
+        module,
+        (GirIR){
+            .kind = GIR_IR_CONSTRUCT_BUFFER,
+            .construct_buffer = {
+                .size = size,
+                .initial_access = initial_access,
+                .name = name,
+                .usage = info.usage,
+                .location = info.location,
+            },
+        }
+    );
+}
+
+GirInstrId
 gir_module_lower_export(
     GirModule *module, GirInstrId resource, GirInstrId access, GirDomainFlag dst_domain
 ) {

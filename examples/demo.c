@@ -13,6 +13,62 @@ check(int cond, const char *what) {
 }
 
 static int
+check_transient_buffer(void) {
+    GirModule *module = gir_module_new();
+    gir_module_lower_label(module, 0);
+    const GirBufferInfo info = {
+        .size = GIR_GB(5),
+        .usage = 0x20,
+        .location = GIR_MEMORY_CPU_TO_GPU,
+        .name = "upload",
+    };
+    const GirInstrId buffer = gir_module_transient_buffer(module, info);
+    const GirInstrId access = gir_module_lower_access(module, GIR_ACCESS_COPY_READ);
+    const GirInstrId root = gir_module_lower_export(module, buffer, access, GIR_DOMAIN_TRANSFER);
+    gir_module_lower_return(module);
+
+    const GirIR *ir = gir_module_get(module, buffer);
+    if (!check(ir->kind == GIR_IR_CONSTRUCT_BUFFER, "emit a buffer construct")) {
+        gir_module_free(module);
+        return false;
+    }
+
+    const GirConstructBuffer *construct = &ir->construct_buffer;
+    int ok = check(
+        gir_underlying(ir).kind == GIR_UNDERLYING_BASE && construct->usage == info.usage &&
+            construct->location == info.location &&
+            strcmp(gir_module_get_string(module, construct->name), info.name) == 0,
+        "lower a transient buffer as its own resource"
+    );
+    const GirIR *size = gir_module_get(module, construct->size);
+    const GirIR *initial_access = gir_module_get(module, construct->initial_access);
+    ok &= check(
+        size->kind == GIR_IR_CONST && size->constant.kind == GIR_CONST_U64 &&
+            size->constant.u64 == info.size && initial_access->kind == GIR_IR_CONST &&
+            initial_access->constant.kind == GIR_CONST_ACCESS &&
+            initial_access->constant.access == GIR_ACCESS_NONE,
+        "lower buffer size and initial access"
+    );
+
+    GirProgram *program = gir_module_compile(module, 1, &root);
+    ok &= check(program != GIR_NULLPTR, "compile transient buffer");
+    if (program) {
+        u32 entry_index;
+        ok &= check(
+            gir_program_label_index(program, 0, &entry_index) && entry_index == 5 &&
+                program->instructions[0] == construct->size &&
+                program->instructions[1] == construct->initial_access &&
+                program->instructions[2] == buffer &&
+                program->instructions[entry_index + 1] == root,
+            "place buffer and its operands in the preamble"
+        );
+        gir_program_free(program);
+    }
+    gir_module_free(module);
+    return ok;
+}
+
+static int
 check_control_flow(void) {
     enum { ENTRY = 10, THEN = 20, ELSE = 30, MERGE = 40 };
     GirModule *module = gir_module_new();
@@ -148,6 +204,7 @@ main(void) {
     }
     gir_module_free(module);
 
+    ok &= check_transient_buffer();
     ok &= check_control_flow();
 
     if (ok)

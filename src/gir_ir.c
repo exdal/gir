@@ -33,6 +33,9 @@ gir_underlying_none(void) {
 GirUnderlying
 gir_underlying(const GirIR *ir) {
     switch (ir->kind) {
+    case GIR_IR_CONSTRUCT_BUFFER: {
+        return gir_underlying_base();
+    }
     case GIR_IR_ARRAY:
         return ir->array.elements_len > 0 ? gir_underlying_element(ir->array.elements[0])
                                           : gir_underlying_none();

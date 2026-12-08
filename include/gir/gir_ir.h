@@ -48,6 +48,23 @@ enum GirType {
     GIR_TYPE_EXTENT_2D,
     GIR_TYPE_EXTENT_3D,
     GIR_TYPE_STRING,
+    GIR_TYPE_BUFFER,
+};
+
+typedef enum GirMemoryLocation GirMemoryLocation;
+enum GirMemoryLocation {
+    GIR_MEMORY_GPU_ONLY,
+    GIR_MEMORY_CPU_TO_GPU,
+    GIR_MEMORY_GPU_TO_CPU,
+};
+
+typedef struct GirConstructBuffer GirConstructBuffer;
+struct GirConstructBuffer {
+    GirInstrId size;
+    GirInstrId initial_access;
+    GirStringId name;
+    u32 usage;
+    GirMemoryLocation location;
 };
 
 typedef struct GirArray GirArray;
@@ -147,6 +164,8 @@ enum GirIRKind {
     GIR_IR_SELECTION_MERGE,
     GIR_IR_BRANCH,
     GIR_IR_BRANCH_CONDITIONAL,
+    // Resources
+    GIR_IR_CONSTRUCT_BUFFER,
 };
 
 typedef struct GirIR GirIR;
@@ -164,6 +183,7 @@ struct GirIR {
         GirSelectionMerge selection_merge;
         GirBranch branch;
         GirBranchConditional branch_conditional;
+        GirConstructBuffer construct_buffer;
     };
 };
 

@@ -51,6 +51,11 @@ gir_compile_operand(const GirIR *ir, usize index, GirInstrId *operand) {
         pair[1] = ir->export.access;
         break;
     }
+    case GIR_IR_CONSTRUCT_BUFFER: {
+        pair[0] = ir->construct_buffer.size;
+        pair[1] = ir->construct_buffer.initial_access;
+        break;
+    }
     case GIR_IR_PHI: {
         if (index < ir->phi.incoming_len) {
             *operand = ir->phi.incoming[index].value;
@@ -176,6 +181,10 @@ gir_compile_is_global(const GirIR *ir, const usize *span_of) {
     case GIR_IR_TYPE:
     case GIR_IR_CONST:
     case GIR_IR_VARIABLE: return true;
+    case GIR_IR_CONSTRUCT_BUFFER: {
+        return span_of[ir->construct_buffer.size] == 0 &&
+               span_of[ir->construct_buffer.initial_access] == 0;
+    }
     case GIR_IR_ARRAY: {
         if (span_of[ir->array.ty] != 0) {
             return false;
