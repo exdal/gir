@@ -67,6 +67,21 @@ struct GirConstructBuffer {
     GirMemoryLocation location;
 };
 
+typedef struct GirBufferCopy GirBufferCopy;
+struct GirBufferCopy {
+    u64 src_offset;
+    u64 dst_offset;
+    u64 size;
+};
+
+typedef struct GirCopyBuffer GirCopyBuffer;
+struct GirCopyBuffer {
+    GirInstrId src;
+    GirInstrId dst;
+    u32 regions_len;
+    const GirBufferCopy *regions;
+};
+
 typedef struct GirArray GirArray;
 struct GirArray {
     GirInstrId ty;
@@ -166,6 +181,8 @@ enum GirIRKind {
     GIR_IR_BRANCH_CONDITIONAL,
     // Resources
     GIR_IR_CONSTRUCT_BUFFER,
+    // Transfer
+    GIR_IR_COPY_BUFFER,
 };
 
 typedef struct GirIR GirIR;
@@ -184,6 +201,7 @@ struct GirIR {
         GirBranch branch;
         GirBranchConditional branch_conditional;
         GirConstructBuffer construct_buffer;
+        GirCopyBuffer copy_buffer;
     };
 };
 

@@ -48,6 +48,10 @@ GirInstrId gir_module_lower_array(
 GirInstrId gir_module_lower_index(GirModule *module, GirInstrId array, GirInstrId index);
 GirInstrId gir_module_lower_variable(GirModule *module, u32 slot, GirType kind, const char *name);
 GirInstrId gir_module_transient_buffer(GirModule *module, GirBufferInfo info);
+// Returns dst when either operand is invalid or all copy regions are empty.
+GirInstrId gir_module_copy_buffer(
+    GirModule *module, GirInstrId src, GirInstrId dst, u32 regions_len, const GirBufferCopy *regions
+);
 GirInstrId gir_module_lower_export(
     GirModule *module, GirInstrId resource, GirInstrId access, GirDomainFlag dst_domain
 );

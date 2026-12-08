@@ -257,6 +257,61 @@ gir_module_transient_buffer(GirModule *module, GirBufferInfo info) {
     );
 }
 
+static GIR_BOOL
+gir_module_is_buffer(const GirModule *module, GirInstrId id) {
+    const usize instructions_len = gir_vec_length(module->instructions);
+    // Each step follows one resource reference. Bound the walk for cyclic input.
+    for (usize remaining = instructions_len; remaining != 0 && id < instructions_len; --remaining) {
+        const GirIR *ir = gir_module_get(module, id);
+        if (ir->kind == GIR_IR_CONSTRUCT_BUFFER || ir->kind == GIR_IR_COPY_BUFFER) {
+            return true;
+        }
+
+        const GirUnderlying underlying = gir_underlying(ir);
+        if (underlying.kind != GIR_UNDERLYING_FORWARDS) {
+            return false;
+        }
+
+        id = underlying.forwards;
+    }
+
+    return false;
+}
+
+GirInstrId
+gir_module_copy_buffer(
+    GirModule *module, GirInstrId src, GirInstrId dst, u32 regions_len, const GirBufferCopy *regions
+) {
+    if (regions_len == 0 || !regions || !gir_module_is_buffer(module, src) ||
+        !gir_module_is_buffer(module, dst)) {
+        return dst;
+    }
+
+    u32 count = 0;
+    for (u32 i = 0; i < regions_len; ++i) {
+        count += regions[i].size != 0;
+    }
+    if (count == 0) {
+        return dst;
+    }
+
+    GirBufferCopy *copied = push_array_no_zero(module->arena, GirBufferCopy, count);
+    u32 next = 0;
+    for (u32 i = 0; i < regions_len; ++i) {
+        if (regions[i].size != 0) {
+            copied[next++] = regions[i];
+        }
+    }
+
+    return gir_module_emit(
+        module,
+        (GirIR){
+            .kind = GIR_IR_COPY_BUFFER,
+            .copy_buffer = {.src = src, .dst = dst, .regions_len = count, .regions = copied},
+        }
+    );
+}
+
 GirInstrId
 gir_module_lower_export(
     GirModule *module, GirInstrId resource, GirInstrId access, GirDomainFlag dst_domain

@@ -56,6 +56,11 @@ gir_compile_operand(const GirIR *ir, usize index, GirInstrId *operand) {
         pair[1] = ir->construct_buffer.initial_access;
         break;
     }
+    case GIR_IR_COPY_BUFFER: {
+        pair[0] = ir->copy_buffer.src;
+        pair[1] = ir->copy_buffer.dst;
+        break;
+    }
     case GIR_IR_PHI: {
         if (index < ir->phi.incoming_len) {
             *operand = ir->phi.incoming[index].value;
