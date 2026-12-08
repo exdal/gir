@@ -2,6 +2,7 @@
 #define GIR_MODULE_H
 
 #include "gir/gir_ir.h"
+#include "gir_program.h"
 #include "gir_table.h"
 
 #include <string.h>
@@ -19,6 +20,7 @@ struct GirModule {
 GirModule *gir_module_new(void);
 void gir_module_free(GirModule *module);
 const GirIR *gir_module_get(const GirModule *module, GirInstrId id);
+GirProgram *gir_module_compile(const GirModule *module, usize roots_len, const GirInstrId *roots);
 GirInstrId gir_module_emit(GirModule *module, GirIR ir);
 GirInstrId gir_module_emit_phi(GirModule *module, u32 incoming_len, const GirPhiIncoming *incoming);
 GirStringId gir_module_intern_string(GirModule *module, const char *str);

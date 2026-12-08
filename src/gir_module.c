@@ -48,8 +48,11 @@ gir_module_emit(GirModule *module, GirIR ir) {
 
 GirInstrId
 gir_module_emit_phi(GirModule *module, u32 incoming_len, const GirPhiIncoming *incoming) {
-    GirPhiIncoming *copied = push_array(module->arena, GirPhiIncoming, incoming_len);
-    memcpy(copied, incoming, sizeof(GirPhiIncoming) * incoming_len);
+    GirPhiIncoming *copied = GIR_NULLPTR;
+    if (incoming_len != 0) {
+        copied = push_array(module->arena, GirPhiIncoming, incoming_len);
+        memcpy(copied, incoming, sizeof(GirPhiIncoming) * incoming_len);
+    }
 
     return gir_module_emit(
         module,
@@ -191,8 +194,11 @@ GirInstrId
 gir_module_lower_array(
     GirModule *module, GirInstrId ty, u32 elements_len, const GirInstrId *elements
 ) {
-    GirInstrId *copied = push_array(module->arena, GirInstrId, elements_len);
-    memcpy(copied, elements, sizeof(GirInstrId) * elements_len);
+    GirInstrId *copied = GIR_NULLPTR;
+    if (elements_len != 0) {
+        copied = push_array(module->arena, GirInstrId, elements_len);
+        memcpy(copied, elements, sizeof(GirInstrId) * elements_len);
+    }
 
     return gir_module_emit(
         module,
