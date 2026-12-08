@@ -39,6 +39,9 @@ gir_underlying(const GirIR *ir) {
     case GIR_IR_COPY_BUFFER: {
         return gir_underlying_forwards(ir->copy_buffer.dst);
     }
+    case GIR_IR_FILL_BUFFER: {
+        return gir_underlying_forwards(ir->fill_buffer.buffer);
+    }
     case GIR_IR_ARRAY:
         return ir->array.elements_len > 0 ? gir_underlying_element(ir->array.elements[0])
                                           : gir_underlying_none();

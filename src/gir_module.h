@@ -52,6 +52,10 @@ GirInstrId gir_module_transient_buffer(GirModule *module, GirBufferInfo info);
 GirInstrId gir_module_copy_buffer(
     GirModule *module, GirInstrId src, GirInstrId dst, u32 regions_len, const GirBufferCopy *regions
 );
+// Use GIR_WHOLE_SIZE to fill from offset to the end of the buffer in 32-bit words.
+// Returns buffer when it does not refer to a buffer resource.
+GirInstrId
+gir_module_fill_buffer(GirModule *module, GirInstrId buffer, u32 data, u64 offset, u64 size);
 GirInstrId gir_module_lower_export(
     GirModule *module, GirInstrId resource, GirInstrId access, GirDomainFlag dst_domain
 );

@@ -26,7 +26,8 @@ enum {
 
 static GIR_BOOL
 gir_compile_operand(const GirIR *ir, usize index, GirInstrId *operand) {
-    GirInstrId pair[2];
+    GirInstrId operands[2];
+    usize operands_len = sizeof operands / sizeof operands[0];
     switch (ir->kind) {
     case GIR_IR_ARRAY: {
         if (index == 0) {
@@ -42,23 +43,28 @@ gir_compile_operand(const GirIR *ir, usize index, GirInstrId *operand) {
         return false;
     }
     case GIR_IR_INDEX: {
-        pair[0] = ir->index.array;
-        pair[1] = ir->index.index;
+        operands[0] = ir->index.array;
+        operands[1] = ir->index.index;
         break;
     }
     case GIR_IR_EXPORT: {
-        pair[0] = ir->export.resource;
-        pair[1] = ir->export.access;
+        operands[0] = ir->export.resource;
+        operands[1] = ir->export.access;
         break;
     }
     case GIR_IR_CONSTRUCT_BUFFER: {
-        pair[0] = ir->construct_buffer.size;
-        pair[1] = ir->construct_buffer.initial_access;
+        operands[0] = ir->construct_buffer.size;
+        operands[1] = ir->construct_buffer.initial_access;
         break;
     }
     case GIR_IR_COPY_BUFFER: {
-        pair[0] = ir->copy_buffer.src;
-        pair[1] = ir->copy_buffer.dst;
+        operands[0] = ir->copy_buffer.src;
+        operands[1] = ir->copy_buffer.dst;
+        break;
+    }
+    case GIR_IR_FILL_BUFFER: {
+        operands[0] = ir->fill_buffer.buffer;
+        operands_len = 1;
         break;
     }
     case GIR_IR_PHI: {
@@ -70,12 +76,9 @@ gir_compile_operand(const GirIR *ir, usize index, GirInstrId *operand) {
         return false;
     }
     case GIR_IR_BRANCH_CONDITIONAL: {
-        if (index == 0) {
-            *operand = ir->branch_conditional.condition;
-            return true;
-        }
-
-        return false;
+        operands[0] = ir->branch_conditional.condition;
+        operands_len = 1;
+        break;
     }
     case GIR_IR_LABEL:
     case GIR_IR_SELECTION_MERGE:
@@ -88,11 +91,11 @@ gir_compile_operand(const GirIR *ir, usize index, GirInstrId *operand) {
     default: return false;
     }
 
-    if (index >= sizeof pair / sizeof pair[0]) {
+    if (index >= operands_len) {
         return false;
     }
 
-    *operand = pair[index];
+    *operand = operands[index];
 
     return true;
 }

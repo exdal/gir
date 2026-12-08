@@ -69,25 +69,39 @@ check_transient_buffer(void) {
 }
 
 static int
-check_buffer_copy(void) {
+check_buffer_transfers(void) {
     GirModule *module = gir_module_new();
     gir_module_lower_label(module, 0);
     const GirInstrId src = gir_module_transient_buffer(module, (GirBufferInfo){.size = GIR_GB(5)});
     const GirInstrId dst = gir_module_transient_buffer(module, (GirBufferInfo){.size = GIR_GB(6)});
+    const GirInstrId whole = gir_module_fill_buffer(module, src, 0, 0, GIR_WHOLE_SIZE);
+    const GirInstrId fill = gir_module_fill_buffer(module, whole, 0xaabbccddu, GIR_GB(4), 16);
     GirBufferCopy regions[] = {
         {.src_offset = GIR_GB(4), .dst_offset = 32, .size = 16},
         {.size = 0},
         {.src_offset = 64, .dst_offset = GIR_GB(5), .size = 32},
     };
-    const GirInstrId copy = gir_module_copy_buffer(module, src, dst, 3, regions);
+    const GirInstrId copy = gir_module_copy_buffer(module, fill, dst, 3, regions);
     const GirInstrId root = gir_module_copy_buffer(module, copy, src, 1, &regions[2]);
     gir_module_lower_return(module);
     regions[0].size = 0;
 
+    const GirIR *whole_ir = gir_module_get(module, whole);
+    const GirIR *fill_ir = gir_module_get(module, fill);
+    const GirUnderlying filled_resource = gir_underlying(fill_ir);
+    int ok = check(
+        whole_ir->kind == GIR_IR_FILL_BUFFER && whole_ir->fill_buffer.buffer == src &&
+            whole_ir->fill_buffer.size == GIR_WHOLE_SIZE && fill_ir->kind == GIR_IR_FILL_BUFFER &&
+            fill_ir->fill_buffer.offset == GIR_GB(4) && fill_ir->fill_buffer.size == 16 &&
+            fill_ir->fill_buffer.data == 0xaabbccddu &&
+            filled_resource.kind == GIR_UNDERLYING_FORWARDS && filled_resource.forwards == whole,
+        "record whole and ranged fills and forward the buffer"
+    );
+
     const GirIR *ir = gir_module_get(module, copy);
     const GirUnderlying resource = gir_underlying(ir);
-    int ok = check(
-        ir->kind == GIR_IR_COPY_BUFFER && ir->copy_buffer.src == src &&
+    ok &= check(
+        ir->kind == GIR_IR_COPY_BUFFER && ir->copy_buffer.src == fill &&
             ir->copy_buffer.dst == dst && ir->copy_buffer.regions_len == 2 &&
             ir->copy_buffer.regions[0].size == 16 &&
             ir->copy_buffer.regions[0].src_offset == GIR_GB(4) &&
@@ -97,14 +111,16 @@ check_buffer_copy(void) {
     );
 
     GirProgram *program = gir_module_compile(module, 1, &root);
-    ok &= check(program != GIR_NULLPTR, "compile chained buffer copies");
+    ok &= check(program != GIR_NULLPTR, "compile chained buffer transfers");
     if (program) {
         u32 entry;
         ok &= check(
-            gir_program_label_index(program, 0, &entry) && program->instructions_len == entry + 4 &&
-                program->instructions[entry + 1] == copy &&
-                program->instructions[entry + 2] == root,
-            "place dependent copies in execution order"
+            gir_program_label_index(program, 0, &entry) && program->instructions_len == entry + 6 &&
+                program->instructions[entry + 1] == whole &&
+                program->instructions[entry + 2] == fill &&
+                program->instructions[entry + 3] == copy &&
+                program->instructions[entry + 4] == root,
+            "place dependent fills and copies in execution order"
         );
         gir_program_free(program);
     }
@@ -249,7 +265,7 @@ main(void) {
     gir_module_free(module);
 
     ok &= check_transient_buffer();
-    ok &= check_buffer_copy();
+    ok &= check_buffer_transfers();
     ok &= check_control_flow();
 
     if (ok)

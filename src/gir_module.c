@@ -263,7 +263,8 @@ gir_module_is_buffer(const GirModule *module, GirInstrId id) {
     // Each step follows one resource reference. Bound the walk for cyclic input.
     for (usize remaining = instructions_len; remaining != 0 && id < instructions_len; --remaining) {
         const GirIR *ir = gir_module_get(module, id);
-        if (ir->kind == GIR_IR_CONSTRUCT_BUFFER || ir->kind == GIR_IR_COPY_BUFFER) {
+        if (ir->kind == GIR_IR_CONSTRUCT_BUFFER || ir->kind == GIR_IR_COPY_BUFFER ||
+            ir->kind == GIR_IR_FILL_BUFFER) {
             return true;
         }
 
@@ -308,6 +309,21 @@ gir_module_copy_buffer(
         (GirIR){
             .kind = GIR_IR_COPY_BUFFER,
             .copy_buffer = {.src = src, .dst = dst, .regions_len = count, .regions = copied},
+        }
+    );
+}
+
+GirInstrId
+gir_module_fill_buffer(GirModule *module, GirInstrId buffer, u32 data, u64 offset, u64 size) {
+    if (!gir_module_is_buffer(module, buffer)) {
+        return buffer;
+    }
+
+    return gir_module_emit(
+        module,
+        (GirIR){
+            .kind = GIR_IR_FILL_BUFFER,
+            .fill_buffer = {.buffer = buffer, .data = data, .offset = offset, .size = size},
         }
     );
 }
