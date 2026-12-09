@@ -3,7 +3,7 @@
 #include <string.h>
 
 static u32
-gir_f32_bits(float f) {
+gir_f32_bits(f32 f) {
     u32 bits;
     memcpy(&bits, &f, sizeof(bits));
     return bits;
@@ -25,7 +25,7 @@ gir_rect2d_absolute(i32 x, i32 y, u32 width, u32 height) {
 }
 
 GirRect2DSpec
-gir_rect2d_relative(float x, float y, float width, float height) {
+gir_rect2d_relative(f32 x, f32 y, f32 width, f32 height) {
     return (GirRect2DSpec){
         .kind = GIR_RECT2D_RELATIVE,
         .data = {.relative = {.x = x, .y = y, .width = width, .height = height}},
@@ -40,10 +40,10 @@ gir_rect2d_resolve(GirRect2DSpec spec, GirRect2D area) {
     case GIR_RECT2D_RELATIVE: {
         GirRect2DRelative rel = spec.data.relative;
         return (GirRect2D){
-            .x = area.x + (i32)((float)area.width * rel.x),
-            .y = area.y + (i32)((float)area.height * rel.y),
-            .width = (u32)((float)area.width * rel.width),
-            .height = (u32)((float)area.height * rel.height),
+            .x = area.x + (i32)((f32)area.width * rel.x),
+            .y = area.y + (i32)((f32)area.height * rel.y),
+            .width = (u32)((f32)area.width * rel.width),
+            .height = (u32)((f32)area.height * rel.height),
         };
     }
     }

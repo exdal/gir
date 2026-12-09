@@ -2,7 +2,7 @@
 #define GIR_ARENA_H
 
 #include "gir/gir_common.h"
-#include "gir/gir_config.h"
+#include "gir_config.h"
 
 #define ARENA_HEADER_SIZE 128
 
@@ -58,8 +58,8 @@ Temp temp_begin(Arena *arena);
 void temp_end(Temp temp);
 
 #define push_array(a, T, c)                                                                        \
-    (T *)arena_push((a), sizeof(T) * (c), (8 > __alignof__(T) ? 8 : __alignof__(T)), (GIR_BOOL)1)
+    (T *)arena_push((a), sizeof(T) * (c), (8 > GIR_ALIGNOF(T) ? 8 : GIR_ALIGNOF(T)), (GIR_BOOL)1)
 #define push_array_no_zero(a, T, c)                                                                \
-    (T *)arena_push((a), sizeof(T) * (c), (8 > __alignof__(T) ? 8 : __alignof__(T)), (GIR_BOOL)0)
+    (T *)arena_push((a), sizeof(T) * (c), (8 > GIR_ALIGNOF(T) ? 8 : GIR_ALIGNOF(T)), (GIR_BOOL)0)
 
 #endif

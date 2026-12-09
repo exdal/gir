@@ -1,4 +1,10 @@
 #ifndef GIR_H
 #define GIR_H
 
+#include "gir/gir_access.h"
+#include "gir/gir_common.h"
+#include "gir/gir_geom.h"
+#include "gir/gir_module.h"
+#include "gir/gir_types.h"
+
 #endif

@@ -17,12 +17,14 @@
 #define GIR_BOOL                           bool
 #define GIR_NULLPTR                        nullptr
 #define GIR_STATIC_ASSERT(condition, name) static_assert(condition, #name)
+#define GIR_ALIGNOF(T)                     alignof(T)
 #else
 #define GIR_BOOL                           _Bool
 #define GIR_NULLPTR                        0L
 #define false                              0
 #define true                               1
 #define GIR_STATIC_ASSERT(condition, name) _Static_assert(condition, #name)
+#define GIR_ALIGNOF(T)                     _Alignof(T)
 #endif
 
 #if defined(__SIZE_TYPE__)
@@ -44,6 +46,8 @@ typedef unsigned short u16;
 typedef unsigned int u32;
 typedef unsigned long long u64;
 typedef GIR_SIZE_TYPE usize;
+typedef float f32;
+typedef double f64;
 
 #define GIR_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define GIR_MAX(a, b) ((a) > (b) ? (a) : (b))

@@ -3,52 +3,43 @@
 
 #include "gir/gir_common.h"
 
-#include <stdint.h>
-
-typedef struct GirHashSeed GirHashSeed;
-struct GirHashSeed {
-    u64 k0;
-    u64 k1;
-};
-
 #define GIR_HASH_SEED 0xcbf29ce484222325ull
 
+// FNV-1a
 static inline u64
-gir_hash_u8(u64 hash, u8 value) {
-    return (hash ^ value) * 0x100000001b3ull;
-}
-
-static inline u64
-gir_hash_u16(u64 hash, u16 value) {
-    return gir_hash_u8(gir_hash_u8(hash, (u8)value), (u8)(value >> 8));
-}
-
-static inline u64
-gir_hash_u32(u64 hash, u32 value) {
-    return gir_hash_u16(gir_hash_u16(hash, (u16)value), (u16)(value >> 16));
-}
-
-static inline u64
-gir_hash_u64(u64 hash, u64 value) {
-    return gir_hash_u32(gir_hash_u32(hash, (u32)value), (u32)(value >> 32));
-}
-
-static inline u64
-gir_hash_bytes(u64 hash, const void *data, usize length) {
-    for (usize i = 0; i < length; i++) {
-        hash = gir_hash_u8(hash, ((const u8 *)data)[i]);
+gir_hash_bytes(u64 hash, const void *data, usize len) {
+    const u8 *bytes = data;
+    for (usize i = 0; i < len; i++) {
+        hash = (hash ^ bytes[i]) * 0x100000001b3ull;
     }
+
     return hash;
 }
 
 static inline u64
-gir_hash_key(const void *key) {
-    return (u64)(uintptr_t)key;
+gir_hash_u64(u64 hash, u64 value) {
+    return gir_hash_bytes(hash, &value, sizeof value);
 }
 
 static inline u64
-gir_hash_pointer(u64 hash, const void *pointer) {
-    return gir_hash_u64(hash, gir_hash_key(pointer));
+gir_hash_str(const char *str) {
+    u64 hash = GIR_HASH_SEED;
+    for (; *str; str++) {
+        hash = (hash ^ (u8)*str) * 0x100000001b3ull;
+    }
+
+    return hash;
+}
+
+// murmur3 finalizer, spreads keys that differ only in low bits
+static inline u64
+gir_hash_mix(u64 x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdull;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ull;
+    x ^= x >> 33;
+    return x;
 }
 
 #endif

@@ -24,12 +24,12 @@ struct GirRect2D {
     u32 height;
 };
 
-typedef enum GirRect2DKind GirRect2DKind;
 enum GirRect2DKind {
     GIR_RECT2D_FRAMEBUFFER,
     GIR_RECT2D_ABSOLUTE,
     GIR_RECT2D_RELATIVE,
 };
+typedef enum GirRect2DKind GirRect2DKind;
 
 typedef struct GirRect2DAbsolute GirRect2DAbsolute;
 struct GirRect2DAbsolute {
@@ -38,10 +38,10 @@ struct GirRect2DAbsolute {
 
 typedef struct GirRect2DRelative GirRect2DRelative;
 struct GirRect2DRelative {
-    float x;
-    float y;
-    float width;
-    float height;
+    f32 x;
+    f32 y;
+    f32 width;
+    f32 height;
 };
 
 typedef struct GirRect2DSpec GirRect2DSpec;
@@ -61,7 +61,7 @@ struct GirRect2DKey {
 
 GirRect2DSpec gir_rect2d_framebuffer(void);
 GirRect2DSpec gir_rect2d_absolute(i32 x, i32 y, u32 width, u32 height);
-GirRect2DSpec gir_rect2d_relative(float x, float y, float width, float height);
+GirRect2DSpec gir_rect2d_relative(f32 x, f32 y, f32 width, f32 height);
 GirRect2D gir_rect2d_resolve(GirRect2DSpec spec, GirRect2D area);
 GirRect2DKey gir_rect2d_key(GirRect2DSpec spec);
 

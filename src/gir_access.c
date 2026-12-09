@@ -1,4 +1,4 @@
-#include "gir/gir_access.h"
+#include "gir_access.h"
 
 #include <stdio.h>
 
@@ -12,81 +12,81 @@ gir_access_writes(GirAccess access) {
     return (access & GIR_ACCESS_WRITES) != 0;
 }
 
-#define GIR_SHADER_STAGE_RAY_TRACING_ALL                                                           \
-    (GIR_SHADER_STAGE_RAYGEN | GIR_SHADER_STAGE_ANY_HIT | GIR_SHADER_STAGE_CLOSEST_HIT |           \
-     GIR_SHADER_STAGE_MISS | GIR_SHADER_STAGE_INTERSECTION | GIR_SHADER_STAGE_CALLABLE)
+typedef struct GirStageAccess GirStageAccess;
+struct GirStageAccess {
+    GirShaderStage stage;
+    GirAccess access;
+};
 
-#define GIR_SHADER_STAGE_BY_STAGE_COVERED                                                          \
-    (GIR_SHADER_STAGE_VERTEX | GIR_SHADER_STAGE_TESSELLATION_CONTROL |                             \
-     GIR_SHADER_STAGE_TESSELLATION_EVALUATION | GIR_SHADER_STAGE_GEOMETRY |                        \
-     GIR_SHADER_STAGE_FRAGMENT | GIR_SHADER_STAGE_COMPUTE | GIR_SHADER_STAGE_RAY_TRACING_ALL)
-
-static enum GirAccess
+static GirAccess
 gir_access_by_shader_stage(
-    GirShaderStage stages, u64 vertex, u64 tessellation_control, u64 tessellation_evaluation,
-    u64 geometry, u64 fragment, u64 compute, u64 ray_tracing, u64 fallback
+    GirShaderStage stages, GirAccess vertex, GirAccess tessellation_control,
+    GirAccess tessellation_evaluation, GirAccess task, GirAccess mesh, GirAccess fragment,
+    GirAccess compute, GirAccess ray_tracing, GirAccess fallback
 ) {
-    enum GirAccess access = 0;
-    if (stages & GIR_SHADER_STAGE_VERTEX)
-        access |= vertex;
-    if (stages & GIR_SHADER_STAGE_TESSELLATION_CONTROL)
-        access |= tessellation_control;
-    if (stages & GIR_SHADER_STAGE_TESSELLATION_EVALUATION)
-        access |= tessellation_evaluation;
-    if (stages & GIR_SHADER_STAGE_GEOMETRY)
-        access |= geometry;
-    if (stages & GIR_SHADER_STAGE_FRAGMENT)
-        access |= fragment;
-    if (stages & GIR_SHADER_STAGE_COMPUTE)
-        access |= compute;
-    if (stages & GIR_SHADER_STAGE_RAY_TRACING_ALL)
-        access |= ray_tracing;
-    if (stages & ~GIR_SHADER_STAGE_BY_STAGE_COVERED)
-        access |= fallback;
+    const GirStageAccess mapped[] = {
+        {GIR_SHADER_STAGE_VERTEX, vertex},
+        {GIR_SHADER_STAGE_TESSELLATION_CONTROL, tessellation_control},
+        {GIR_SHADER_STAGE_TESSELLATION_EVALUATION, tessellation_evaluation},
+        {GIR_SHADER_STAGE_TASK, task},
+        {GIR_SHADER_STAGE_MESH, mesh},
+        {GIR_SHADER_STAGE_FRAGMENT, fragment},
+        {GIR_SHADER_STAGE_COMPUTE, compute},
+        {GIR_SHADER_STAGE_RAY_GENERATION, ray_tracing},
+        {GIR_SHADER_STAGE_ANY_HIT, ray_tracing},
+        {GIR_SHADER_STAGE_CLOSEST_HIT, ray_tracing},
+        {GIR_SHADER_STAGE_MISS, ray_tracing},
+        {GIR_SHADER_STAGE_INTERSECTION, ray_tracing},
+        {GIR_SHADER_STAGE_CALLABLE, ray_tracing},
+    };
 
-    return access;
-}
+    GirAccess access = GIR_ACCESS_EMPTY;
+    u32 covered = GIR_SHADER_STAGE_NONE;
+    for (usize i = 0; i < sizeof mapped / sizeof mapped[0]; ++i) {
+        if ((stages & mapped[i].stage) == mapped[i].stage) {
+            access |= mapped[i].access;
+            covered |= mapped[i].stage;
+        }
+    }
 
-enum GirAccess
-gir_access_sampled_by(GirShaderStage stages) {
-    enum GirAccess access = 0;
-    if (stages & GIR_SHADER_STAGE_VERTEX)
-        access |= GIR_ACCESS_VERTEX_SAMPLED;
-    if (stages & GIR_SHADER_STAGE_TESSELLATION_CONTROL)
-        access |= GIR_ACCESS_TESSELLATION_CONTROL_SAMPLED;
-    if (stages & GIR_SHADER_STAGE_TESSELLATION_EVALUATION)
-        access |= GIR_ACCESS_TESSELLATION_EVALUATION_SAMPLED;
-    if (stages & GIR_SHADER_STAGE_GEOMETRY)
-        access |= GIR_ACCESS_GEOMETRY_SAMPLED;
-    if (stages & GIR_SHADER_STAGE_FRAGMENT)
-        access |= GIR_ACCESS_FRAGMENT_SAMPLED;
-    if (stages & GIR_SHADER_STAGE_COMPUTE)
-        access |= GIR_ACCESS_COMPUTE_SAMPLED;
-    if (stages & GIR_SHADER_STAGE_RAY_TRACING_ALL)
-        access |= GIR_ACCESS_RAY_TRACING_SAMPLED;
-
-    u64 uncovered = stages & ~GIR_SHADER_STAGE_BY_STAGE_COVERED;
+    const u32 uncovered = stages & ~covered;
     if (uncovered != 0) {
         fprintf(
             stderr,
-            "gir: no sampled access covers these stages, memory is waited on instead (stages: "
-            "0x%llx)\n",
-            (unsigned long long)uncovered
+            "gir: no access covers shader stages 0x%x, memory is waited on instead\n",
+            uncovered
         );
-        access |= GIR_ACCESS_MEMORY_READ;
+        access |= fallback;
     }
 
     return access;
 }
 
-enum GirAccess
+GirAccess
+gir_access_sampled_by(GirShaderStage stages) {
+    return gir_access_by_shader_stage(
+        stages,
+        GIR_ACCESS_VERTEX_SAMPLED,
+        GIR_ACCESS_TESSELLATION_CONTROL_SAMPLED,
+        GIR_ACCESS_TESSELLATION_EVALUATION_SAMPLED,
+        GIR_ACCESS_TASK_SAMPLED,
+        GIR_ACCESS_MESH_SAMPLED,
+        GIR_ACCESS_FRAGMENT_SAMPLED,
+        GIR_ACCESS_COMPUTE_SAMPLED,
+        GIR_ACCESS_RAY_TRACING_SAMPLED,
+        GIR_ACCESS_MEMORY_READ
+    );
+}
+
+GirAccess
 gir_access_shader_read_by(GirShaderStage stages) {
     return gir_access_by_shader_stage(
         stages,
         GIR_ACCESS_VERTEX_READ,
         GIR_ACCESS_TESSELLATION_CONTROL_READ,
         GIR_ACCESS_TESSELLATION_EVALUATION_READ,
-        GIR_ACCESS_GEOMETRY_READ,
+        GIR_ACCESS_TASK_READ,
+        GIR_ACCESS_MESH_READ,
         GIR_ACCESS_FRAGMENT_READ,
         GIR_ACCESS_COMPUTE_READ,
         GIR_ACCESS_RAY_TRACING_READ,
@@ -94,14 +94,15 @@ gir_access_shader_read_by(GirShaderStage stages) {
     );
 }
 
-enum GirAccess
+GirAccess
 gir_access_shader_write_by(GirShaderStage stages) {
     return gir_access_by_shader_stage(
         stages,
         GIR_ACCESS_VERTEX_WRITE,
         GIR_ACCESS_TESSELLATION_CONTROL_WRITE,
         GIR_ACCESS_TESSELLATION_EVALUATION_WRITE,
-        GIR_ACCESS_GEOMETRY_WRITE,
+        GIR_ACCESS_TASK_WRITE,
+        GIR_ACCESS_MESH_WRITE,
         GIR_ACCESS_FRAGMENT_WRITE,
         GIR_ACCESS_COMPUTE_WRITE,
         GIR_ACCESS_RAY_TRACING_WRITE,
@@ -109,14 +110,15 @@ gir_access_shader_write_by(GirShaderStage stages) {
     );
 }
 
-enum GirAccess
+GirAccess
 gir_access_uniform_by(GirShaderStage stages) {
     return gir_access_by_shader_stage(
         stages,
         GIR_ACCESS_VERTEX_UNIFORM_READ,
         GIR_ACCESS_TESSELLATION_CONTROL_UNIFORM_READ,
         GIR_ACCESS_TESSELLATION_EVALUATION_UNIFORM_READ,
-        GIR_ACCESS_GEOMETRY_UNIFORM_READ,
+        GIR_ACCESS_TASK_UNIFORM_READ,
+        GIR_ACCESS_MESH_UNIFORM_READ,
         GIR_ACCESS_FRAGMENT_UNIFORM_READ,
         GIR_ACCESS_COMPUTE_UNIFORM_READ,
         GIR_ACCESS_RAY_TRACING_UNIFORM_READ,
@@ -124,14 +126,15 @@ gir_access_uniform_by(GirShaderStage stages) {
     );
 }
 
-enum GirAccess
+GirAccess
 gir_access_acceleration_structure_read_by(GirShaderStage stages) {
     return gir_access_by_shader_stage(
         stages,
         GIR_ACCESS_VERTEX_ACCELERATION_STRUCTURE_READ,
         GIR_ACCESS_TESSELLATION_CONTROL_ACCELERATION_STRUCTURE_READ,
         GIR_ACCESS_TESSELLATION_EVALUATION_ACCELERATION_STRUCTURE_READ,
-        GIR_ACCESS_GEOMETRY_ACCELERATION_STRUCTURE_READ,
+        GIR_ACCESS_TASK_ACCELERATION_STRUCTURE_READ,
+        GIR_ACCESS_MESH_ACCELERATION_STRUCTURE_READ,
         GIR_ACCESS_FRAGMENT_ACCELERATION_STRUCTURE_READ,
         GIR_ACCESS_COMPUTE_ACCELERATION_STRUCTURE_READ,
         GIR_ACCESS_RAY_TRACING_READ,

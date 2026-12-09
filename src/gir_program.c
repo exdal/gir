@@ -4,8 +4,8 @@
 
 typedef struct GirCompileFrame GirCompileFrame;
 struct GirCompileFrame {
-    GirInstrId id;
-    usize next_operand;
+    GirValueId id;
+    u32 cursor;
 };
 
 typedef struct GirCompileWalk GirCompileWalk;
@@ -14,7 +14,7 @@ struct GirCompileWalk {
     usize instructions_len;
     GirCompileFrame *stack;
     u8 *state;
-    GirInstrId *order;
+    GirValueId *order;
     usize order_len;
 };
 
@@ -25,83 +25,7 @@ enum {
 };
 
 static GIR_BOOL
-gir_compile_operand(const GirIR *ir, usize index, GirInstrId *operand) {
-    GirInstrId operands[2];
-    usize operands_len = sizeof operands / sizeof operands[0];
-    switch (ir->kind) {
-    case GIR_IR_ARRAY: {
-        if (index == 0) {
-            *operand = ir->array.ty;
-            return true;
-        }
-
-        if (index - 1 < ir->array.elements_len) {
-            *operand = ir->array.elements[index - 1];
-            return true;
-        }
-
-        return false;
-    }
-    case GIR_IR_INDEX: {
-        operands[0] = ir->index.array;
-        operands[1] = ir->index.index;
-        break;
-    }
-    case GIR_IR_EXPORT: {
-        operands[0] = ir->export.resource;
-        operands[1] = ir->export.access;
-        break;
-    }
-    case GIR_IR_CONSTRUCT_BUFFER: {
-        operands[0] = ir->construct_buffer.size;
-        operands[1] = ir->construct_buffer.initial_access;
-        break;
-    }
-    case GIR_IR_COPY_BUFFER: {
-        operands[0] = ir->copy_buffer.src;
-        operands[1] = ir->copy_buffer.dst;
-        break;
-    }
-    case GIR_IR_FILL_BUFFER: {
-        operands[0] = ir->fill_buffer.buffer;
-        operands_len = 1;
-        break;
-    }
-    case GIR_IR_PHI: {
-        if (index < ir->phi.incoming_len) {
-            *operand = ir->phi.incoming[index].value;
-            return true;
-        }
-
-        return false;
-    }
-    case GIR_IR_BRANCH_CONDITIONAL: {
-        operands[0] = ir->branch_conditional.condition;
-        operands_len = 1;
-        break;
-    }
-    case GIR_IR_LABEL:
-    case GIR_IR_SELECTION_MERGE:
-    case GIR_IR_BRANCH:
-    case GIR_IR_RETURN:
-    case GIR_IR_NOOP:
-    case GIR_IR_CONST:
-    case GIR_IR_TYPE:
-    case GIR_IR_VARIABLE:
-    default: return false;
-    }
-
-    if (index >= operands_len) {
-        return false;
-    }
-
-    *operand = operands[index];
-
-    return true;
-}
-
-static GIR_BOOL
-gir_compile_visit(GirCompileWalk *walk, GirInstrId root) {
+gir_compile_visit(GirCompileWalk *walk, GirValueId root) {
     if (root >= walk->instructions_len) {
         return false;
     }
@@ -115,15 +39,14 @@ gir_compile_visit(GirCompileWalk *walk, GirInstrId root) {
     walk->state[root] = GIR_COMPILE_VISITING;
     while (depth != 0) {
         GirCompileFrame *frame = &walk->stack[depth - 1];
-        GirInstrId operand;
-        if (!gir_compile_operand(&walk->instructions[frame->id], frame->next_operand, &operand)) {
+        GirValueId operand;
+        if (!gir_ir_next_operand(&walk->instructions[frame->id], &frame->cursor, &operand)) {
             walk->state[frame->id] = GIR_COMPILE_DONE;
             walk->order[walk->order_len++] = frame->id;
             --depth;
             continue;
         }
 
-        ++frame->next_operand;
         if (operand >= walk->instructions_len || walk->state[operand] == GIR_COMPILE_VISITING) {
             return false;
         }
@@ -138,9 +61,17 @@ gir_compile_visit(GirCompileWalk *walk, GirInstrId root) {
 }
 
 static GIR_BOOL
-gir_compile_roots(GirCompileWalk *walk, usize roots_len, const GirInstrId *roots) {
+gir_compile_roots(
+    GirCompileWalk *walk, usize roots_len, const GirValueId *roots, const GirValueArray *kept
+) {
     for (usize i = 0; i < roots_len; ++i) {
         if (!gir_compile_visit(walk, roots[i])) {
+            return false;
+        }
+    }
+
+    for (u32 i = 0; i < kept->len; ++i) {
+        if (!gir_compile_visit(walk, kept->data[i])) {
             return false;
         }
     }
@@ -148,10 +79,10 @@ gir_compile_roots(GirCompileWalk *walk, usize roots_len, const GirInstrId *roots
     for (usize i = 0; i < walk->instructions_len; ++i) {
         const GirIR *ir = &walk->instructions[i];
 
-        GirInstrId root;
+        GirValueId root;
         switch (ir->kind) {
         case GIR_IR_TYPE: {
-            root = (GirInstrId)i;
+            root = (GirValueId)i;
             break;
         }
         case GIR_IR_BRANCH_CONDITIONAL: {
@@ -189,24 +120,19 @@ gir_compile_is_global(const GirIR *ir, const usize *span_of) {
     case GIR_IR_TYPE:
     case GIR_IR_CONST:
     case GIR_IR_VARIABLE: return true;
-    case GIR_IR_CONSTRUCT_BUFFER: {
-        return span_of[ir->construct_buffer.size] == 0 &&
-               span_of[ir->construct_buffer.initial_access] == 0;
-    }
-    case GIR_IR_ARRAY: {
-        if (span_of[ir->array.ty] != 0) {
-            return false;
-        }
-
-        for (u32 i = 0; i < ir->array.elements_len; ++i) {
-            if (span_of[ir->array.elements[i]] != 0) {
+    case GIR_IR_ARRAY:
+    case GIR_IR_CONSTRUCT_BUFFER:
+    case GIR_IR_CONSTRUCT_IMAGE: {
+        u32 cursor = 0;
+        GirValueId operand;
+        while (gir_ir_next_operand(ir, &cursor, &operand)) {
+            if (span_of[operand] != 0) {
                 return false;
             }
         }
 
         return true;
     }
-
     default:;
     }
 
@@ -217,11 +143,11 @@ typedef struct GirLayoutSpan GirLayoutSpan;
 struct GirLayoutSpan {
     usize count;
     usize next;
-    GirInstrId marker;
+    GirValueId marker;
 };
 
 static usize
-gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirInstrId *instructions) {
+gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *instructions) {
     usize markers_len = 0;
     for (usize i = 0; i < walk->instructions_len; ++i) {
         markers_len += gir_compile_is_block_marker(walk->instructions[i].kind);
@@ -238,12 +164,12 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirInstrId *
     for (usize i = 0; i < walk->instructions_len; ++i) {
         span_of[i] = span;
         if (gir_compile_is_block_marker(walk->instructions[i].kind)) {
-            spans[span++].marker = (GirInstrId)i;
+            spans[span++].marker = (GirValueId)i;
         }
     }
 
     for (usize i = 0; i < walk->order_len; ++i) {
-        const GirInstrId id = walk->order[i];
+        const GirValueId id = walk->order[i];
         const GirIR *ir = &walk->instructions[id];
         if (gir_compile_is_block_marker(ir->kind)) {
             continue;
@@ -266,7 +192,7 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirInstrId *
     }
 
     for (usize i = 0; i < walk->order_len; ++i) {
-        const GirInstrId id = walk->order[i];
+        const GirValueId id = walk->order[i];
         if (!gir_compile_is_block_marker(walk->instructions[id].kind)) {
             instructions[spans[span_of[id]].next++] = id;
         }
@@ -275,9 +201,17 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirInstrId *
 }
 
 GIR_BOOL
-gir_program_label_index(const GirProgram *program, GirInstrId label, u32 *index) {
-    u32 ignored;
-    return gir_table_find(&program->labels, label, index ? index : &ignored);
+gir_program_label_index(const GirProgram *program, GirLabelId label, u32 *index) {
+    const u64 *found = gir_map_get(&program->labels, label);
+    if (!found) {
+        return false;
+    }
+
+    if (index) {
+        *index = (u32)*found;
+    }
+
+    return true;
 }
 
 static GIR_BOOL
@@ -285,8 +219,7 @@ gir_compile_targets_exist(const GirProgram *program, const GirIR *ir) {
     switch (ir->kind) {
     case GIR_IR_BRANCH: return gir_program_label_index(program, ir->branch.target, GIR_NULLPTR);
     case GIR_IR_BRANCH_CONDITIONAL:
-        return gir_program_label_index(program, ir->branch_conditional.merge, GIR_NULLPTR) &&
-               gir_program_label_index(program, ir->branch_conditional.true_label, GIR_NULLPTR) &&
+        return gir_program_label_index(program, ir->branch_conditional.true_label, GIR_NULLPTR) &&
                gir_program_label_index(program, ir->branch_conditional.false_label, GIR_NULLPTR);
     case GIR_IR_SELECTION_MERGE:
         return gir_program_label_index(program, ir->selection_merge.merge, GIR_NULLPTR);
@@ -307,14 +240,17 @@ gir_compile_targets_exist(const GirProgram *program, const GirIR *ir) {
 
 static GIR_BOOL
 gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
-    gir_table_init(&program->labels, (GirHashSeed){GIR_HASH_SEED, GIR_HASH_SEED});
     for (usize i = 0; i < program->instructions_len; ++i) {
         const GirIR *ir = &instructions[program->instructions[i]];
-        if (ir->kind == GIR_IR_LABEL &&
-            (gir_program_label_index(program, ir->label, GIR_NULLPTR) ||
-             !gir_table_insert(program->arena, &program->labels, ir->label, (u32)i))) {
+        if (ir->kind != GIR_IR_LABEL) {
+            continue;
+        }
+
+        if (gir_program_label_index(program, ir->label.label, GIR_NULLPTR)) {
             return false;
         }
+
+        gir_map_set(program->arena, &program->labels, ir->label.label, i);
     }
 
     for (usize i = 0; i < program->instructions_len; ++i) {
@@ -327,25 +263,25 @@ gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
 }
 
 GirProgram *
-gir_module_compile(const GirModule *module, usize roots_len, const GirInstrId *roots) {
+gir_module_compile(const GirModule *module, usize roots_len, const GirValueId *roots) {
     if (!module || (roots_len != 0 && !roots)) {
         return GIR_NULLPTR;
     }
 
     Arena *arena = ARENA_ALLOC();
     GirProgram *program = push_array(arena, GirProgram, 1);
-    const usize instructions_len = gir_vec_length(module->instructions);
-    GirInstrId *instructions = push_array_no_zero(arena, GirInstrId, instructions_len);
+    const usize instructions_len = module->instructions.len;
+    GirValueId *instructions = push_array_no_zero(arena, GirValueId, instructions_len);
 
     Temp scratch = temp_begin(arena);
     GirCompileWalk walk = {
-        .instructions = module->instructions,
+        .instructions = module->instructions.data,
         .instructions_len = instructions_len,
         .stack = push_array_no_zero(arena, GirCompileFrame, instructions_len),
         .state = push_array(arena, u8, instructions_len),
-        .order = push_array_no_zero(arena, GirInstrId, instructions_len),
+        .order = push_array_no_zero(arena, GirValueId, instructions_len),
     };
-    if (!gir_compile_roots(&walk, roots_len, roots)) {
+    if (!gir_compile_roots(&walk, roots_len, roots, &module->kept)) {
         arena_release(arena);
         return GIR_NULLPTR;
     }
@@ -357,7 +293,7 @@ gir_module_compile(const GirModule *module, usize roots_len, const GirInstrId *r
     };
     temp_end(scratch);
 
-    if (!gir_compile_resolve_labels(program, module->instructions)) {
+    if (!gir_compile_resolve_labels(program, module->instructions.data)) {
         gir_program_free(program);
         return GIR_NULLPTR;
     }
