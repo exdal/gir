@@ -122,7 +122,8 @@ gir_compile_is_global(const GirIR *ir, const usize *span_of) {
     case GIR_IR_VARIABLE: return true;
     case GIR_IR_ARRAY:
     case GIR_IR_CONSTRUCT_BUFFER:
-    case GIR_IR_CONSTRUCT_IMAGE: {
+    case GIR_IR_CONSTRUCT_IMAGE:
+    case GIR_IR_CONSTRUCT_QUERY_POOL: {
         u32 cursor = 0;
         GirValueId operand;
         while (gir_ir_next_operand(ir, &cursor, &operand)) {
@@ -184,9 +185,10 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *
 
     usize length = spans[0].count;
     for (usize i = 1; i < spans_len; ++i) {
+        const GIR_BOOL has_marker = i <= markers_len;
         spans[i].next = length;
         length += spans[i].count;
-        if (i <= markers_len) {
+        if (has_marker) {
             instructions[length++] = spans[i].marker;
         }
     }
@@ -263,10 +265,15 @@ gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
 }
 
 GirProgram *
-gir_module_compile(const GirModule *module, usize roots_len, const GirValueId *roots) {
+gir_module_compile(
+    const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
+    const GirValueId *roots
+) {
     if (!module || (roots_len != 0 && !roots)) {
         return GIR_NULLPTR;
     }
+
+    GIR_ASSERT(!module->pass.is_open);
 
     Arena *arena = ARENA_ALLOC();
     GirProgram *program = push_array(arena, GirProgram, 1);
@@ -297,10 +304,40 @@ gir_module_compile(const GirModule *module, usize roots_len, const GirValueId *r
         gir_program_free(program);
         return GIR_NULLPTR;
     }
+
+    if (!gir_program_analyze(program, module, pipelines)) {
+        gir_program_free(program);
+        return GIR_NULLPTR;
+    }
+
     return program;
 }
 
 void
 gir_program_free(GirProgram *program) {
     arena_release(program->arena);
+}
+
+GIR_BOOL
+gir_program_write_access(const GirProgram *program, GirValueId id, GirAccess *access) {
+    const u64 *found = gir_map_get(&program->write_accesses, id);
+    if (!found) {
+        return false;
+    }
+
+    *access = *found;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorType *type) {
+    const u64 *found = gir_map_get(&program->write_types, id);
+    if (!found) {
+        return false;
+    }
+
+    *type = (GirDescriptorType)*found;
+
+    return true;
 }

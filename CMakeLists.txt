@@ -20,12 +20,16 @@ endif()
 
 add_library(gir STATIC
     src/gir_access.c
+    src/gir_analysis.c
     src/gir_arena.c
+    src/gir_assert.c
     src/gir_array.c
     src/gir_geom.c
     src/gir_ir.c
     src/gir_map.c
     src/gir_module.c
+    src/gir_pass.c
+    src/gir_pipeline_state.c
     src/gir_program.c
     ${GIR_OS_SOURCE}
     )
@@ -33,7 +37,7 @@ target_include_directories(gir PUBLIC include)
 target_compile_options(gir PRIVATE ${GIR_WARNINGS})
 
 enable_testing()
-foreach(name test_foundation test_module test_ir test_access)
+foreach(name test_foundation test_module test_ir test_access test_pass test_control)
     add_executable(${name} tests/${name}.c)
     target_include_directories(${name} PRIVATE src)
     target_link_libraries(${name} PRIVATE gir)

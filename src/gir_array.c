@@ -22,3 +22,15 @@ gir_array_grow(Arena *arena, void *data, u32 len, u32 *cap, u32 min_cap, usize e
     *cap = (u32)new_cap;
     return new_data;
 }
+
+void *
+gir_array_clone(Arena *arena, const void *data, u32 len, usize elem_size) {
+    if (len == 0) {
+        return GIR_NULLPTR;
+    }
+
+    void *copied = arena_push(arena, (u64)len * elem_size, 16, false);
+    memcpy(copied, data, (usize)len * elem_size);
+
+    return copied;
+}

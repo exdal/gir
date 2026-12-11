@@ -5,6 +5,7 @@
 #include "gir/gir_common.h"
 #include "gir/gir_geom.h"
 #include "gir/gir_module.h"
+#include "gir/gir_pipeline.h"
 #include "gir/gir_types.h"
 
 #endif

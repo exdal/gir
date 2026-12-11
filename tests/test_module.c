@@ -170,7 +170,7 @@ test_transient_buffer(void) {
     const GirIR *unnamed_ir = gir_module_get(module, gir_transient_buffer(module, &unnamed));
     CHECK(unnamed_ir->construct_buffer.name == GIR_INVALID_VALUE);
 
-    GirProgram *program = gir_module_compile(module, 1, &root);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         u32 entry_index;
@@ -429,7 +429,7 @@ test_generate_mips(void) {
 
     CHECK(gir_module_resource_root(module, mipped) == texture);
     CHECK(gir_subresource_is_whole(gir_module_resource_range(module, mipped)));
-    GirProgram *program = gir_module_compile(module, 1, &root);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         CHECK(program_count(module, program, GIR_IR_BLIT) == 2);
@@ -440,7 +440,7 @@ test_generate_mips(void) {
     const GirValueId single_root = gir_generate_mips(module, single, 0, 1);
     CHECK(gir_module_get(module, single_root)->kind == GIR_IR_VIEW);
     CHECK(gir_module_resource_root(module, single) == single);
-    program = gir_module_compile(module, 1, &single_root);
+    program = gir_module_compile(module, GIR_NULLPTR, 1, &single_root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         CHECK(program_count(module, program, GIR_IR_BLIT) == 0);
@@ -473,17 +473,15 @@ test_swapchain(void) {
     CHECK(variable->variable.slot == 0);
     CHECK(module->variables.len == 1);
     CHECK(module->variables.data[0].id == ir->swapchain_image.swapchain);
-    CHECK(module->variables.data[0].swapchain.handle == 5);
-    CHECK(module->variables.data[0].swapchain.driver_data == 6);
-    CHECK(module->variables.data[0].extent.width == 1280);
+    CHECK(module->variables.data[0].value.swapchain.external.handle == 5);
+    CHECK(module->variables.data[0].value.swapchain.external.driver_data == 6);
+    CHECK(module->variables.data[0].value.swapchain.extent.width == 1280);
+    CHECK(module->variables.data[0].value.swapchain.extent.height == 720);
+    CHECK(strcmp(module->variables.data[0].name, "swapchain") == 0);
     CHECK(gir_module_is_image(module, image));
     CHECK(gir_ir_underlying_object(ir).kind == GIR_UNDERLYING_BASE);
 
-    const GirValueId variable_id = gir_module_declare_var(
-        module,
-        (GirVariableKind){.tag = GIR_VARIABLE_TAG_SWAPCHAIN},
-        "second"
-    );
+    const GirValueId variable_id = gir_declare_swapchain_var(module, "second");
     CHECK(gir_module_get(module, variable_id)->variable.slot == 1);
     const GirValueId second =
         gir_acquire_next_image_from(module, variable_id, GIR_FORMAT_RGBA8_UNORM, GIR_SAMPLES_4);
@@ -518,7 +516,7 @@ test_export_and_resource_lookups(void) {
     CHECK(gir_module_resolve_resource(module, GIR_INVALID_VALUE) == GIR_NULLPTR);
     CHECK(gir_module_resource_root(module, GIR_INVALID_VALUE) == GIR_INVALID_VALUE);
 
-    GirProgram *program = gir_module_compile(module, 1, &exported);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &exported);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         CHECK(program_count(module, program, GIR_IR_EXPORT) == 300);
@@ -568,7 +566,7 @@ test_keep(void) {
     CHECK(gir_keep(module, filled) == filled);
     CHECK(module->kept.len == 1);
 
-    GirProgram *program = gir_module_compile(module, 1, &root);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         CHECK(program_count(module, program, GIR_IR_FILL_BUFFER) == 1);
@@ -637,7 +635,7 @@ test_buffer_transfers(void) {
     CHECK(whole_copy->copy_buffer.region.size == GIR_WHOLE_SIZE);
     CHECK(gir_module_resource_root(module, root) == src);
 
-    GirProgram *program = gir_module_compile(module, 1, &root);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         u32 entry;
@@ -667,7 +665,7 @@ test_buffer_region_survive_compilation(void) {
     const GirBufferCopy region = {.src_offset = 32, .dst_offset = 128, .size = 80};
     const GirValueId copied = gir_copy_buffer(module, source, filled, &region);
 
-    GirProgram *program = gir_module_compile(module, 1, &copied);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &copied);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         CHECK(program_count(module, program, GIR_IR_FILL_BUFFER) == 1);
@@ -715,8 +713,7 @@ static void
 test_update_buffer_from(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
-    const GirValueId bytes =
-        gir_module_declare_var(module, (GirVariableKind){GIR_VARIABLE_TAG_BYTES, 16}, "bytes");
+    const GirValueId bytes = gir_declare_bytes_var(module, "bytes", 16);
     const GirValueId updated = gir_update_buffer_from(module, buffer, bytes, 8);
     const GirIR *ir = gir_module_get(module, updated);
     CHECK(updated != buffer);
@@ -727,17 +724,10 @@ test_update_buffer_from(void) {
     CHECK(ir->update_buffer.data == GIR_NULLPTR);
     CHECK(gir_module_resource_root(module, updated) == buffer);
 
-    const GirValueId unaligned =
-        gir_module_declare_var(module, (GirVariableKind){GIR_VARIABLE_TAG_BYTES, 6}, "unaligned");
-    const GirValueId empty =
-        gir_module_declare_var(module, (GirVariableKind){GIR_VARIABLE_TAG_BYTES, 0}, "empty");
-    const GirValueId oversized = gir_module_declare_var(
-        module,
-        (GirVariableKind){GIR_VARIABLE_TAG_BYTES, GIR_KB(64) + 4},
-        "oversized"
-    );
-    const GirValueId wrong_kind =
-        gir_module_declare_var(module, (GirVariableKind){GIR_VARIABLE_TAG_U32, 4}, "wrong");
+    const GirValueId unaligned = gir_declare_bytes_var(module, "unaligned", 6);
+    const GirValueId empty = gir_declare_bytes_var(module, "empty", 0);
+    const GirValueId oversized = gir_declare_bytes_var(module, "oversized", GIR_KB(64) + 4);
+    const GirValueId wrong_kind = gir_declare_u32_var(module, "wrong", 4);
     const GirValueId constant = gir_module_lower_u32(module, 4);
     CHECK(gir_update_buffer_from(module, buffer, unaligned, 0) == buffer);
     CHECK(gir_update_buffer_from(module, buffer, empty, 0) == buffer);
@@ -893,7 +883,7 @@ test_compile_order(void) {
 
     const GirValueId roots[] = {root, root};
     const GirValueId expected[] = {ty, value, array, index, root, unused_type};
-    GirProgram *program = gir_module_compile(module, 2, roots);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         CHECK(program->instructions_len == sizeof expected / sizeof expected[0]);
@@ -902,7 +892,619 @@ test_compile_order(void) {
     }
 
     const GirValueId missing = GIR_INVALID_VALUE;
-    CHECK(gir_module_compile(module, 1, &missing) == GIR_NULLPTR);
+    CHECK(gir_module_compile(module, GIR_NULLPTR, 1, &missing) == GIR_NULLPTR);
+    gir_module_free(module);
+}
+
+static GIR_BOOL
+is_named(const GirModule *module, GirValueId id, const char *name) {
+    const GirIR *ir = gir_module_get(module, id);
+    const GirValueId lowered = ir->kind == GIR_IR_VARIABLE           ? ir->variable.name
+                               : ir->kind == GIR_IR_CONSTRUCT_BUFFER ? ir->construct_buffer.name
+                                                                     : ir->construct_image.name;
+    if (lowered == GIR_INVALID_VALUE) {
+        return name == GIR_NULLPTR;
+    }
+
+    const GirIR *constant = gir_module_get(module, lowered);
+
+    return name && constant->constant.kind == GIR_CONST_STRING &&
+           strcmp(gir_module_get_string(module, constant->constant.string), name) == 0;
+}
+
+static void
+test_variable_declarations(void) {
+    GirModule *module = gir_module_new();
+    const GirExtent2D extent_2d = {640, 480};
+    const GirExtent3D extent_3d = {1, 2, 3};
+    const GirClearValue clear = {.color_f32 = {0.0f, 0.5f, 1.0f, 1.0f}};
+    const GirValueId ids[] = {
+        gir_declare_bool_var(module, "bool", true),
+        gir_declare_i32_var(module, "i32", -4),
+        gir_declare_u32_var(module, "u32", 7),
+        gir_declare_extent_2d_var(module, "extent_2d", &extent_2d),
+        gir_declare_extent_3d_var(module, "extent_3d", &extent_3d),
+        gir_declare_clear_var(module, "clear", &clear),
+        gir_declare_bytes_var(module, "bytes", 16),
+        gir_declare_callback_var(module, "callback"),
+        gir_declare_callback_var_with(module, "callback_with", GIR_NULLPTR, GIR_NULLPTR),
+        gir_declare_acceleration_structure_builds_var(module, "builds"),
+        gir_declare_query_pool_var(module, "query_pool"),
+        gir_declare_swapchain_var(module, "swapchain"),
+    };
+    const char *names[] = {
+        "bool",
+        "i32",
+        "u32",
+        "extent_2d",
+        "extent_3d",
+        "clear",
+        "bytes",
+        "callback",
+        "callback_with",
+        "builds",
+        "query_pool",
+        "swapchain",
+    };
+    const GirVariableTag tags[] = {
+        GIR_VARIABLE_TAG_BOOL,
+        GIR_VARIABLE_TAG_I32,
+        GIR_VARIABLE_TAG_U32,
+        GIR_VARIABLE_TAG_EXTENT_2D,
+        GIR_VARIABLE_TAG_EXTENT_3D,
+        GIR_VARIABLE_TAG_CLEAR_VALUE,
+        GIR_VARIABLE_TAG_BYTES,
+        GIR_VARIABLE_TAG_CALLBACK,
+        GIR_VARIABLE_TAG_CALLBACK,
+        GIR_VARIABLE_TAG_ACCELERATION_STRUCTURE_BUILDS,
+        GIR_VARIABLE_TAG_QUERY_POOL,
+        GIR_VARIABLE_TAG_SWAPCHAIN,
+    };
+    const usize len = sizeof ids / sizeof ids[0];
+    CHECK(module->variables.len == len);
+    for (usize i = 0; i < len; ++i) {
+        const GirIR *ir = gir_module_get(module, ids[i]);
+        CHECK(ir->kind == GIR_IR_VARIABLE);
+        CHECK(ir->variable.slot == i);
+        CHECK(ir->variable.kind.tag == tags[i]);
+        CHECK(ir->variable.kind.size == (tags[i] == GIR_VARIABLE_TAG_BYTES ? 16u : 0u));
+        CHECK(is_named(module, ids[i], names[i]));
+        CHECK(gir_ir_side_effects(ir) == GIR_SIDE_EFFECT_EMPTY);
+
+        const GirVariableDecl *declared = &module->variables.data[i];
+        CHECK(declared->id == ids[i] && declared->resource == GIR_INVALID_VALUE);
+        CHECK(declared->kind.tag == tags[i]);
+        CHECK(strcmp(declared->name, names[i]) == 0);
+    }
+
+    const GirVariableDecl *declared = module->variables.data;
+    CHECK(declared[0].value.flag);
+    CHECK(declared[1].value.i32 == -4);
+    CHECK(declared[2].value.u32 == 7);
+    CHECK(declared[3].value.extent2d.width == 640 && declared[3].value.extent2d.height == 480);
+    CHECK(declared[4].value.extent3d.width == 1 && declared[4].value.extent3d.depth == 3);
+    CHECK(declared[5].value.clear.color_f32[1] == 0.5f);
+    CHECK(declared[7].value.callback.fn == GIR_NULLPTR);
+    CHECK(declared[11].value.swapchain.external.handle == 0);
+
+    const GirValueId unnamed = gir_declare_u32_var(module, GIR_NULLPTR, 0);
+    const GirValueId empty = gir_declare_u32_var(module, "", 0);
+    CHECK(gir_module_get(module, unnamed)->variable.name == GIR_INVALID_VALUE);
+    CHECK(gir_module_get(module, empty)->variable.name == GIR_INVALID_VALUE);
+    CHECK(strcmp(module->variables.data[len].name, "") == 0);
+
+    const GirValueId zero = gir_declare_bool_var(module, "zero", false);
+    CHECK(!module->variables.data[module->variables.len - 1].value.flag);
+    CHECK(zero != ids[0]);
+    gir_module_free(module);
+}
+
+static void
+test_variables_with_matching_initial_values_keep_separate_slots(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId first = gir_declare_u32_var(module, "first", 1);
+    const GirValueId second = gir_declare_u32_var(module, "second", 1);
+    const GirValueId unread = gir_declare_bytes_var(module, "unread", 8);
+    const GirValueId target = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
+    GirValueId end;
+    gir_begin_compute(module, attachments, 1);
+    gir_bind_compute_pipeline(module, 0);
+    gir_dispatch(module, GIR_COUNT_VALUE(first), GIR_COUNT_VALUE(second), GIR_COUNT(1));
+    gir_end_compute(module, &end);
+
+    CHECK(first != second);
+    CHECK(gir_module_get(module, first)->variable.slot == 0);
+    CHECK(gir_module_get(module, second)->variable.slot == 1);
+    module->variables.data[0].value.u32 = 4;
+    CHECK(module->variables.data[1].value.u32 == 1);
+
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        CHECK(program_count(module, program, GIR_IR_VARIABLE) == 2);
+        CHECK(program_index(program, first) != ~(usize)0);
+        CHECK(program_index(program, second) != ~(usize)0);
+        CHECK(program_index(program, unread) == ~(usize)0);
+
+        usize dispatches = 0;
+        for (usize i = 0; i < program->instructions_len; ++i) {
+            const GirIR *ir = gir_module_get(module, program->instructions[i]);
+            if (ir->kind == GIR_IR_DISPATCH) {
+                CHECK(ir->dispatch.size.x == first && ir->dispatch.size.y == second);
+                ++dispatches;
+            }
+        }
+
+        CHECK(dispatches == 1);
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_buffer_variable(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = gir_declare_buffer_var(module, "buffer", GIR_ACCESS_HOST_WRITE);
+    const GirIR *ir = gir_module_get(module, buffer);
+    CHECK(ir->kind == GIR_IR_CONSTRUCT_BUFFER);
+    CHECK(!ir->construct_buffer.is_imported);
+    CHECK(ir->construct_buffer.size == GIR_INVALID_VALUE);
+    CHECK(ir->construct_buffer.usage == GIR_BUFFER_USAGE_NONE);
+    CHECK(ir->construct_buffer.location == GIR_MEMORY_LOCATION_UNKNOWN);
+    CHECK(
+        gir_module_resolve_access(module, ir->construct_buffer.initial_access) ==
+        GIR_ACCESS_HOST_WRITE
+    );
+    CHECK(is_named(module, buffer, "buffer"));
+    CHECK(gir_module_is_buffer(module, buffer));
+
+    u64 size;
+    CHECK(!gir_module_buffer_size(module, buffer, &size));
+
+    CHECK(module->variables.len == 1);
+    const GirVariableDecl *declared = &module->variables.data[0];
+    CHECK(declared->kind.tag == GIR_VARIABLE_TAG_BUFFER);
+    CHECK(declared->id == buffer && declared->resource == buffer);
+    CHECK(strcmp(declared->name, "buffer") == 0);
+    for (u32 i = 0; i < module->instructions.len; ++i) {
+        CHECK(module->instructions.data[i].kind != GIR_IR_VARIABLE);
+    }
+
+    const GirResourceAccess first_attachments[] = {{buffer, GIR_ACCESS_COMPUTE_WRITE}};
+    GirValueId written;
+    gir_begin_compute(module, first_attachments, 1);
+    gir_bind_compute_pipeline(module, 0);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_end_compute(module, &written);
+    const GirResourceAccess second_attachments[] = {{written, GIR_ACCESS_COMPUTE_READ}};
+    GirValueId end;
+    gir_begin_compute(module, second_attachments, 1);
+    gir_bind_compute_pipeline(module, 0);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_end_compute(module, &end);
+
+    CHECK(gir_module_resource_root(module, end) == buffer);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_BUFFER) == 1);
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_image_variable(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = gir_declare_image_var(
+        module,
+        "history",
+        GIR_FORMAT_RGBA8_SRGB,
+        GIR_ACCESS_FRAGMENT_SAMPLED,
+        0
+    );
+    const GirConstructImage *construct = &gir_module_get(module, image)->construct_image;
+    CHECK(!construct->is_imported);
+    CHECK(construct->extent == GIR_INVALID_VALUE);
+    CHECK(construct->format == GIR_FORMAT_RGBA8_SRGB);
+    CHECK(construct->samples == GIR_SAMPLES_1);
+    CHECK(construct->view_type == GIR_IMAGE_VIEW_TYPE_2D);
+    CHECK(construct->image_type == GIR_IMAGE_TYPE_2D);
+    CHECK(construct->usage == GIR_IMAGE_USAGE_NONE);
+    CHECK(gir_module_get(module, construct->base_level)->constant.u32 == 0);
+    CHECK(gir_module_get(module, construct->level_count)->constant.u32 == GIR_REMAINING);
+    CHECK(gir_module_get(module, construct->base_layer)->constant.u32 == 0);
+    CHECK(gir_module_get(module, construct->layer_count)->constant.u32 == GIR_REMAINING);
+    CHECK(
+        gir_module_resolve_access(module, construct->initial_access) == GIR_ACCESS_FRAGMENT_SAMPLED
+    );
+    CHECK(is_named(module, image, "history"));
+    CHECK(gir_module_is_image(module, image));
+
+    GirFormat format;
+    GirSamples samples;
+    GirExtent3D extent;
+    CHECK(gir_module_image_format(module, image, &format, &samples));
+    CHECK(format == GIR_FORMAT_RGBA8_SRGB && samples == GIR_SAMPLES_1);
+    CHECK(!gir_module_image_extent(module, image, &extent));
+
+    const GirValueId multisampled = gir_declare_image_var(
+        module,
+        "msaa",
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_ACCESS_COLOR_RW,
+        GIR_SAMPLES_4
+    );
+    CHECK(gir_module_get(module, multisampled)->construct_image.samples == GIR_SAMPLES_4);
+
+    CHECK(module->variables.len == 2);
+    CHECK(module->variables.data[0].kind.tag == GIR_VARIABLE_TAG_IMAGE_ATTACHMENT);
+    CHECK(module->variables.data[0].id == image && module->variables.data[0].resource == image);
+    CHECK(module->variables.data[1].resource == multisampled);
+    for (u32 i = 0; i < module->instructions.len; ++i) {
+        CHECK(module->instructions.data[i].kind != GIR_IR_VARIABLE);
+    }
+
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &image);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_IMAGE) == 1);
+        gir_program_free(program);
+    }
+
+    const GirValueId cleared = gir_clear_from(
+        module,
+        image,
+        gir_declare_clear_var(module, "color", &(GirClearValue){.color_f32 = {1, 0, 0, 1}})
+    );
+    CHECK(
+        gir_module_get(module, gir_module_get(module, cleared)->clear.color)->kind ==
+        GIR_IR_VARIABLE
+    );
+    gir_module_free(module);
+}
+
+static void
+test_variables_feed_values(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId extent = gir_declare_extent_3d_var(module, "extent", &(GirExtent3D){8, 8, 1});
+    const GirValueId color = gir_declare_clear_var(module, "color", &(GirClearValue){0});
+    GirImageInfo info = untyped_info();
+    info.name = "sized";
+    const GirValueId image = gir_transient_image_sized(module, &info, extent);
+    CHECK(gir_module_get(module, image)->construct_image.extent == extent);
+    GirExtent3D size;
+    CHECK(!gir_module_image_extent(module, image, &size));
+
+    const GirValueId cleared = gir_clear_from(module, image, color);
+    CHECK(gir_module_get(module, cleared)->clear.color == color);
+    CHECK(gir_module_resource_root(module, cleared) == image);
+
+    const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirValueId bytes = gir_declare_bytes_var(module, "bytes", 16);
+    const GirValueId updated = gir_update_buffer_from(module, buffer, bytes, 0);
+    CHECK(gir_module_get(module, updated)->update_buffer.source == bytes);
+
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &cleared);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        CHECK(program_count(module, program, GIR_IR_VARIABLE) == 2);
+        CHECK(program_index(program, extent) < program_index(program, image));
+        CHECK(program_index(program, color) < program_index(program, cleared));
+        CHECK(program_index(program, bytes) == ~(usize)0);
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_query_pools(void) {
+    GirModule *module = gir_module_new();
+    CHECK(GIR_QUERY_TYPE_TIMESTAMP == 0);
+    CHECK(GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE == 5);
+
+    const GirValueId pool = gir_transient_query_pool(module, GIR_QUERY_TYPE_OCCLUSION, 8);
+    const GirIR *ir = gir_module_get(module, pool);
+    CHECK(ir->kind == GIR_IR_CONSTRUCT_QUERY_POOL);
+    CHECK(ir->construct_query_pool.type == GIR_QUERY_TYPE_OCCLUSION);
+    CHECK(ir->construct_query_pool.count == 8);
+    CHECK(gir_ir_side_effects(ir) == GIR_SIDE_EFFECT_DEFINES);
+    CHECK(gir_transient_query_pool(module, GIR_QUERY_TYPE_OCCLUSION, 8) != pool);
+
+    const GirValueId end = gir_transient_query_pool(module, GIR_QUERY_TYPE_TIMESTAMP, 1);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_QUERY_POOL) == 1);
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_acceleration_structure_builds(void) {
+    GirModule *module = gir_module_new();
+    CHECK(GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT == 0);
+    CHECK(
+        ((GirAccelerationStructureAddress){0}).kind == GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES
+    );
+
+    const GirValueId geometry = gir_declare_buffer_var(module, "geometry", GIR_ACCESS_HOST_WRITE);
+    const GirValueId backing = gir_transient_buffer(module, &(GirBufferInfo){.size = 4096});
+    const GirValueId builds = gir_declare_acceleration_structure_builds_var(module, "builds");
+    const GirAccelerationStructureAddress addresses[] = {{.buffer = geometry}};
+    const GirResourceAccess resources[] = {
+        {backing, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+    };
+    GirValueId built;
+    gir_build_acceleration_structures(module, builds, addresses, 1, resources, 1, &built);
+    CHECK(built != backing);
+    CHECK(gir_module_resource_root(module, built) == backing);
+
+    const GirIR *result = gir_module_get(module, built);
+    CHECK(result->kind == GIR_IR_PASS_RESULT && result->pass_result.resource == backing);
+    const GirIR *build = gir_module_get(module, result->pass_result.completion);
+    CHECK(build->kind == GIR_IR_BUILD_ACCELERATION_STRUCTURES);
+    const GirBuildAccelerationStructures *node = &build->build_acceleration_structures;
+    CHECK(node->builds == builds);
+    CHECK(node->addresses_len == 1 && node->addresses[0].buffer == geometry);
+    CHECK(node->resources_len == 2);
+    CHECK(node->resources[0].resource == backing);
+    CHECK(
+        gir_module_resolve_access(module, node->resources[0].access) ==
+        GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
+    );
+    CHECK(node->resources[1].resource == geometry);
+    CHECK(
+        gir_module_resolve_access(module, node->resources[1].access) ==
+        GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_READ
+    );
+
+    const GirValueId end = gir_export_to(
+        module,
+        built,
+        GIR_ACCESS_COMPUTE_ACCELERATION_STRUCTURE_READ,
+        GIR_DOMAIN_GRAPHICS
+    );
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        CHECK(program_count(module, program, GIR_IR_BUILD_ACCELERATION_STRUCTURES) == 1);
+        CHECK(
+            program_index(program, builds) < program_index(program, result->pass_result.completion)
+        );
+        CHECK(
+            program_index(program, geometry) <
+            program_index(program, result->pass_result.completion)
+        );
+        CHECK(
+            program_index(program, result->pass_result.completion) < program_index(program, built)
+        );
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_acceleration_structure_scratch_access_merges(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId backing = gir_transient_buffer(module, &(GirBufferInfo){.size = 4096});
+    const GirValueId scratch = gir_transient_buffer(module, &(GirBufferInfo){.size = 4096});
+    const GirValueId builds = gir_declare_acceleration_structure_builds_var(module, "builds");
+    const GirAccelerationStructureAddress addresses[] = {
+        {.kind = GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, .buffer = scratch},
+        {.kind = GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, .buffer = backing},
+        {.kind = GIR_ACCELERATION_STRUCTURE_ADDRESS_INSTANCES, .buffer = scratch},
+    };
+    const GirResourceAccess resources[] = {
+        {backing, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+        {scratch, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+    };
+    GirValueId built[2];
+    gir_build_acceleration_structures(module, builds, addresses, 3, resources, 2, built);
+    CHECK(gir_module_resource_root(module, built[0]) == backing);
+    CHECK(gir_module_resource_root(module, built[1]) == scratch);
+
+    const GirIR *result = gir_module_get(module, built[1]);
+    const GirBuildAccelerationStructures *node =
+        &gir_module_get(module, result->pass_result.completion)->build_acceleration_structures;
+    CHECK(node->addresses_len == 3);
+    CHECK(node->resources_len == 2);
+    CHECK(node->resources[0].resource == backing && node->resources[1].resource == scratch);
+    CHECK(
+        gir_module_resolve_access(module, node->resources[0].access) ==
+        GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_RW
+    );
+    CHECK(
+        gir_module_resolve_access(module, node->resources[1].access) ==
+        GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_RW
+    );
+    gir_module_free(module);
+}
+
+static void
+test_acceleration_structure_misuse_is_dropped(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId backing = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirImageInfo info = untyped_info();
+    const GirValueId image = gir_transient_image(module, &info);
+    const GirValueId builds = gir_declare_acceleration_structure_builds_var(module, "builds");
+    const GirValueId pool_variable = gir_declare_query_pool_var(module, "pool");
+    const GirValueId number = gir_declare_u32_var(module, "number", 0);
+    const GirValueId constant = gir_module_lower_u32(module, 1);
+    const GirExternalAccelerationStructure structure = {.handle = 1};
+    const GirExternalAccelerationStructure null_structure = {0};
+    const GirResourceAccess resources[] = {
+        {backing, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+    };
+    const GirResourceAccess image_resources[] = {
+        {image, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+    };
+    const usize before = module->instructions.len;
+    GirValueId built;
+
+    gir_build_acceleration_structures(module, number, GIR_NULLPTR, 0, resources, 1, &built);
+    CHECK(built == backing);
+    gir_build_acceleration_structures(module, constant, GIR_NULLPTR, 0, resources, 1, &built);
+    CHECK(built == backing);
+    gir_build_acceleration_structures(
+        module,
+        GIR_INVALID_VALUE,
+        GIR_NULLPTR,
+        0,
+        resources,
+        1,
+        &built
+    );
+    CHECK(built == backing);
+    gir_build_acceleration_structures(module, builds, GIR_NULLPTR, 0, image_resources, 1, &built);
+    CHECK(built == image);
+    const GirAccelerationStructureAddress image_address = {.buffer = image};
+    gir_build_acceleration_structures(module, builds, &image_address, 1, resources, 1, &built);
+    CHECK(built == backing);
+    gir_build_acceleration_structures(module, builds, GIR_NULLPTR, 0, GIR_NULLPTR, 0, &built);
+
+    CHECK(
+        gir_write_acceleration_structure_properties(
+            module,
+            backing,
+            &null_structure,
+            pool_variable,
+            0
+        ) == backing
+    );
+    CHECK(
+        gir_write_acceleration_structure_properties(module, image, &structure, pool_variable, 0) ==
+        image
+    );
+    CHECK(
+        gir_write_acceleration_structure_properties(module, backing, &structure, number, 0) ==
+        backing
+    );
+    CHECK(
+        gir_write_acceleration_structure_properties(
+            module,
+            backing,
+            &structure,
+            GIR_INVALID_VALUE,
+            0
+        ) == backing
+    );
+    CHECK(
+        gir_copy_acceleration_structure(
+            module,
+            backing,
+            image,
+            &structure,
+            &structure,
+            GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
+        ) == image
+    );
+    CHECK(
+        gir_copy_acceleration_structure(
+            module,
+            image,
+            backing,
+            &structure,
+            &structure,
+            GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
+        ) == backing
+    );
+    CHECK(
+        gir_copy_acceleration_structure(
+            module,
+            backing,
+            backing,
+            &null_structure,
+            &structure,
+            GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
+        ) == backing
+    );
+    CHECK(
+        gir_copy_acceleration_structure(
+            module,
+            backing,
+            backing,
+            &structure,
+            &null_structure,
+            GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
+        ) == backing
+    );
+    CHECK(
+        gir_copy_acceleration_structure(
+            module,
+            backing,
+            backing,
+            &structure,
+            &structure,
+            (GirAccelerationStructureCopyMode)7
+        ) == backing
+    );
+    CHECK(module->instructions.len == before);
+    gir_module_free(module);
+}
+
+static void
+test_acceleration_structure_queries_and_copies(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId source = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirValueId destination = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirValueId pool =
+        gir_transient_query_pool(module, GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE, 4);
+    const GirValueId pool_variable = gir_declare_query_pool_var(module, "pool");
+    const GirExternalAccelerationStructure structure = {.handle = 11};
+    const GirExternalAccelerationStructure other = {.handle = 12};
+
+    const GirValueId from_pool =
+        gir_write_acceleration_structure_properties(module, source, &structure, pool, 2);
+    const GirIR *properties = gir_module_get(module, from_pool);
+    CHECK(properties->kind == GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES);
+    const GirWriteAccelerationStructureProperties *write =
+        &properties->write_acceleration_structure_properties;
+    CHECK(write->source == source && write->queries == pool);
+    CHECK(write->structure.handle == 11 && write->first_query == 2);
+    CHECK(gir_module_resource_root(module, from_pool) == source);
+
+    const GirValueId from_variable =
+        gir_write_acceleration_structure_properties(module, from_pool, &structure, pool_variable, 0);
+    CHECK(from_variable != from_pool);
+    CHECK(
+        gir_module_get(module, from_variable)->write_acceleration_structure_properties.queries ==
+        pool_variable
+    );
+    CHECK(gir_module_resource_root(module, from_variable) == source);
+
+    const GirValueId copied = gir_copy_acceleration_structure(
+        module,
+        from_variable,
+        destination,
+        &structure,
+        &other,
+        GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT
+    );
+    const GirCopyAccelerationStructure *copy =
+        &gir_module_get(module, copied)->copy_acceleration_structure;
+    CHECK(copy->src == from_variable && copy->dst == destination);
+    CHECK(copy->source.handle == 11 && copy->destination.handle == 12);
+    CHECK(copy->mode == GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+    CHECK(gir_module_resource_root(module, copied) == destination);
+
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &copied);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        CHECK(program_count(module, program, GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES) == 2);
+        CHECK(program_count(module, program, GIR_IR_COPY_ACCELERATION_STRUCTURE) == 1);
+        CHECK(program_index(program, pool) < program_index(program, from_pool));
+        CHECK(program_index(program, from_variable) < program_index(program, copied));
+        gir_program_free(program);
+    }
+
     gir_module_free(module);
 }
 
@@ -915,8 +1517,7 @@ test_control_flow_labels(void) {
         module,
         (GirType){GIR_TYPE_KIND_U64, GIR_FORMAT_UNDEFINED, GIR_SAMPLES_1}
     );
-    const GirValueId condition =
-        gir_module_declare_var(module, (GirVariableKind){.tag = GIR_VARIABLE_TAG_BOOL}, "condition");
+    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
     const GirValueId selection = gir_module_lower_selection_merge(module, MERGE);
     const GirValueId branch = gir_module_lower_branch_conditional(module, condition, THEN, ELSE);
 
@@ -941,7 +1542,7 @@ test_control_flow_labels(void) {
     const GirValueId phi = gir_module_emit_phi(module, 2, incoming);
     const GirValueId ret = gir_module_lower_return(module);
 
-    GirProgram *program = gir_module_compile(module, 1, &phi);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &phi);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         const GirValueId expected[] = {
@@ -968,22 +1569,51 @@ static void
 test_compile_rejects_missing_labels(void) {
     GirModule *module = gir_module_new();
     gir_module_lower_label(module, 0);
-    const GirValueId condition =
-        gir_module_declare_var(module, (GirVariableKind){.tag = GIR_VARIABLE_TAG_BOOL}, "condition");
+    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
     const GirValueId branch = gir_module_lower_branch_conditional(module, condition, 1, 2);
     gir_module_lower_return(module);
-    CHECK(gir_module_compile(module, 1, &branch) == GIR_NULLPTR);
+    CHECK(gir_module_compile(module, GIR_NULLPTR, 1, &branch) == GIR_NULLPTR);
     gir_module_lower_label(module, 1);
     gir_module_lower_label(module, 2);
     gir_module_lower_return(module);
-    GirProgram *program = gir_module_compile(module, 1, &branch);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &branch);
     CHECK(program != GIR_NULLPTR);
     if (program) {
         gir_program_free(program);
     }
 
     gir_module_lower_label(module, 2);
-    CHECK(gir_module_compile(module, 1, &branch) == GIR_NULLPTR);
+    CHECK(gir_module_compile(module, GIR_NULLPTR, 1, &branch) == GIR_NULLPTR);
+    gir_module_free(module);
+}
+
+static void
+test_zeroed_infos_get_defaults(void) {
+    GirModule *module = gir_module_new();
+    const GirImageInfo image_info = {.extent = {.width = 4, .height = 4}};
+    const GirValueId image = gir_transient_image(module, &image_info);
+    const GirConstructImage *construct = &gir_module_get(module, image)->construct_image;
+    const GirExtent3D extent = gir_module_get(module, construct->extent)->constant.extent3d;
+    CHECK(extent.width == 4 && extent.height == 4 && extent.depth == 1);
+    CHECK(construct->image_type == GIR_IMAGE_TYPE_2D);
+    CHECK(construct->view_type == GIR_IMAGE_VIEW_TYPE_2D);
+    CHECK(construct->samples == GIR_SAMPLES_1);
+    CHECK(gir_module_get(module, construct->level_count)->constant.u32 == 1);
+    CHECK(gir_module_get(module, construct->layer_count)->constant.u32 == 1);
+
+    const GirBufferInfo buffer_info = {.size = 64};
+    const GirValueId buffer = gir_transient_buffer(module, &buffer_info);
+    CHECK(gir_module_get(module, buffer)->construct_buffer.location == GIR_MEMORY_LOCATION_GPU_ONLY);
+
+    const GirValueId whole = gir_view(
+        module,
+        image,
+        &GIR_SUBRESOURCE_WHOLE,
+        GIR_FORMAT_UNDEFINED,
+        GIR_IMAGE_VIEW_TYPE_AUTO
+    );
+    const GirSubresource range = gir_module_get(module, whole)->view.range;
+    CHECK(range.level_count == GIR_REMAINING && range.layer_count == GIR_REMAINING);
     gir_module_free(module);
 }
 
@@ -994,6 +1624,7 @@ main(void) {
     test_import_buffer();
     test_transient_image();
     test_import_image();
+    test_zeroed_infos_get_defaults();
     test_views();
     test_view_formats();
     test_generate_mips();
@@ -1009,6 +1640,16 @@ main(void) {
     test_empty_transfer_regions_are_dropped();
     test_image_copies();
     test_compile_order();
+    test_variable_declarations();
+    test_variables_with_matching_initial_values_keep_separate_slots();
+    test_buffer_variable();
+    test_image_variable();
+    test_variables_feed_values();
+    test_query_pools();
+    test_acceleration_structure_builds();
+    test_acceleration_structure_scratch_access_merges();
+    test_acceleration_structure_misuse_is_dropped();
+    test_acceleration_structure_queries_and_copies();
     test_control_flow_labels();
     test_compile_rejects_missing_labels();
 

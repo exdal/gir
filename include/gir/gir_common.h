@@ -56,6 +56,15 @@ typedef double f64;
 #define GIR_MB(n) (((u64)(n)) << 20)
 #define GIR_GB(n) (((u64)(n)) << 30)
 
+void gir_assert_fail(const char *condition, const char *file, i32 line);
+
+#if defined(NDEBUG)
+#define GIR_ASSERT(condition) ((void)0)
+#else
+#define GIR_ASSERT(condition)                                                                      \
+    ((condition) ? (void)0 : gir_assert_fail(#condition, __FILE__, __LINE__))
+#endif
+
 // round v up to the next multiple of pow2 (pow2 must be a power of two)
 #define GIR_ALIGN_UP(v, pow2) ((((v) + ((pow2) - 1)) & ~((pow2) - 1)))
 

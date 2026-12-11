@@ -141,3 +141,20 @@ gir_access_acceleration_structure_read_by(GirShaderStage stages) {
         GIR_ACCESS_MEMORY_READ
     );
 }
+
+GirAccess
+gir_descriptor_access(GirDescriptorUsage usage, GirShaderStage stages) {
+    switch (usage) {
+    case GIR_DESCRIPTOR_USAGE_NONE: return GIR_ACCESS_NONE;
+    case GIR_DESCRIPTOR_USAGE_READ: return gir_access_shader_read_by(stages);
+    case GIR_DESCRIPTOR_USAGE_READ_WRITE:
+        return gir_access_shader_read_by(stages) | gir_access_shader_write_by(stages);
+    case GIR_DESCRIPTOR_USAGE_SAMPLED: return gir_access_sampled_by(stages);
+    case GIR_DESCRIPTOR_USAGE_UNIFORM: return gir_access_uniform_by(stages);
+    case GIR_DESCRIPTOR_USAGE_ACCELERATION_STRUCTURE:
+        return gir_access_acceleration_structure_read_by(stages);
+    case GIR_DESCRIPTOR_USAGE_INPUT_ATTACHMENT: return GIR_ACCESS_INPUT_ATTACHMENT_READ;
+    }
+
+    return GIR_ACCESS_NONE;
+}

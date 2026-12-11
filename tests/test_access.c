@@ -175,6 +175,34 @@ test_uncovered_stage_waits_on_memory(void) {
     );
 }
 
+static void
+test_descriptor_access(void) {
+    const GirShaderStage stages = GIR_SHADER_STAGE_FRAGMENT | GIR_SHADER_STAGE_COMPUTE;
+    CHECK(gir_descriptor_access(GIR_DESCRIPTOR_USAGE_NONE, stages) == GIR_ACCESS_NONE);
+    CHECK(
+        gir_descriptor_access(GIR_DESCRIPTOR_USAGE_READ, stages) ==
+        gir_access_shader_read_by(stages)
+    );
+    CHECK(
+        gir_descriptor_access(GIR_DESCRIPTOR_USAGE_READ_WRITE, stages) ==
+        (gir_access_shader_read_by(stages) | gir_access_shader_write_by(stages))
+    );
+    CHECK(
+        gir_descriptor_access(GIR_DESCRIPTOR_USAGE_SAMPLED, stages) == gir_access_sampled_by(stages)
+    );
+    CHECK(
+        gir_descriptor_access(GIR_DESCRIPTOR_USAGE_UNIFORM, stages) == gir_access_uniform_by(stages)
+    );
+    CHECK(
+        gir_descriptor_access(GIR_DESCRIPTOR_USAGE_ACCELERATION_STRUCTURE, stages) ==
+        gir_access_acceleration_structure_read_by(stages)
+    );
+    CHECK(
+        gir_descriptor_access(GIR_DESCRIPTOR_USAGE_INPUT_ATTACHMENT, stages) ==
+        GIR_ACCESS_INPUT_ATTACHMENT_READ
+    );
+}
+
 int
 main(void) {
     test_bit_layout();
@@ -183,6 +211,7 @@ main(void) {
     test_stage_combinations();
     test_ray_tracing_stages();
     test_uncovered_stage_waits_on_memory();
+    test_descriptor_access();
 
     return gir_test_failed;
 }

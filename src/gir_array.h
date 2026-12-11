@@ -18,6 +18,9 @@
 
 void *gir_array_grow(Arena *arena, void *data, u32 len, u32 *cap, u32 min_cap, usize elem_size);
 
+// Returns GIR_NULLPTR for an empty array.
+void *gir_array_clone(Arena *arena, const void *data, u32 len, usize elem_size);
+
 #define gir_array_reserve(arena, array, min_cap)                                                   \
     ((min_cap) > (array)->cap ? (void)((array)->data = gir_array_grow(                             \
                                            (arena),                                                \
@@ -31,5 +34,10 @@ void *gir_array_grow(Arena *arena, void *data, u32 len, u32 *cap, u32 min_cap, u
 
 #define gir_array_push(arena, array, value)                                                        \
     (gir_array_reserve((arena), (array), (array)->len + 1), (array)->data[(array)->len++] = (value))
+
+#define gir_array_copy(arena, dst, src)                                                            \
+    ((dst)->data = gir_array_clone((arena), (src)->data, (src)->len, sizeof *(src)->data),         \
+     (dst)->len = (src)->len,                                                                      \
+     (dst)->cap = (src)->len)
 
 #endif

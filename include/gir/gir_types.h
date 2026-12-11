@@ -4,6 +4,10 @@
 #include "gir/gir_common.h"
 #include "gir/gir_geom.h"
 
+typedef u32 GirValueId;
+
+#define GIR_INVALID_VALUE (~(GirValueId)0)
+
 enum GirShaderStage {
     GIR_SHADER_STAGE_NONE = 0,
     GIR_SHADER_STAGE_VERTEX = 1 << 0,
@@ -153,8 +157,8 @@ enum GirSamples {
 typedef enum GirSamples GirSamples;
 
 enum GirImageType {
-    GIR_IMAGE_TYPE_1D,
     GIR_IMAGE_TYPE_2D,
+    GIR_IMAGE_TYPE_1D,
     GIR_IMAGE_TYPE_3D,
 };
 typedef enum GirImageType GirImageType;
@@ -245,6 +249,8 @@ struct GirSubresource {
     u32 layer_count;
 };
 
+#define GIR_SUBRESOURCE_WHOLE ((GirSubresource){0, GIR_REMAINING, 0, GIR_REMAINING})
+
 // The core never looks inside these. A driver fills them through its own header, e.g.
 // gir_vulkan.h, and reads them back when it executes the program.
 typedef struct GirExternalBuffer GirExternalBuffer;
@@ -265,6 +271,60 @@ struct GirExternalSwapchain {
     u64 handle;
     u64 driver_data;
 };
+
+typedef struct GirExternalSampler GirExternalSampler;
+struct GirExternalSampler {
+    u64 handle;
+};
+
+typedef struct GirExternalBufferView GirExternalBufferView;
+struct GirExternalBufferView {
+    u64 handle;
+};
+
+typedef struct GirExternalAccelerationStructure GirExternalAccelerationStructure;
+struct GirExternalAccelerationStructure {
+    u64 handle;
+};
+
+typedef struct GirRecorder GirRecorder;
+
+typedef void (*GirCallbackFn)(void *user, GirRecorder *recorder);
+
+enum GirQueryType {
+    GIR_QUERY_TYPE_TIMESTAMP,
+    GIR_QUERY_TYPE_OCCLUSION,
+    GIR_QUERY_TYPE_PIPELINE_STATISTICS,
+    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE,
+    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE,
+    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE,
+};
+typedef enum GirQueryType GirQueryType;
+
+enum GirAccelerationStructureAddressKind {
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_INDICES,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_TRANSFORM,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_AABBS,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_INSTANCES,
+};
+typedef enum GirAccelerationStructureAddressKind GirAccelerationStructureAddressKind;
+
+typedef struct GirAccelerationStructureAddress GirAccelerationStructureAddress;
+struct GirAccelerationStructureAddress {
+    u32 build_index;
+    u32 geometry_index;
+    GirAccelerationStructureAddressKind kind;
+    GirValueId buffer;
+    u64 offset;
+};
+
+enum GirAccelerationStructureCopyMode {
+    GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+    GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE,
+};
+typedef enum GirAccelerationStructureCopyMode GirAccelerationStructureCopyMode;
 
 typedef struct GirBufferInfo GirBufferInfo;
 struct GirBufferInfo {

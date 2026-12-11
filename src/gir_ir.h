@@ -5,10 +5,14 @@
 #include "gir/gir_common.h"
 #include "gir/gir_geom.h"
 #include "gir/gir_module.h"
+#include "gir/gir_pipeline.h"
 #include "gir/gir_types.h"
+#include "gir_pipeline_state.h"
 
 typedef u32 GirStringId;
 typedef u32 GirLabelId;
+
+#define GIR_INVALID_LABEL (~(GirLabelId)0)
 
 GirSubresource gir_subresource_whole(void);
 GirSubresource gir_subresource_mip(u32 level);
@@ -236,6 +240,267 @@ struct GirResolveImage {
     GirImageCopy region;
 };
 
+enum GirDescriptorKind {
+    GIR_DESCRIPTOR_KIND_SAMPLER,
+    GIR_DESCRIPTOR_KIND_IMAGE,
+    GIR_DESCRIPTOR_KIND_COMBINED_IMAGE_SAMPLER,
+    GIR_DESCRIPTOR_KIND_TEXEL_BUFFER,
+    GIR_DESCRIPTOR_KIND_BUFFER,
+    GIR_DESCRIPTOR_KIND_ACCELERATION_STRUCTURE,
+};
+typedef enum GirDescriptorKind GirDescriptorKind;
+
+typedef struct GirDescriptor GirDescriptor;
+struct GirDescriptor {
+    GirDescriptorKind kind;
+    GirValueId image;
+    GirValueId buffer;
+    GirExternalSampler sampler;
+    GirExternalBufferView view;
+    GirExternalAccelerationStructure acceleration_structure;
+    u64 offset;
+    u64 range;
+};
+
+enum GirDispatchSizeKind {
+    GIR_DISPATCH_SIZE_GROUPS,
+    GIR_DISPATCH_SIZE_INVOCATIONS,
+    GIR_DISPATCH_SIZE_INVOCATIONS_PER_PIXEL,
+    GIR_DISPATCH_SIZE_INVOCATIONS_PER_ELEMENT,
+    GIR_DISPATCH_SIZE_INDIRECT,
+};
+typedef enum GirDispatchSizeKind GirDispatchSizeKind;
+
+typedef struct GirDispatchSize GirDispatchSize;
+struct GirDispatchSize {
+    GirDispatchSizeKind kind;
+    GirValueId x;
+    GirValueId y;
+    GirValueId z;
+    GirValueId resource;
+    f32 scale[3];
+    u64 element_size;
+    u64 offset;
+};
+
+typedef struct GirDrawCount GirDrawCount;
+struct GirDrawCount {
+    GirValueId fixed;
+    GirValueId buffer;
+    u64 offset;
+    GirValueId max;
+};
+
+enum GirBindPoint {
+    GIR_BIND_POINT_GRAPHICS,
+    GIR_BIND_POINT_COMPUTE,
+    GIR_BIND_POINT_RAY_TRACING,
+};
+typedef enum GirBindPoint GirBindPoint;
+
+typedef struct GirAttachment GirAttachment;
+struct GirAttachment {
+    GirValueId resource;
+    GirValueId access;
+};
+
+typedef struct GirAttachmentClear GirAttachmentClear;
+struct GirAttachmentClear {
+    GirValueId attachment;
+    GirValueId color;
+};
+
+typedef struct GirConstructQueryPool GirConstructQueryPool;
+struct GirConstructQueryPool {
+    GirQueryType type;
+    u32 count;
+};
+
+typedef struct GirBuildAccelerationStructures GirBuildAccelerationStructures;
+struct GirBuildAccelerationStructures {
+    GirValueId builds;
+    u32 addresses_len;
+    const GirAccelerationStructureAddress *addresses;
+    u32 resources_len;
+    const GirAttachment *resources;
+};
+
+typedef struct GirWriteAccelerationStructureProperties GirWriteAccelerationStructureProperties;
+struct GirWriteAccelerationStructureProperties {
+    GirValueId source;
+    GirExternalAccelerationStructure structure;
+    GirValueId queries;
+    u32 first_query;
+};
+
+typedef struct GirCopyAccelerationStructure GirCopyAccelerationStructure;
+struct GirCopyAccelerationStructure {
+    GirValueId src;
+    GirValueId dst;
+    GirExternalAccelerationStructure source;
+    GirExternalAccelerationStructure destination;
+    GirAccelerationStructureCopyMode mode;
+};
+
+typedef struct GirBeginRendering GirBeginRendering;
+struct GirBeginRendering {
+    u32 attachments_len;
+    const GirAttachment *attachments;
+    u32 clears_len;
+    const GirAttachmentClear *clears;
+    GirValueId render_area;
+    GirValueId name;
+    u32 layer_count;
+    u32 view_mask;
+};
+
+typedef struct GirBindPipeline GirBindPipeline;
+struct GirBindPipeline {
+    GirValueId pass;
+    GirPipelineId pipeline;
+    GirBindPoint bind_point;
+};
+
+typedef struct GirSetState GirSetState;
+struct GirSetState {
+    GirValueId pass;
+    GirStateChange change;
+};
+
+typedef struct GirBindVertexBuffers GirBindVertexBuffers;
+struct GirBindVertexBuffers {
+    GirValueId pass;
+    u32 first_binding;
+    GirValueId buffers;
+    GirValueId offsets;
+};
+
+typedef struct GirBindIndexBuffer GirBindIndexBuffer;
+struct GirBindIndexBuffer {
+    GirValueId pass;
+    GirValueId buffer;
+    u64 offset;
+    GirIndexType index_type;
+};
+
+typedef struct GirWriteDescriptor GirWriteDescriptor;
+struct GirWriteDescriptor {
+    GirValueId pass;
+    u32 set;
+    u32 binding;
+    GirDescriptor descriptor;
+    GirValueId access;
+};
+
+typedef struct GirDrawContext GirDrawContext;
+struct GirDrawContext {
+    GirPipelineId pipeline;
+    GirPipelineState state;
+    GirDynamicValues dynamic;
+};
+
+typedef struct GirDraw GirDraw;
+struct GirDraw {
+    GirValueId pass;
+    GirValueId vertex_count;
+    GirValueId instance_count;
+    GirValueId first_vertex;
+    GirValueId first_instance;
+    GirDrawContext context;
+};
+
+typedef struct GirDrawIndexed GirDrawIndexed;
+struct GirDrawIndexed {
+    GirValueId pass;
+    GirValueId index_count;
+    GirValueId instance_count;
+    GirValueId first_index;
+    GirValueId vertex_offset;
+    GirValueId first_instance;
+    GirDrawContext context;
+};
+
+typedef struct GirDrawIndirect GirDrawIndirect;
+struct GirDrawIndirect {
+    GirValueId pass;
+    GIR_BOOL is_indexed;
+    GirValueId buffer;
+    u64 offset;
+    u32 stride;
+    GirDrawCount count;
+    GirDrawContext context;
+};
+
+typedef struct GirDrawMeshTasks GirDrawMeshTasks;
+struct GirDrawMeshTasks {
+    GirValueId pass;
+    GirValueId x;
+    GirValueId y;
+    GirValueId z;
+    GirDrawContext context;
+};
+
+typedef struct GirDrawMeshTasksIndirect GirDrawMeshTasksIndirect;
+struct GirDrawMeshTasksIndirect {
+    GirValueId pass;
+    GirValueId buffer;
+    u64 offset;
+    u32 stride;
+    GirDrawCount count;
+    GirDrawContext context;
+};
+
+typedef struct GirCallOpaque GirCallOpaque;
+struct GirCallOpaque {
+    GirValueId pass;
+    GirValueId body;
+    GirDrawContext context;
+};
+
+typedef struct GirEndRendering GirEndRendering;
+struct GirEndRendering {
+    GirValueId pass;
+};
+
+typedef struct GirBeginCompute GirBeginCompute;
+struct GirBeginCompute {
+    u32 attachments_len;
+    const GirAttachment *attachments;
+    GirValueId name;
+    GirDomainFlag domain;
+};
+
+typedef struct GirDispatch GirDispatch;
+struct GirDispatch {
+    GirValueId pass;
+    GirDispatchSize size;
+    GirPipelineId pipeline;
+    GirPushConstants push_constants;
+    GirSpecialization specialization;
+};
+
+typedef struct GirTraceRays GirTraceRays;
+struct GirTraceRays {
+    GirValueId pass;
+    GirValueId width;
+    GirValueId height;
+    GirValueId depth;
+    GirPipelineId pipeline;
+    GirPushConstants push_constants;
+    GirSpecialization specialization;
+};
+
+typedef struct GirEndCompute GirEndCompute;
+struct GirEndCompute {
+    GirValueId pass;
+};
+
+typedef struct GirPassResult GirPassResult;
+struct GirPassResult {
+    GirValueId completion;
+    GirValueId resource;
+};
+
 typedef struct GirLabel GirLabel;
 struct GirLabel {
     GirLabelId label;
@@ -291,6 +556,28 @@ enum GirIRKind {
     GIR_IR_UPDATE_BUFFER,
     GIR_IR_COPY_IMAGE,
     GIR_IR_RESOLVE_IMAGE,
+    GIR_IR_CONSTRUCT_QUERY_POOL,
+    GIR_IR_BUILD_ACCELERATION_STRUCTURES,
+    GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES,
+    GIR_IR_COPY_ACCELERATION_STRUCTURE,
+    GIR_IR_BEGIN_RENDERING,
+    GIR_IR_BIND_PIPELINE,
+    GIR_IR_SET_STATE,
+    GIR_IR_BIND_VERTEX_BUFFERS,
+    GIR_IR_BIND_INDEX_BUFFER,
+    GIR_IR_WRITE_DESCRIPTOR,
+    GIR_IR_DRAW,
+    GIR_IR_DRAW_INDEXED,
+    GIR_IR_DRAW_INDIRECT,
+    GIR_IR_DRAW_MESH_TASKS,
+    GIR_IR_DRAW_MESH_TASKS_INDIRECT,
+    GIR_IR_CALL_OPAQUE,
+    GIR_IR_END_RENDERING,
+    GIR_IR_BEGIN_COMPUTE,
+    GIR_IR_DISPATCH,
+    GIR_IR_TRACE_RAYS,
+    GIR_IR_END_COMPUTE,
+    GIR_IR_PASS_RESULT,
     GIR_IR_LABEL,
     GIR_IR_SELECTION_MERGE,
     GIR_IR_BRANCH,
@@ -324,6 +611,28 @@ struct GirIR {
         GirUpdateBuffer update_buffer;
         GirCopyImage copy_image;
         GirResolveImage resolve_image;
+        GirConstructQueryPool construct_query_pool;
+        GirBuildAccelerationStructures build_acceleration_structures;
+        GirWriteAccelerationStructureProperties write_acceleration_structure_properties;
+        GirCopyAccelerationStructure copy_acceleration_structure;
+        GirBeginRendering begin_rendering;
+        GirBindPipeline bind_pipeline;
+        GirSetState set_state;
+        GirBindVertexBuffers bind_vertex_buffers;
+        GirBindIndexBuffer bind_index_buffer;
+        GirWriteDescriptor write_descriptor;
+        GirDraw draw;
+        GirDrawIndexed draw_indexed;
+        GirDrawIndirect draw_indirect;
+        GirDrawMeshTasks draw_mesh_tasks;
+        GirDrawMeshTasksIndirect draw_mesh_tasks_indirect;
+        GirCallOpaque call_opaque;
+        GirEndRendering end_rendering;
+        GirBeginCompute begin_compute;
+        GirDispatch dispatch;
+        GirTraceRays trace_rays;
+        GirEndCompute end_compute;
+        GirPassResult pass_result;
         GirLabel label;
         GirSelectionMerge selection_merge;
         GirBranch branch;
@@ -386,12 +695,22 @@ struct GirResourceResolution {
     GirSubresource range;
 };
 
+GIR_BOOL gir_descriptor_image_value(const GirDescriptor *descriptor, GirValueId *image);
+GIR_BOOL gir_descriptor_buffer_value(const GirDescriptor *descriptor, GirValueId *buffer);
+GIR_BOOL gir_descriptor_resource(const GirDescriptor *descriptor, GirValueId *resource);
+GIR_BOOL gir_descriptor_supports_type(const GirDescriptor *descriptor, GirDescriptorType type);
+
+GIR_BOOL gir_draw_count_buffer(const GirDrawCount *count, GirValueId *buffer);
+u32 gir_scaled(u64 count, f32 scale);
+
 GirUnderlyingObject gir_ir_underlying_object(const GirIR *ir);
 GirSideEffect gir_ir_side_effects(const GirIR *ir);
 GIR_BOOL gir_ir_is_terminator(const GirIR *ir);
 GIR_BOOL gir_ir_opens_region(const GirIR *ir);
 GIR_BOOL gir_ir_closes_region(const GirIR *ir);
-GIR_BOOL gir_ir_is_barrier(const GirIR *ir);
+// The pipeline a draw or dispatch runs, GIR_NULLPTR for everything else.
+const GirPipelineId *gir_ir_pipeline_of(const GirIR *ir);
+GirDrawContext *gir_ir_draw_context(GirIR *ir);
 
 GIR_BOOL gir_ir_next_operand(const GirIR *ir, u32 *cursor, GirValueId *operand);
 GIR_BOOL gir_ir_next_resource_effect(const GirIR *ir, u32 *cursor, GirResourceEffect *effect);
