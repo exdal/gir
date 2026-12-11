@@ -640,12 +640,19 @@ test_buffer_transfers(void) {
     if (program) {
         u32 entry;
         CHECK(gir_program_label_index(program, 0, &entry));
-        CHECK(program->instructions_len == entry + 7);
-        CHECK(program->instructions[entry + 1] == whole);
-        CHECK(program->instructions[entry + 2] == fill);
-        CHECK(program->instructions[entry + 3] == update);
-        CHECK(program->instructions[entry + 4] == copy);
-        CHECK(program->instructions[entry + 5] == root);
+        const usize barriers = program_count(module, program, GIR_IR_BARRIER);
+        CHECK(barriers == 5);
+        CHECK(program->instructions_len == entry + 7 + barriers);
+        const GirValueId ordered[] = {whole, fill, update, copy, root};
+        usize at = entry;
+        for (usize i = 0; i < sizeof ordered / sizeof ordered[0]; ++i) {
+            do {
+                ++at;
+            } while (at < program->instructions_len &&
+                     gir_module_get(module, program->instructions[at])->kind == GIR_IR_BARRIER);
+            CHECK(at < program->instructions_len && program->instructions[at] == ordered[i]);
+        }
+
         gir_program_free(program);
     }
 

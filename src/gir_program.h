@@ -17,6 +17,7 @@ struct GirProgram {
 GIR_BOOL gir_program_write_access(const GirProgram *program, GirValueId id, GirAccess *access);
 GIR_BOOL
 gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorType *type);
+GIR_BOOL gir_program_sync(GirProgram *program, GirModule *module);
 GIR_BOOL gir_program_analyze(
     GirProgram *program, const GirModule *module, const GirPipelineBindings *pipelines
 );

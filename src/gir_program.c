@@ -266,7 +266,7 @@ gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
 
 GirProgram *
 gir_module_compile(
-    const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
+    GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
     const GirValueId *roots
 ) {
     if (!module || (roots_len != 0 && !roots)) {
@@ -300,12 +300,12 @@ gir_module_compile(
     };
     temp_end(scratch);
 
-    if (!gir_compile_resolve_labels(program, module->instructions.data)) {
+    if (!gir_program_analyze(program, module, pipelines) || !gir_program_sync(program, module)) {
         gir_program_free(program);
         return GIR_NULLPTR;
     }
 
-    if (!gir_program_analyze(program, module, pipelines)) {
+    if (!gir_compile_resolve_labels(program, module->instructions.data)) {
         gir_program_free(program);
         return GIR_NULLPTR;
     }

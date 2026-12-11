@@ -94,7 +94,7 @@ untyped_info(void) {
 
 static GirProgram *
 compile_with(
-    const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
+    GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
     const GirValueId *roots
 ) {
     GirProgram *program = gir_module_compile(module, pipelines, roots_len, roots);
@@ -104,7 +104,7 @@ compile_with(
 }
 
 static GirProgram *
-compile(const GirModule *module, GirValueId root) {
+compile(GirModule *module, GirValueId root) {
     return compile_with(module, GIR_NULLPTR, 1, &root);
 }
 

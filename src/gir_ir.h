@@ -535,6 +535,16 @@ struct GirPhi {
     const GirPhiIncoming *incoming;
 };
 
+typedef struct GirBarrier GirBarrier;
+struct GirBarrier {
+    GirValueId resource;
+    GirSubresource range;
+    GirAccess src_access;
+    GirAccess dst_access;
+    GIR_BOOL is_discard;
+    GirDomainFlag domain;
+};
+
 enum GirIRKind {
     GIR_IR_TYPE,
     GIR_IR_CONST,
@@ -584,6 +594,7 @@ enum GirIRKind {
     GIR_IR_BRANCH_CONDITIONAL,
     GIR_IR_RETURN,
     GIR_IR_PHI,
+    GIR_IR_BARRIER,
 };
 typedef enum GirIRKind GirIRKind;
 
@@ -638,6 +649,7 @@ struct GirIR {
         GirBranch branch;
         GirBranchConditional branch_conditional;
         GirPhi phi;
+        GirBarrier barrier;
     };
 };
 

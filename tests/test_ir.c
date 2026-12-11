@@ -170,8 +170,9 @@ test_side_effects(void) {
         {GIR_IR_BRANCH, GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR},
         {GIR_IR_BRANCH_CONDITIONAL, GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR},
         {GIR_IR_RETURN, GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR},
+        {GIR_IR_BARRIER, GIR_SIDE_EFFECT_SYNC | GIR_SIDE_EFFECT_COMMAND},
     };
-    CHECK(sizeof cases / sizeof cases[0] == GIR_IR_PHI + 1);
+    CHECK(sizeof cases / sizeof cases[0] == GIR_IR_BARRIER + 1);
     for (usize i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         const GirIR ir = {.kind = cases[i].kind};
         const GIR_BOOL is_terminator = cases[i].expected & GIR_SIDE_EFFECT_TERMINATOR;

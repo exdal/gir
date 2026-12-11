@@ -327,6 +327,7 @@ gir_ir_side_effects(const GirIR *ir) {
     case GIR_IR_BRANCH:
     case GIR_IR_BRANCH_CONDITIONAL:
     case GIR_IR_RETURN: return GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR;
+    case GIR_IR_BARRIER: return GIR_SIDE_EFFECT_SYNC | GIR_SIDE_EFFECT_COMMAND;
     }
 
     return GIR_SIDE_EFFECT_EMPTY;
@@ -698,6 +699,11 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         *operand = ir->phi.incoming[slot].value;
 
         return true;
+    }
+    case GIR_IR_BARRIER: {
+        slots[0] = ir->barrier.resource;
+        slots_len = 1;
+        break;
     }
     case GIR_IR_TYPE:
     case GIR_IR_CONST:
