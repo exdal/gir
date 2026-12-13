@@ -1287,6 +1287,7 @@ gir_acquire_next_image(
     GirVariableDecl *declared = &module->variables.data[module->variables.len - 1];
     declared->value.swapchain.external = *swapchain;
     declared->value.swapchain.extent = *extent;
+    declared->is_bound = true;
 
     return gir_acquire_next_image_from(module, variable, format, samples);
 }

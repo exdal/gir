@@ -140,6 +140,21 @@ struct GirSubmitWait {
     GirAccess access;
 };
 
+typedef struct GirAcquireWait GirAcquireWait;
+struct GirAcquireWait {
+    // which of the frame's acquire_next_image calls, counted from 0
+    u32 acquire;
+    GirAccess access;
+};
+
+typedef struct GirPresent GirPresent;
+struct GirPresent {
+    GirExternalSwapchain swapchain;
+    u32 image_index;
+};
+
+// A submit waits for the earlier submits and acquired images it names, and its images are presented
+// once it completes.
 typedef struct GirSubmit GirSubmit;
 struct GirSubmit {
     GirDomainFlag domain;
@@ -147,6 +162,10 @@ struct GirSubmit {
     const GirCommandList *command_lists;
     u32 waits_len;
     const GirSubmitWait *waits;
+    u32 acquire_waits_len;
+    const GirAcquireWait *acquire_waits;
+    u32 presents_len;
+    const GirPresent *presents;
 };
 
 typedef struct GirDriver GirDriver;
@@ -162,6 +181,14 @@ struct GirDriver {
     // Lives until the frame's work completes on the device.
     GirResult (*create_buffer)(GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer);
     GirResult (*create_image)(GirDriverFrame *frame, const GirImageInfo *info, GirImage *image);
+    GirResult (*acquire_next_image)(
+        GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 *image_index
+    );
+    // The whole image, with its levels and layers filled in.
+    GirResult (*swapchain_image)(
+        GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index,
+        GirImage *image
+    );
 
     GirResult (*begin_commands)(GirDriverFrame *frame, GirDomainFlag domain, GirCommandList *list);
 

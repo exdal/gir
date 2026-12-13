@@ -520,3 +520,20 @@ gir_program_set_image(GirProgram *program, GirValueId variable, const GirImage *
 
     return true;
 }
+
+GIR_BOOL
+gir_program_set_swapchain(
+    GirProgram *program, GirValueId variable, const GirExternalSwapchain *swapchain,
+    const GirExtent2D *extent
+) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_SWAPCHAIN);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.swapchain.external = *swapchain;
+    decl->value.swapchain.extent = *extent;
+    decl->is_bound = true;
+
+    return true;
+}

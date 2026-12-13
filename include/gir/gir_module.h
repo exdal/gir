@@ -258,9 +258,10 @@ GirProgram *gir_module_compile(
 void gir_program_free(GirProgram *program);
 
 // A program starts with the values its variables were declared with, and keeps what it is given for
-// every run until it is given another. Bytes, buffers and images must be given before the program
-// runs. A setter returns false when variable is not a variable of its kind, or for bytes of another
-// size, or an image of another format or sample count than declared.
+// every run until it is given another. Bytes, buffers, images and swapchains declared without one
+// must be given before the program runs. A setter returns false when variable is not a variable of
+// its kind, or for bytes of another size, or an image of another format or sample count than
+// declared.
 GIR_BOOL gir_program_set_bool(GirProgram *program, GirValueId variable, GIR_BOOL value);
 GIR_BOOL gir_program_set_i32(GirProgram *program, GirValueId variable, i32 value);
 GIR_BOOL gir_program_set_u32(GirProgram *program, GirValueId variable, u32 value);
@@ -276,5 +277,9 @@ GIR_BOOL
 gir_program_set_callback(GirProgram *program, GirValueId variable, GirCallbackFn fn, void *user);
 GIR_BOOL gir_program_set_buffer(GirProgram *program, GirValueId variable, const GirBuffer *buffer);
 GIR_BOOL gir_program_set_image(GirProgram *program, GirValueId variable, const GirImage *image);
+GIR_BOOL gir_program_set_swapchain(
+    GirProgram *program, GirValueId variable, const GirExternalSwapchain *swapchain,
+    const GirExtent2D *extent
+);
 
 #endif

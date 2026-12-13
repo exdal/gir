@@ -38,7 +38,7 @@ struct GirVariableDecl {
     GirValueId id;
     // the construct a buffer or image variable fills in
     GirValueId resource;
-    // bytes, buffers and images have no value until the program is given one
+    // bytes, buffers, images and swapchains have no value until the program is given one
     GIR_BOOL is_bound;
 };
 

@@ -11,6 +11,8 @@
 
 typedef GIR_ARRAY(GirCommandList) GirCommandListArray;
 typedef GIR_ARRAY(GirSubmitWait) GirSubmitWaitArray;
+typedef GIR_ARRAY(GirAcquireWait) GirAcquireWaitArray;
+typedef GIR_ARRAY(GirPresent) GirPresentArray;
 typedef GIR_ARRAY(GirSubmit) GirSubmitArray;
 typedef GIR_ARRAY(GirRenderingAttachment) GirRenderingAttachmentArray;
 
@@ -21,6 +23,18 @@ struct GirExecCallbackImage {
 };
 
 typedef GIR_ARRAY(GirExecCallbackImage) GirExecCallbackImageArray;
+
+typedef struct GirExecAcquire GirExecAcquire;
+struct GirExecAcquire {
+    GirValueId id;
+    GirExternalSwapchain swapchain;
+    u32 image_index;
+    u64 image;
+    GIR_BOOL is_waited;
+    GIR_BOOL is_presented;
+};
+
+typedef GIR_ARRAY(GirExecAcquire) GirExecAcquireArray;
 
 typedef struct GirExecBound GirExecBound;
 struct GirExecBound {
@@ -41,6 +55,8 @@ struct GirExecQueue {
     GirCommandList list;
     GirCommandListArray lists;
     GirSubmitWaitArray waits;
+    GirAcquireWaitArray acquire_waits;
+    GirPresentArray presents;
     GirExecBound bound;
 };
 
@@ -65,6 +81,8 @@ struct GirExec {
     GirDriverDescriptorArray descriptors;
     // the images the open pass declared, for callbacks to look up
     GirExecCallbackImageArray callback_images;
+    // in the order they were acquired, which is how a submit names them
+    GirExecAcquireArray acquires;
 };
 
 static const GirDomainFlag gir_exec_domains[GIR_EXEC_QUEUES] = {
@@ -243,7 +261,8 @@ gir_exec_switch_to(GirExec *exec, GirDomainFlag domain) {
 
 static GIR_BOOL
 gir_exec_has_pending(const GirExecQueue *queue) {
-    return queue->is_recording || queue->lists.len != 0 || queue->waits.len != 0;
+    return queue->is_recording || queue->lists.len != 0 || queue->waits.len != 0 ||
+           queue->acquire_waits.len != 0 || queue->presents.len != 0;
 }
 
 static void
@@ -254,7 +273,7 @@ gir_exec_flush(GirExec *exec, u32 index) {
         queue->is_recording = false;
     }
 
-    if (queue->lists.len == 0 && queue->waits.len == 0) {
+    if (!gir_exec_has_pending(queue)) {
         return;
     }
 
@@ -274,10 +293,26 @@ gir_exec_flush(GirExec *exec, u32 index) {
             queue->waits.len,
             sizeof *queue->waits.data
         ),
+        .acquire_waits_len = queue->acquire_waits.len,
+        .acquire_waits = gir_array_clone(
+            exec->arena,
+            queue->acquire_waits.data,
+            queue->acquire_waits.len,
+            sizeof *queue->acquire_waits.data
+        ),
+        .presents_len = queue->presents.len,
+        .presents = gir_array_clone(
+            exec->arena,
+            queue->presents.data,
+            queue->presents.len,
+            sizeof *queue->presents.data
+        ),
     };
     gir_array_push(exec->arena, &exec->submits, submit);
     queue->lists.len = 0;
     queue->waits.len = 0;
+    queue->acquire_waits.len = 0;
+    queue->presents.len = 0;
 }
 
 static void
@@ -360,6 +395,21 @@ gir_exec_queue_sync(GirExec *exec, GirDomainFlag src, GirDomainFlag dst, GirAcce
     }
 }
 
+// an acquired image is waited for by the first queue to touch it
+static void
+gir_exec_wait_acquire(GirExec *exec, u64 image, GirAccess access) {
+    for (u32 i = 0; i < exec->acquires.len; ++i) {
+        GirExecAcquire *acquire = &exec->acquires.data[i];
+        if (acquire->image != image || acquire->is_waited) {
+            continue;
+        }
+
+        const GirAcquireWait wait = {.acquire = i, .access = access};
+        gir_array_push(exec->arena, &gir_exec_queue(exec)->acquire_waits, wait);
+        acquire->is_waited = true;
+    }
+}
+
 static GirResult
 gir_exec_record_barriers(GirExec *exec, const GirValueId *ids, u32 len) {
     GirCommandList list;
@@ -396,6 +446,8 @@ gir_exec_record_barriers(GirExec *exec, const GirValueId *ids, u32 len) {
             if (!gir_exec_apply_range(resource->image.range, barrier->range, &out->image.range)) {
                 return GIR_ERROR_INVALID_PROGRAM;
             }
+
+            gir_exec_wait_acquire(exec, resource->image.image.external.handle, barrier->dst_access);
         } break;
         default: return GIR_ERROR_INVALID_PROGRAM;
         }
@@ -485,7 +537,20 @@ gir_exec_variable(GirExec *exec, GirValueId id, const GirVariable *variable) {
             .bytes = {.data = decl->value.bytes, .size = decl->kind.size},
         };
     } break;
-    // TODO: swapchains, acceleration structure builds and query pools
+    case GIR_VARIABLE_TAG_SWAPCHAIN: {
+        if (!decl->is_bound) {
+            return GIR_ERROR_UNBOUND_VARIABLE;
+        }
+
+        *value = (GirRuntimeValue){
+            .kind = GIR_RUNTIME_VALUE_SWAPCHAIN,
+            .swapchain = {
+                .external = decl->value.swapchain.external,
+                .extent = decl->value.swapchain.extent
+            },
+        };
+    } break;
+    // TODO: acceleration structure builds and query pools
     default: return GIR_ERROR_UNSUPPORTED;
     }
 
@@ -2278,6 +2343,110 @@ gir_recorder_dispatch(GirRecorder *recorder, u32 groups_x, u32 groups_y, u32 gro
     }
 }
 
+static const GirExternalSwapchain *
+gir_exec_swapchain(const GirExec *exec, GirValueId id) {
+    const GirRuntimeValue *value = gir_exec_value(exec, id);
+
+    return value->kind == GIR_RUNTIME_VALUE_SWAPCHAIN ? &value->swapchain.external : GIR_NULLPTR;
+}
+
+static GirResult
+gir_exec_acquire_next_image(GirExec *exec, GirValueId id, const GirAcquireNextImage *acquire) {
+    const GirExternalSwapchain *swapchain = gir_exec_swapchain(exec, acquire->swapchain);
+    if (!swapchain) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    u32 image_index;
+    const GirResult result = exec->driver->acquire_next_image(exec->frame, swapchain, &image_index);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    const GirExecAcquire acquired = {
+        .id = id,
+        .swapchain = *swapchain,
+        .image_index = image_index,
+    };
+    gir_array_push(exec->arena, &exec->acquires, acquired);
+    exec->values[id] = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_U32, .u32 = image_index};
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_swapchain_image(GirExec *exec, GirValueId id, const GirSwapchainImage *swapchain_image) {
+    const GirValueId acquire_id = gir_exec_resolve(exec, swapchain_image->acquire);
+    GirExecAcquire *acquire = GIR_NULLPTR;
+    for (u32 i = exec->acquires.len; i > 0; --i) {
+        if (exec->acquires.data[i - 1].id == acquire_id) {
+            acquire = &exec->acquires.data[i - 1];
+            break;
+        }
+    }
+
+    if (!acquire) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    GirImage image;
+    const GirResult result =
+        exec->driver
+            ->swapchain_image(exec->frame, &acquire->swapchain, acquire->image_index, &image);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    acquire->image = image.external.handle;
+    exec->values[id] = (GirRuntimeValue){
+        .kind = GIR_RUNTIME_VALUE_IMAGE,
+        .image = {
+            .image = image,
+            .range =
+                {
+                    .base_level = image.base_level,
+                    .level_count = image.level_count,
+                    .base_layer = image.base_layer,
+                    .layer_count = image.layer_count,
+                },
+            .format = swapchain_image->format,
+            .view_type = image.view_type,
+        },
+    };
+
+    return GIR_SUCCESS;
+}
+
+// a present waits for everything recorded so far on its queue, so that queue is submitted with it
+static GirResult
+gir_exec_present(GirExec *exec, const GirExport *export) {
+    const GirImageView *image = gir_exec_image(exec, export->resource);
+    GirAccess access;
+    if (!image || !gir_exec_access(exec, export->access, &access)) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    for (u32 i = 0; i < exec->acquires.len; ++i) {
+        GirExecAcquire *acquire = &exec->acquires.data[i];
+        if (acquire->image != image->image.external.handle || acquire->is_presented) {
+            continue;
+        }
+
+        gir_exec_wait_acquire(exec, acquire->image, access);
+        const GirPresent present = {
+            .swapchain = acquire->swapchain,
+            .image_index = acquire->image_index,
+        };
+        gir_array_push(exec->arena, &gir_exec_queue(exec)->presents, present);
+        acquire->is_presented = true;
+        gir_exec_flush(exec, exec->active);
+
+        return GIR_SUCCESS;
+    }
+
+    return GIR_ERROR_INVALID_PROGRAM;
+}
+
 // commands outside a pass run on graphics, a pass on its own domain
 static void
 gir_exec_route(GirExec *exec, const GirIR *ir) {
@@ -2344,15 +2513,20 @@ gir_exec_instruction(GirExec *exec, GirValueId id, const GirIR *ir) {
     case GIR_IR_CONSTRUCT_IMAGE: return gir_exec_construct_image(exec, id, &ir->construct_image);
     case GIR_IR_VIEW: return gir_exec_view(exec, id, &ir->view);
     case GIR_IR_EXPORT: {
-        // TODO: present
         if ((ir->export.dst_domain & GIR_DOMAIN_PRESENT) != 0) {
-            return GIR_ERROR_UNSUPPORTED;
+            const GirResult result = gir_exec_present(exec, &ir->export);
+            if (result != GIR_SUCCESS) {
+                return result;
+            }
         }
 
         gir_exec_forward(exec, id, ir->export.resource);
 
         return GIR_SUCCESS;
     }
+    case GIR_IR_ACQUIRE_NEXT_IMAGE:
+        return gir_exec_acquire_next_image(exec, id, &ir->acquire_next_image);
+    case GIR_IR_SWAPCHAIN_IMAGE: return gir_exec_swapchain_image(exec, id, &ir->swapchain_image);
     case GIR_IR_QUEUE_SYNC: {
         const GirQueueSync *sync = &ir->queue_sync;
         gir_exec_queue_sync(exec, sync->src, sync->dst, sync->dst_access);
@@ -2391,7 +2565,7 @@ gir_exec_instruction(GirExec *exec, GirValueId id, const GirIR *ir) {
     case GIR_IR_DISPATCH: return gir_exec_dispatch(exec, id, &ir->dispatch);
     case GIR_IR_TRACE_RAYS: return gir_exec_trace_rays(exec, id, &ir->trace_rays);
     case GIR_IR_CALL_OPAQUE: return gir_exec_call_opaque(exec, id, &ir->call_opaque);
-    // TODO: swapchains, queries and acceleration structures
+    // TODO: queries and acceleration structures
     default: return GIR_ERROR_UNSUPPORTED;
     }
 }
@@ -2493,6 +2667,16 @@ gir_exec_run(GirExec *exec) {
 // async queues first, so graphics is the last to be submitted and the one the join lands on
 static void
 gir_exec_finish(GirExec *exec) {
+    // an acquire is waited for even when nothing touched its image
+    for (u32 i = 0; i < exec->acquires.len; ++i) {
+        GirExecAcquire *acquire = &exec->acquires.data[i];
+        if (!acquire->is_waited) {
+            const GirAcquireWait wait = {.acquire = i, .access = GIR_ACCESS_MEMORY_RW};
+            gir_array_push(exec->arena, &exec->queues[0].acquire_waits, wait);
+            acquire->is_waited = true;
+        }
+    }
+
     const u32 order[GIR_EXEC_QUEUES] = {1, 2, 0};
     for (u32 i = 0; i < GIR_EXEC_QUEUES; ++i) {
         gir_exec_flush(exec, order[i]);

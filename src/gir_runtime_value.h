@@ -24,6 +24,7 @@ enum GirRuntimeValueKind {
     GIR_RUNTIME_VALUE_REFERENCE,
     GIR_RUNTIME_VALUE_CALLBACK,
     GIR_RUNTIME_VALUE_BYTES,
+    GIR_RUNTIME_VALUE_SWAPCHAIN,
 };
 typedef enum GirRuntimeValueKind GirRuntimeValueKind;
 
@@ -55,6 +56,10 @@ struct GirRuntimeValue {
             const u8 *data;
             u32 size;
         } bytes;
+        struct {
+            GirExternalSwapchain external;
+            GirExtent2D extent;
+        } swapchain;
     };
 };
 

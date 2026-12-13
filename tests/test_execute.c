@@ -74,6 +74,9 @@ struct Mock {
     u32 submits_len;
     GirSubmit submits[8];
     u32 lists_len[8];
+    GirAcquireWait acquire_waits[8];
+    GirPresent presents[8];
+    u32 acquires_len;
     GIR_BOOL is_begun;
     GIR_BOOL is_submitted;
     GIR_BOOL is_aborted;
@@ -115,6 +118,15 @@ mock_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_l
         mock->submits[i] = submits[i];
         mock->submits[i].command_lists = GIR_NULLPTR;
         mock->submits[i].waits = GIR_NULLPTR;
+        mock->submits[i].acquire_waits = GIR_NULLPTR;
+        mock->submits[i].presents = GIR_NULLPTR;
+        if (submits[i].acquire_waits_len != 0) {
+            mock->acquire_waits[i] = submits[i].acquire_waits[0];
+        }
+
+        if (submits[i].presents_len != 0) {
+            mock->presents[i] = submits[i].presents[0];
+        }
         mock->lists_len[i] = submits[i].command_lists_len;
     }
 
@@ -140,6 +152,36 @@ mock_create_image(GirDriverFrame *frame, const GirImageInfo *info, GirImage *ima
     Event *event = push_event(frame, EVENT_CREATE_IMAGE, 0);
     event->image_info = *info;
     image->external.handle = ++frame->mock->next_handle;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+mock_acquire_next_image(
+    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 *image_index
+) {
+    (void)swapchain;
+    *image_index = 2 + frame->mock->acquires_len++;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+mock_swapchain_image(
+    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index, GirImage *image
+) {
+    (void)frame;
+    *image = (GirImage){
+        .external = {.handle = swapchain->handle * 100 + image_index},
+        .extent = {64, 32, 1},
+        .format = GIR_FORMAT_BGRA8_UNORM,
+        .samples = GIR_SAMPLES_1,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .usage = GIR_IMAGE_USAGE_COLOR_ATTACHMENT | GIR_IMAGE_USAGE_TRANSFER_DST,
+        .level_count = 1,
+        .layer_count = 1,
+    };
 
     return GIR_SUCCESS;
 }
@@ -406,6 +448,8 @@ mock_driver(Mock *mock) {
         .abort_frame = mock_abort_frame,
         .create_buffer = mock_create_buffer,
         .create_image = mock_create_image,
+        .acquire_next_image = mock_acquire_next_image,
+        .swapchain_image = mock_swapchain_image,
         .begin_commands = mock_begin_commands,
         .cmd_barriers = mock_barriers,
         .cmd_clear_image = mock_clear,
@@ -1310,6 +1354,90 @@ test_set_values_last_until_set_again(void) {
     gir_module_free(module);
 }
 
+static const GirExternalSwapchain test_swapchain = {.handle = 5};
+static const GirExtent2D test_swapchain_extent = {64, 32};
+
+static void
+test_acquired_image_is_waited_for_and_presented(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = gir_acquire_next_image(
+        module,
+        &test_swapchain,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1,
+        &test_swapchain_extent
+    );
+    const GirClearValue color = {.color_f32 = {0, 0, 1, 1}};
+    const GirValueId cleared = gir_clear(module, image, &color);
+    const GirValueId presented =
+        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, presented, &mock) == GIR_SUCCESS);
+    const Event *clear = find_event(&mock, EVENT_CLEAR, 0);
+    CHECK(clear && clear->images[0].image.external.handle == 502);
+    CHECK(mock.submits_len == 1 && mock.lists_len[0] == 1);
+    CHECK(mock.submits[0].acquire_waits_len == 1 && mock.submits[0].presents_len == 1);
+    CHECK(mock.acquire_waits[0].acquire == 0);
+    CHECK(mock.acquire_waits[0].access == GIR_ACCESS_CLEAR);
+    CHECK(mock.presents[0].swapchain.handle == 5 && mock.presents[0].image_index == 2);
+    gir_module_free(module);
+}
+
+static void
+test_only_acquired_images_can_be_presented(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = imported_image(module, 0, 1);
+    const GirValueId presented =
+        gir_export_to(module, image, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, presented, &mock) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(mock.is_aborted && !mock.is_submitted);
+    gir_module_free(module);
+}
+
+static void
+test_untouched_acquire_is_still_waited_for(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = gir_acquire_next_image(
+        module,
+        &test_swapchain,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1,
+        &test_swapchain_extent
+    );
+
+    Mock mock;
+    CHECK(compile_and_execute(module, image, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len == 1 && mock.lists_len[0] == 0);
+    CHECK(mock.submits[0].acquire_waits_len == 1 && mock.submits[0].presents_len == 0);
+    CHECK(mock.acquire_waits[0].access == GIR_ACCESS_MEMORY_RW);
+    gir_module_free(module);
+}
+
+static void
+test_swapchain_variable_must_be_given(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId swapchain = gir_declare_swapchain_var(module, "window");
+    const GirValueId image =
+        gir_acquire_next_image_from(module, swapchain, GIR_FORMAT_BGRA8_UNORM, GIR_SAMPLES_1);
+    const GirValueId presented =
+        gir_export_to(module, image, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &presented);
+    CHECK(program != GIR_NULLPTR);
+
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
+    const GirExternalSwapchain window = {.handle = 7};
+    CHECK(gir_program_set_swapchain(program, swapchain, &window, &test_swapchain_extent));
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len == 1 && mock.presents[0].swapchain.handle == 7);
+    CHECK(mock.acquire_waits[0].access == GIR_ACCESS_PRESENT);
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
 int
 main(void) {
     test_whole_buffer_copy_takes_the_smaller_size();
@@ -1337,6 +1465,10 @@ main(void) {
     test_bytes_must_be_given_before_running();
     test_push_constants_read_bound_bytes();
     test_set_values_last_until_set_again();
+    test_acquired_image_is_waited_for_and_presented();
+    test_only_acquired_images_can_be_presented();
+    test_untouched_acquire_is_still_waited_for();
+    test_swapchain_variable_must_be_given();
 
     return gir_test_failed;
 }
