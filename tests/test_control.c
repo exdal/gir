@@ -1,4 +1,5 @@
 #include "gir_module.h"
+#include "gir_program.h"
 
 #include "test.h"
 
@@ -14,10 +15,10 @@ position_of(const GirProgram *program, GirValueId id) {
 }
 
 static usize
-count_kind(const GirModule *module, const GirProgram *program, GirIRKind kind) {
+count_kind(const GirProgram *program, GirIRKind kind) {
     usize count = 0;
     for (usize i = 0; i < program->instructions_len; ++i) {
-        count += gir_module_get(module, program->instructions[i])->kind == kind;
+        count += gir_program_get(program, program->instructions[i])->kind == kind;
     }
 
     return count;
@@ -92,23 +93,28 @@ test_if_else_places_labels_and_phi(void) {
     if (program) {
         CHECK(position_of(program, selection) < position_of(program, then_label));
         CHECK(position_of(program, then_label) < position_of(program, written));
-        CHECK(position_of(program, written) < position_of(program, else_label));
-        CHECK(position_of(program, else_label) < position_of(program, merge_label));
+        CHECK(position_of(program, written) < position_of(program, merge_label));
+        CHECK(position_of(program, else_label) == ~(usize)0);
         CHECK(position_of(program, merge_label) < position_of(program, merged));
         CHECK(position_of(program, condition) < position_of(program, selection));
         CHECK(position_of(program, target) < position_of(program, selection));
-        CHECK(count_kind(module, program, GIR_IR_LABEL) == 3);
-        CHECK(count_kind(module, program, GIR_IR_BEGIN_COMPUTE) == 1);
+        CHECK(count_kind(program, GIR_IR_LABEL) == 2);
+        CHECK(count_kind(program, GIR_IR_BEGIN_COMPUTE) == 1);
         for (usize i = 0; i < program->instructions_len; ++i) {
-            if (gir_module_get(module, program->instructions[i])->kind == GIR_IR_BEGIN_COMPUTE) {
-                CHECK(i > position_of(program, then_label) && i < position_of(program, else_label));
+            if (gir_program_get(program, program->instructions[i])->kind == GIR_IR_BEGIN_COMPUTE) {
+                CHECK(i > position_of(program, then_label) && i < position_of(program, merge_label));
             }
         }
 
         u32 index;
-        for (GirLabelId label = 1; label < 4; ++label) {
-            CHECK(gir_program_label_index(program, label, &index));
-        }
+        CHECK(gir_program_label_index(program, MERGE, &index));
+        CHECK(gir_program_label_index(program, THEN, &index));
+        CHECK(!gir_program_label_index(program, ELSE, &index));
+        const GirBranchConditional *branch =
+            &gir_program_get(program, then_label - 1)->branch_conditional;
+        CHECK(branch->true_label == THEN && branch->false_label == MERGE);
+        const GirPhi *rewired = &gir_program_get(program, merged)->phi;
+        CHECK(rewired->incoming[0].label == THEN && rewired->incoming[1].label == ENTRY);
 
         CHECK(!gir_program_label_index(program, ENTRY, &index));
 
@@ -164,14 +170,7 @@ test_nested_selections(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &outer);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        const GirLabelId order[] = {
-            OUTER_THEN,
-            INNER_THEN,
-            INNER_ELSE,
-            INNER_MERGE,
-            OUTER_ELSE,
-            OUTER_MERGE,
-        };
+        const GirLabelId order[] = {OUTER_THEN, INNER_THEN, INNER_MERGE, OUTER_MERGE};
         usize previous = 0;
         for (usize i = 0; i < sizeof order / sizeof order[0]; ++i) {
             u32 index;
@@ -180,16 +179,19 @@ test_nested_selections(void) {
             previous = index;
         }
 
-        CHECK(count_kind(module, program, GIR_IR_LABEL) == 6);
+        CHECK(count_kind(program, GIR_IR_LABEL) == 4);
         CHECK(find_label(module, 0) == GIR_INVALID_VALUE);
-        CHECK(count_kind(module, program, GIR_IR_SELECTION_MERGE) == 2);
-        CHECK(count_kind(module, program, GIR_IR_BRANCH_CONDITIONAL) == 2);
-        CHECK(count_kind(module, program, GIR_IR_BRANCH) == 4);
-        CHECK(count_kind(module, program, GIR_IR_PHI) == 2);
+        CHECK(count_kind(program, GIR_IR_SELECTION_MERGE) == 2);
+        CHECK(count_kind(program, GIR_IR_BRANCH_CONDITIONAL) == 2);
+        CHECK(count_kind(program, GIR_IR_BRANCH) == 2);
+        CHECK(count_kind(program, GIR_IR_PHI) == 2);
         CHECK(position_of(program, written) > position_of(program, find_label(module, INNER_THEN)));
-        CHECK(position_of(program, written) < position_of(program, find_label(module, INNER_ELSE)));
+        CHECK(position_of(program, written) < position_of(program, find_label(module, INNER_MERGE)));
+        CHECK(find_label(module, INNER_ELSE) != GIR_INVALID_VALUE);
+        CHECK(position_of(program, find_label(module, INNER_ELSE)) == ~(usize)0);
+        CHECK(position_of(program, find_label(module, OUTER_ELSE)) == ~(usize)0);
         CHECK(position_of(program, inner) > position_of(program, find_label(module, INNER_MERGE)));
-        CHECK(position_of(program, inner) < position_of(program, find_label(module, OUTER_ELSE)));
+        CHECK(position_of(program, inner) < position_of(program, find_label(module, OUTER_MERGE)));
         CHECK(position_of(program, outer) > position_of(program, find_label(module, OUTER_MERGE)));
         gir_program_free(program);
     }
@@ -218,8 +220,10 @@ test_sequential_selections_declare_fresh_labels(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &last);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(count_kind(module, program, GIR_IR_LABEL) == 9);
-        CHECK(count_kind(module, program, GIR_IR_BRANCH) == 6);
+        CHECK(count_kind(program, GIR_IR_LABEL) == 1);
+        CHECK(count_kind(program, GIR_IR_BRANCH) == 1);
+        CHECK(count_kind(program, GIR_IR_BRANCH_CONDITIONAL) == 0);
+        CHECK(count_kind(program, GIR_IR_SELECTION_MERGE) == 0);
         gir_program_free(program);
     }
 
@@ -253,7 +257,7 @@ test_several_values_merge_in_order(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 2, merged);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(count_kind(module, program, GIR_IR_BEGIN_COMPUTE) == 2);
+        CHECK(count_kind(program, GIR_IR_BEGIN_COMPUTE) == 2);
         CHECK(position_of(program, merged[0]) < position_of(program, merged[1]));
         gir_program_free(program);
     }
@@ -295,12 +299,13 @@ test_entry_block_is_implicit(void) {
         CHECK(position_of(program, before) < selection);
         CHECK(position_of(program, condition) < selection);
         for (usize i = 0; i < selection; ++i) {
-            const GirIRKind kind = gir_module_get(module, program->instructions[i])->kind;
+            const GirIRKind kind = gir_program_get(program, program->instructions[i])->kind;
             CHECK(kind != GIR_IR_LABEL && kind != GIR_IR_BRANCH);
             CHECK(kind != GIR_IR_BRANCH_CONDITIONAL && kind != GIR_IR_PHI);
         }
 
-        CHECK(count_kind(module, program, GIR_IR_LABEL) == 3);
+        CHECK(count_kind(program, GIR_IR_LABEL) == 2);
+        CHECK(gir_program_get(program, merged)->phi.incoming[1].label == 0);
         gir_program_free(program);
     }
 
@@ -339,7 +344,7 @@ test_modules_without_selections_have_no_labels(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &written);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(count_kind(module, program, GIR_IR_LABEL) == 0);
+        CHECK(count_kind(program, GIR_IR_LABEL) == 0);
         gir_program_free(program);
     }
 

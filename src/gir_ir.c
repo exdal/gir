@@ -185,6 +185,24 @@ gir_subresource_contains(GirSubresource self, GirSubresource other) {
            gir_subresource_layer_end(self) >= gir_subresource_layer_end(other);
 }
 
+GirAspect
+gir_format_aspect(GirFormat format) {
+    switch (format) {
+    case GIR_FORMAT_D16_UNORM:
+    case GIR_FORMAT_D24_PLUS:
+    case GIR_FORMAT_D32_FLOAT: return GIR_ASPECT_DEPTH;
+    case GIR_FORMAT_S8_UINT: return GIR_ASPECT_STENCIL;
+    case GIR_FORMAT_D24_PLUS_S8_UINT:
+    case GIR_FORMAT_D32_FLOAT_S8_UINT: return GIR_ASPECT_DEPTH | GIR_ASPECT_STENCIL;
+    default: return GIR_ASPECT_COLOR;
+    }
+}
+
+GIR_BOOL
+gir_barrier_is_memory(const GirBarrier *barrier) {
+    return barrier->resource == GIR_INVALID_VALUE;
+}
+
 GirUnderlyingObject
 gir_ir_underlying_object(const GirIR *ir) {
     switch (ir->kind) {

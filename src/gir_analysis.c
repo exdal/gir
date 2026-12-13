@@ -1,4 +1,5 @@
 #include "gir_module.h"
+#include "gir_program.h"
 
 #include <stdio.h>
 

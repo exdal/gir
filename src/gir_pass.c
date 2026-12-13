@@ -17,19 +17,6 @@ gir_module_expect_no_open_pass(GirModule *module, const char *when) {
     module->pass.is_open = false;
 }
 
-static GirAspect
-gir_format_aspect(GirFormat format) {
-    switch (format) {
-    case GIR_FORMAT_D16_UNORM:
-    case GIR_FORMAT_D24_PLUS:
-    case GIR_FORMAT_D32_FLOAT: return GIR_ASPECT_DEPTH;
-    case GIR_FORMAT_S8_UINT: return GIR_ASPECT_STENCIL;
-    case GIR_FORMAT_D24_PLUS_S8_UINT:
-    case GIR_FORMAT_D32_FLOAT_S8_UINT: return GIR_ASPECT_DEPTH | GIR_ASPECT_STENCIL;
-    default: return GIR_ASPECT_COLOR;
-    }
-}
-
 static void
 gir_module_open_rendering(GirModule *module, GirValueId begin_id) {
     const GirBeginRendering *begin = &gir_module_get(module, begin_id)->begin_rendering;
@@ -272,7 +259,7 @@ gir_ir_set_pass(GirIR *ir, GirValueId pass) {
     case GIR_IR_CALL_OPAQUE: ir->call_opaque.pass = pass; break;
     case GIR_IR_DISPATCH: ir->dispatch.pass = pass; break;
     case GIR_IR_TRACE_RAYS: ir->trace_rays.pass = pass; break;
-    default: break;
+    default:;
     }
 }
 
@@ -331,7 +318,7 @@ gir_module_infer(GirModule *module, GirIR *ir) {
             gir_specialization_clone(module->arena, &pass->state.specialization);
         break;
     }
-    default: break;
+    default:;
     }
 }
 

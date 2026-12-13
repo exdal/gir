@@ -1,12 +1,12 @@
 #ifndef GIR_PROGRAM_H
 #define GIR_PROGRAM_H
 
-#include "gir/gir_module.h"
 #include "gir_ir.h"
 #include "gir_map.h"
 
 struct GirProgram {
     Arena *arena;
+    GirModule *ir;
     const GirValueId *instructions;
     usize instructions_len;
     GirMap labels;
@@ -30,6 +30,7 @@ gir_batch_unpack(u64 packed) {
     return (GirBatch){.index = (u32)(packed >> 32), .domain = (GirDomainFlag)(u32)packed};
 }
 
+const GirIR *gir_program_get(const GirProgram *program, GirValueId id);
 GIR_BOOL gir_program_write_access(const GirProgram *program, GirValueId id, GirAccess *access);
 GIR_BOOL
 gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorType *type);
@@ -37,6 +38,11 @@ gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorTy
 GIR_BOOL
 gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMap *batches);
 GIR_BOOL gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches);
+void gir_program_fold_clears(GirProgram *program, GirModule *module);
+void gir_program_simplify_cfg(GirProgram *program, GirModule *module);
+void gir_program_schedule_barriers(GirProgram *program, const GirModule *module);
+void gir_program_fold_barriers(GirProgram *program, GirModule *module);
+void gir_program_normalize_barriers(GirProgram *program, GirModule *module);
 GIR_BOOL gir_program_analyze(
     GirProgram *program, const GirModule *module, const GirPipelineBindings *pipelines
 );

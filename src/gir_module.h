@@ -6,7 +6,6 @@
 #include "gir_ir.h"
 #include "gir_map.h"
 #include "gir_pipeline_state.h"
-#include "gir_program.h"
 
 typedef struct GirVariableValue GirVariableValue;
 struct GirVariableValue {

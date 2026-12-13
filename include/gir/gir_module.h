@@ -248,9 +248,10 @@ void gir_end_if(GirModule *module, const GirValueId *skipped, u32 len, GirValueI
 // Returns GIR_NULLPTR for invalid or cyclic value dependencies, duplicate labels, missing targets,
 // or descriptors that do not fit the pipelines they are consumed by. A GIR_NULLPTR pipelines checks
 // nothing against a reflection, so it only suits modules that write no descriptors.
-// Compiling adds the barrier instructions it needs to the module.
+// Compiling leaves the module unchanged. The program owns a copy of the IR until gir_program_free,
+// but it shares the module's payload arrays, so the module must outlive the program.
 GirProgram *gir_module_compile(
-    GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
+    const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
     const GirValueId *roots
 );
 void gir_program_free(GirProgram *program);

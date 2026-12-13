@@ -1,6 +1,6 @@
-#include "gir_module.h"
+#include "gir_program.h"
 
-#include <string.h>
+#include "gir_module.h"
 
 typedef struct GirCompileFrame GirCompileFrame;
 struct GirCompileFrame {
@@ -223,7 +223,8 @@ gir_compile_targets_exist(const GirProgram *program, const GirIR *ir) {
         return gir_program_label_index(program, ir->selection_merge.merge, GIR_NULLPTR);
     case GIR_IR_PHI: {
         for (u32 i = 0; i < ir->phi.incoming_len; ++i) {
-            if (!gir_program_label_index(program, ir->phi.incoming[i].label, GIR_NULLPTR)) {
+            const GirLabelId label = ir->phi.incoming[i].label;
+            if (label != GIR_ENTRY_LABEL && !gir_program_label_index(program, label, GIR_NULLPTR)) {
                 return false;
             }
         }
@@ -262,7 +263,7 @@ gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
 
 GirProgram *
 gir_module_compile(
-    GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
+    const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
     const GirValueId *roots
 ) {
     if (!module || (roots_len != 0 && !roots)) {
@@ -296,23 +297,45 @@ gir_module_compile(
     };
     temp_end(scratch);
 
+    GirModule *ir = push_array(arena, GirModule, 1);
+    program->ir = ir;
+    *ir = *module;
+    ir->arena = arena;
+    gir_array_copy(arena, &ir->instructions, &module->instructions);
+    gir_array_copy(arena, &ir->resolutions, &module->resolutions);
+    gir_array_copy(arena, &ir->instruction_block, &module->instruction_block);
+
     Arena *schedule_arena = ARENA_ALLOC();
     GirMap batches = {0};
-    const GIR_BOOL is_ready = gir_program_analyze(program, module, pipelines) &&
-                              gir_program_schedule(program, module, schedule_arena, &batches) &&
-                              gir_program_sync(program, module, &batches);
+    GIR_BOOL is_ready = gir_program_analyze(program, ir, pipelines);
+    if (is_ready) {
+        gir_program_fold_clears(program, ir);
+        is_ready = gir_program_schedule(program, ir, schedule_arena, &batches) &&
+                   gir_program_sync(program, ir, &batches);
+    }
+
     arena_release(schedule_arena);
     if (!is_ready) {
         gir_program_free(program);
         return GIR_NULLPTR;
     }
 
-    if (!gir_compile_resolve_labels(program, module->instructions.data)) {
+    gir_program_simplify_cfg(program, ir);
+    gir_program_schedule_barriers(program, ir);
+    gir_program_fold_barriers(program, ir);
+    gir_program_normalize_barriers(program, ir);
+
+    if (!gir_compile_resolve_labels(program, ir->instructions.data)) {
         gir_program_free(program);
         return GIR_NULLPTR;
     }
 
     return program;
+}
+
+const GirIR *
+gir_program_get(const GirProgram *program, GirValueId id) {
+    return gir_module_get(program->ir, id);
 }
 
 void

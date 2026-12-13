@@ -1,5 +1,6 @@
 #include "gir_access.h"
 #include "gir_module.h"
+#include "gir_program.h"
 
 #include "test.h"
 #include <string.h>

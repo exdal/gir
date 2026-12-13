@@ -13,6 +13,7 @@ typedef u32 GirStringId;
 typedef u32 GirLabelId;
 
 #define GIR_INVALID_LABEL (~(GirLabelId)0)
+#define GIR_ENTRY_LABEL   ((GirLabelId)0)
 
 GirSubresource gir_subresource_whole(void);
 GirSubresource gir_subresource_mip(u32 level);
@@ -717,6 +718,10 @@ struct GirResourceResolution {
     GIR_BOOL is_through_array;
     GirSubresource range;
 };
+
+GirAspect gir_format_aspect(GirFormat format);
+// A barrier with no resource orders every buffer access.
+GIR_BOOL gir_barrier_is_memory(const GirBarrier *barrier);
 
 GIR_BOOL gir_descriptor_image_value(const GirDescriptor *descriptor, GirValueId *image);
 GIR_BOOL gir_descriptor_buffer_value(const GirDescriptor *descriptor, GirValueId *buffer);

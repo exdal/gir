@@ -1,4 +1,5 @@
 #include "gir_module.h"
+#include "gir_program.h"
 
 #include "test.h"
 #include <string.h>
@@ -51,10 +52,10 @@ program_index(const GirProgram *program, GirValueId id) {
 }
 
 static usize
-program_count(const GirModule *module, const GirProgram *program, GirIRKind kind) {
+program_count(const GirProgram *program, GirIRKind kind) {
     usize count = 0;
     for (usize i = 0; i < program->instructions_len; ++i) {
-        count += gir_module_get(module, program->instructions[i])->kind == kind;
+        count += gir_program_get(program, program->instructions[i])->kind == kind;
     }
 
     return count;
@@ -432,7 +433,7 @@ test_generate_mips(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_BLIT) == 2);
+        CHECK(program_count(program, GIR_IR_BLIT) == 2);
         gir_program_free(program);
     }
 
@@ -443,7 +444,7 @@ test_generate_mips(void) {
     program = gir_module_compile(module, GIR_NULLPTR, 1, &single_root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_BLIT) == 0);
+        CHECK(program_count(program, GIR_IR_BLIT) == 0);
         gir_program_free(program);
     }
 
@@ -519,7 +520,7 @@ test_export_and_resource_lookups(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &exported);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_EXPORT) == 300);
+        CHECK(program_count(program, GIR_IR_EXPORT) == 300);
         gir_program_free(program);
     }
 
@@ -569,8 +570,8 @@ test_keep(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_FILL_BUFFER) == 1);
-        CHECK(program_count(module, program, GIR_IR_CLEAR) == 1);
+        CHECK(program_count(program, GIR_IR_FILL_BUFFER) == 1);
+        CHECK(program_count(program, GIR_IR_CLEAR) == 1);
         gir_program_free(program);
     }
 
@@ -640,8 +641,8 @@ test_buffer_transfers(void) {
     if (program) {
         u32 entry;
         CHECK(gir_program_label_index(program, 0, &entry));
-        const usize barriers = program_count(module, program, GIR_IR_BARRIER);
-        CHECK(barriers == 5);
+        const usize barriers = program_count(program, GIR_IR_BARRIER);
+        CHECK(barriers == 4);
         CHECK(program->instructions_len == entry + 7 + barriers);
         const GirValueId ordered[] = {whole, fill, update, copy, root};
         usize at = entry;
@@ -649,7 +650,7 @@ test_buffer_transfers(void) {
             do {
                 ++at;
             } while (at < program->instructions_len &&
-                     gir_module_get(module, program->instructions[at])->kind == GIR_IR_BARRIER);
+                     gir_program_get(program, program->instructions[at])->kind == GIR_IR_BARRIER);
             CHECK(at < program->instructions_len && program->instructions[at] == ordered[i]);
         }
 
@@ -675,8 +676,8 @@ test_buffer_region_survive_compilation(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &copied);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_FILL_BUFFER) == 1);
-        CHECK(program_count(module, program, GIR_IR_COPY_BUFFER) == 1);
+        CHECK(program_count(program, GIR_IR_FILL_BUFFER) == 1);
+        CHECK(program_count(program, GIR_IR_COPY_BUFFER) == 1);
         CHECK(program_index(program, filled) < program_index(program, copied));
         const GirIR *fill = gir_module_get(module, filled);
         CHECK(fill->fill_buffer.data == 0xaabbccddu);
@@ -1029,14 +1030,14 @@ test_variables_with_matching_initial_values_keep_separate_slots(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_VARIABLE) == 2);
+        CHECK(program_count(program, GIR_IR_VARIABLE) == 2);
         CHECK(program_index(program, first) != ~(usize)0);
         CHECK(program_index(program, second) != ~(usize)0);
         CHECK(program_index(program, unread) == ~(usize)0);
 
         usize dispatches = 0;
         for (usize i = 0; i < program->instructions_len; ++i) {
-            const GirIR *ir = gir_module_get(module, program->instructions[i]);
+            const GirIR *ir = gir_program_get(program, program->instructions[i]);
             if (ir->kind == GIR_IR_DISPATCH) {
                 CHECK(ir->dispatch.size.x == first && ir->dispatch.size.y == second);
                 ++dispatches;
@@ -1096,7 +1097,7 @@ test_buffer_variable(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_BUFFER) == 1);
+        CHECK(program_count(program, GIR_IR_CONSTRUCT_BUFFER) == 1);
         gir_program_free(program);
     }
 
@@ -1158,7 +1159,7 @@ test_image_variable(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &image);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_IMAGE) == 1);
+        CHECK(program_count(program, GIR_IR_CONSTRUCT_IMAGE) == 1);
         gir_program_free(program);
     }
 
@@ -1198,7 +1199,7 @@ test_variables_feed_values(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &cleared);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_VARIABLE) == 2);
+        CHECK(program_count(program, GIR_IR_VARIABLE) == 2);
         CHECK(program_index(program, extent) < program_index(program, image));
         CHECK(program_index(program, color) < program_index(program, cleared));
         CHECK(program_index(program, bytes) == ~(usize)0);
@@ -1226,7 +1227,7 @@ test_query_pools(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_QUERY_POOL) == 1);
+        CHECK(program_count(program, GIR_IR_CONSTRUCT_QUERY_POOL) == 1);
         gir_program_free(program);
     }
 
@@ -1281,7 +1282,7 @@ test_acceleration_structure_builds(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_BUILD_ACCELERATION_STRUCTURES) == 1);
+        CHECK(program_count(program, GIR_IR_BUILD_ACCELERATION_STRUCTURES) == 1);
         CHECK(
             program_index(program, builds) < program_index(program, result->pass_result.completion)
         );
@@ -1505,8 +1506,8 @@ test_acceleration_structure_queries_and_copies(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &copied);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(module, program, GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES) == 2);
-        CHECK(program_count(module, program, GIR_IR_COPY_ACCELERATION_STRUCTURE) == 1);
+        CHECK(program_count(program, GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES) == 2);
+        CHECK(program_count(program, GIR_IR_COPY_ACCELERATION_STRUCTURE) == 1);
         CHECK(program_index(program, pool) < program_index(program, from_pool));
         CHECK(program_index(program, from_variable) < program_index(program, copied));
         gir_program_free(program);

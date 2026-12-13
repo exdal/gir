@@ -28,6 +28,7 @@ add_library(gir STATIC
     src/gir_ir.c
     src/gir_map.c
     src/gir_module.c
+    src/gir_opt.c
     src/gir_pass.c
     src/gir_pipeline_state.c
     src/gir_program.c
@@ -39,7 +40,7 @@ target_include_directories(gir PUBLIC include)
 target_compile_options(gir PRIVATE ${GIR_WARNINGS})
 
 enable_testing()
-foreach(name test_foundation test_module test_ir test_access test_pass test_control test_sync test_schedule test_multiqueue)
+foreach(name test_foundation test_module test_ir test_access test_pass test_control test_opt test_sync test_schedule test_multiqueue)
     add_executable(${name} tests/${name}.c)
     target_include_directories(${name} PRIVATE src)
     target_link_libraries(${name} PRIVATE gir)
