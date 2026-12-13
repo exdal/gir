@@ -1,0 +1,267 @@
+#include "gir_vulkan.h"
+
+#define GIR_VK_INSTANCE(fn, get, instance, name) ((fn)->name = (PFN_##name)(get)((instance), #name))
+#define GIR_VK_DEVICE(fn, device, name)                                                            \
+    ((fn)->name = (PFN_##name)(fn)->vkGetDeviceProcAddr((device), #name))
+
+static GIR_BOOL
+gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
+    GirVulkanFunctions *fn = &context->fn;
+    const VkInstance instance = context->instance;
+    const VkDevice device = context->device;
+    GIR_VK_INSTANCE(fn, get, instance, vkGetDeviceProcAddr);
+    GIR_VK_INSTANCE(fn, get, instance, vkGetPhysicalDeviceProperties2);
+    GIR_VK_INSTANCE(fn, get, instance, vkGetPhysicalDeviceMemoryProperties);
+    GIR_VK_INSTANCE(fn, get, instance, vkGetPhysicalDeviceFormatProperties);
+    if (!fn->vkGetDeviceProcAddr) {
+        return false;
+    }
+
+    GIR_VK_DEVICE(fn, device, vkDeviceWaitIdle);
+    GIR_VK_DEVICE(fn, device, vkCreateSemaphore);
+    GIR_VK_DEVICE(fn, device, vkDestroySemaphore);
+    GIR_VK_DEVICE(fn, device, vkWaitSemaphores);
+    GIR_VK_DEVICE(fn, device, vkQueueSubmit2);
+    GIR_VK_DEVICE(fn, device, vkCreateCommandPool);
+    GIR_VK_DEVICE(fn, device, vkDestroyCommandPool);
+    GIR_VK_DEVICE(fn, device, vkResetCommandPool);
+    GIR_VK_DEVICE(fn, device, vkAllocateCommandBuffers);
+    GIR_VK_DEVICE(fn, device, vkBeginCommandBuffer);
+    GIR_VK_DEVICE(fn, device, vkEndCommandBuffer);
+    GIR_VK_DEVICE(fn, device, vkCreateBuffer);
+    GIR_VK_DEVICE(fn, device, vkDestroyBuffer);
+    GIR_VK_DEVICE(fn, device, vkCreateImage);
+    GIR_VK_DEVICE(fn, device, vkDestroyImage);
+    GIR_VK_DEVICE(fn, device, vkGetBufferMemoryRequirements);
+    GIR_VK_DEVICE(fn, device, vkGetImageMemoryRequirements);
+    GIR_VK_DEVICE(fn, device, vkAllocateMemory);
+    GIR_VK_DEVICE(fn, device, vkFreeMemory);
+    GIR_VK_DEVICE(fn, device, vkMapMemory);
+    GIR_VK_DEVICE(fn, device, vkBindBufferMemory);
+    GIR_VK_DEVICE(fn, device, vkBindImageMemory);
+    GIR_VK_DEVICE(fn, device, vkCmdPipelineBarrier2);
+    GIR_VK_DEVICE(fn, device, vkCmdCopyBuffer);
+    GIR_VK_DEVICE(fn, device, vkCmdFillBuffer);
+    GIR_VK_DEVICE(fn, device, vkCmdUpdateBuffer);
+    GIR_VK_DEVICE(fn, device, vkCmdCopyImage);
+    GIR_VK_DEVICE(fn, device, vkCmdBlitImage);
+    GIR_VK_DEVICE(fn, device, vkCmdResolveImage);
+    GIR_VK_DEVICE(fn, device, vkCmdCopyBufferToImage);
+    GIR_VK_DEVICE(fn, device, vkCmdCopyImageToBuffer);
+    GIR_VK_DEVICE(fn, device, vkCmdClearColorImage);
+    GIR_VK_DEVICE(fn, device, vkCmdClearDepthStencilImage);
+    const GIR_BOOL is_complete =
+        fn->vkDeviceWaitIdle && fn->vkCreateSemaphore && fn->vkDestroySemaphore &&
+        fn->vkWaitSemaphores && fn->vkQueueSubmit2 && fn->vkCreateCommandPool &&
+        fn->vkDestroyCommandPool && fn->vkResetCommandPool && fn->vkAllocateCommandBuffers &&
+        fn->vkBeginCommandBuffer && fn->vkEndCommandBuffer && fn->vkCreateBuffer &&
+        fn->vkDestroyBuffer && fn->vkCreateImage && fn->vkDestroyImage &&
+        fn->vkGetBufferMemoryRequirements && fn->vkGetImageMemoryRequirements &&
+        fn->vkAllocateMemory && fn->vkFreeMemory && fn->vkMapMemory && fn->vkBindBufferMemory &&
+        fn->vkBindImageMemory && fn->vkCmdPipelineBarrier2 && fn->vkCmdCopyBuffer &&
+        fn->vkCmdFillBuffer && fn->vkCmdUpdateBuffer && fn->vkCmdCopyImage &&
+        fn->vkCmdBlitImage && fn->vkCmdResolveImage && fn->vkCmdCopyBufferToImage &&
+        fn->vkCmdCopyImageToBuffer && fn->vkCmdClearColorImage &&
+        fn->vkCmdClearDepthStencilImage && fn->vkGetPhysicalDeviceProperties2 &&
+        fn->vkGetPhysicalDeviceMemoryProperties && fn->vkGetPhysicalDeviceFormatProperties;
+    if (!is_complete) {
+        return false;
+    }
+
+    if (context->features & GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS) {
+        GIR_VK_DEVICE(fn, device, vkGetBufferDeviceAddress);
+        if (!fn->vkGetBufferDeviceAddress) {
+            return false;
+        }
+    }
+
+    if (context->features & GIR_VULKAN_FEATURE_DEBUG_UTILS) {
+        GIR_VK_INSTANCE(fn, get, instance, vkCmdBeginDebugUtilsLabelEXT);
+        GIR_VK_INSTANCE(fn, get, instance, vkCmdEndDebugUtilsLabelEXT);
+        GIR_VK_INSTANCE(fn, get, instance, vkSetDebugUtilsObjectNameEXT);
+    }
+
+    return true;
+}
+
+static GIR_BOOL
+gir_vulkan_is_depth_format(GirVulkanContext *context, VkFormat format) {
+    VkFormatProperties properties;
+    context->fn.vkGetPhysicalDeviceFormatProperties(context->physical_device, format, &properties);
+
+    return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+}
+
+static void
+gir_vulkan_query_device(GirVulkanContext *context) {
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+    };
+    const GIR_BOOL is_accelerated =
+        (context->features & GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE) != 0;
+    VkPhysicalDeviceProperties2 properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = is_accelerated ? &acceleration : GIR_NULLPTR,
+    };
+    context->fn.vkGetPhysicalDeviceProperties2(context->physical_device, &properties);
+    context->limits = properties.properties.limits;
+    context->scratch_alignment =
+        is_accelerated ? GIR_MAX(acceleration.minAccelerationStructureScratchOffsetAlignment, 1)
+                       : 1;
+    context->fn.vkGetPhysicalDeviceMemoryProperties(
+        context->physical_device,
+        &context->memory_properties
+    );
+
+    context->d24_plus = gir_vulkan_is_depth_format(context, VK_FORMAT_X8_D24_UNORM_PACK32)
+                            ? VK_FORMAT_X8_D24_UNORM_PACK32
+                            : VK_FORMAT_D32_SFLOAT;
+    context->d24_plus_s8 = gir_vulkan_is_depth_format(context, VK_FORMAT_D24_UNORM_S8_UINT)
+                               ? VK_FORMAT_D24_UNORM_S8_UINT
+                               : VK_FORMAT_D32_SFLOAT_S8_UINT;
+}
+
+static u32
+gir_vulkan_add_queue(GirVulkanContext *context, const GirVulkanQueue *queue) {
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        if (context->queues[i].queue == queue->queue) {
+            return i;
+        }
+    }
+
+    context->queues[context->queues_len] = (GirVulkanQueueState){
+        .queue = queue->queue,
+        .family = queue->family,
+    };
+
+    return context->queues_len++;
+}
+
+static GirResult
+gir_vulkan_create_timelines(GirVulkanContext *context) {
+    const VkSemaphoreTypeCreateInfo type_info = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+        .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+    };
+    const VkSemaphoreCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+        .pNext = &type_info,
+    };
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        const VkResult result = context->fn.vkCreateSemaphore(
+            context->device,
+            &info,
+            GIR_NULLPTR,
+            &context->queues[i].timeline
+        );
+        if (result != VK_SUCCESS) {
+            return GIR_ERROR_DRIVER;
+        }
+    }
+
+    return GIR_SUCCESS;
+}
+
+u32
+gir_vulkan_domain_index(GirDomainFlag domain) {
+    switch (domain) {
+    case GIR_DOMAIN_COMPUTE: return 1;
+    case GIR_DOMAIN_TRANSFER: return 2;
+    default:;
+    }
+
+    return 0;
+}
+
+GirVulkanQueueState *
+gir_vulkan_domain_queue(GirVulkanContext *context, GirDomainFlag domain) {
+    return &context->queues[context->domain_queues[gir_vulkan_domain_index(domain)]];
+}
+
+GirResult
+gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out) {
+    *out = GIR_NULLPTR;
+    if (!info->device || !info->get_instance_proc_addr || !info->graphics.queue) {
+        return GIR_ERROR_DRIVER;
+    }
+
+    Arena *arena = ARENA_ALLOC();
+    GirVulkanContext *context = push_array(arena, GirVulkanContext, 1);
+    context->arena = arena;
+    context->instance = info->instance;
+    context->physical_device = info->physical_device;
+    context->device = info->device;
+    context->features = info->features;
+    if (!gir_vulkan_load(context, info->get_instance_proc_addr)) {
+        arena_release(arena);
+        return GIR_ERROR_DRIVER;
+    }
+
+    gir_vulkan_query_device(context);
+    context->domain_queues[0] = gir_vulkan_add_queue(context, &info->graphics);
+    context->domain_queues[1] =
+        info->compute.queue ? gir_vulkan_add_queue(context, &info->compute) : 0;
+    context->domain_queues[2] =
+        info->transfer.queue ? gir_vulkan_add_queue(context, &info->transfer) : 0;
+
+    context->frames_len = info->frames_in_flight ? info->frames_in_flight : 2;
+    context->frames = push_array(arena, GirDriverFrame, context->frames_len);
+    for (u32 i = 0; i < context->frames_len; ++i) {
+        gir_vulkan_frame_init(context, &context->frames[i]);
+    }
+
+    const GirResult result = gir_vulkan_create_timelines(context);
+    if (result != GIR_SUCCESS) {
+        gir_vulkan_context_free(context);
+        return result;
+    }
+
+    *out = context;
+
+    return GIR_SUCCESS;
+}
+
+GirResult
+gir_vulkan_wait_idle(GirVulkanContext *context) {
+    const VkResult result = context->fn.vkDeviceWaitIdle(context->device);
+    switch (result) {
+    case VK_SUCCESS: return GIR_SUCCESS;
+    case VK_ERROR_DEVICE_LOST: return GIR_ERROR_DEVICE_LOST;
+    default:;
+    }
+
+    return GIR_ERROR_DRIVER;
+}
+
+void
+gir_vulkan_context_free(GirVulkanContext *context) {
+    if (!context) {
+        return;
+    }
+
+    gir_vulkan_wait_idle(context);
+    for (u32 i = 0; i < context->frames_len; ++i) {
+        gir_vulkan_frame_destroy(&context->frames[i]);
+    }
+
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        if (context->queues[i].timeline) {
+            context->fn.vkDestroySemaphore(
+                context->device,
+                context->queues[i].timeline,
+                GIR_NULLPTR
+            );
+        }
+    }
+
+    gir_vulkan_free_blocks(context);
+    arena_release(context->arena);
+}
+
+GirDriver
+gir_vulkan_driver(GirVulkanContext *context) {
+    GirDriver driver = {.user = context};
+    gir_vulkan_driver_ops(&driver);
+
+    return driver;
+}

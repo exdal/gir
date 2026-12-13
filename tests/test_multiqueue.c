@@ -323,12 +323,13 @@ test_imported_image_changes_owner_across_queues(void) {
             CHECK(release->src_owner == GIR_DOMAIN_GRAPHICS);
             CHECK(release->dst_owner == GIR_DOMAIN_COMPUTE);
             CHECK(release->src_access == GIR_ACCESS_CLEAR);
-            CHECK(release->dst_access == GIR_ACCESS_NONE);
+            CHECK(release->dst_access == GIR_ACCESS_COMPUTE_SAMPLED);
 
             const GirBarrier *acquire = barrier_at(program, barriers.ids[2]);
             CHECK(acquire->domain == GIR_DOMAIN_COMPUTE);
             CHECK(acquire->src_owner == GIR_DOMAIN_GRAPHICS);
             CHECK(acquire->dst_owner == GIR_DOMAIN_COMPUTE);
+            CHECK(acquire->src_access == GIR_ACCESS_CLEAR);
             CHECK(acquire->dst_access == GIR_ACCESS_COMPUTE_SAMPLED);
 
             CHECK(position_of(program, barriers.ids[1]) < position_of(program, queue_sync));

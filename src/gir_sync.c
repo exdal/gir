@@ -633,7 +633,8 @@ gir_sync_cross(
     const GirAccess held = state.shared[gir_sync_queue_index(sync->queue)];
     const GIR_BOOL is_owner = (state.owner & sync->queue) != 0;
     const GIR_BOOL is_own = is_owner || held != GIR_ACCESS_EMPTY;
-    const GirAccess own = (is_owner ? state.access : GIR_ACCESS_EMPTY) | held | access;
+    // the image still has the layout state.access left it in, which the driver reads off src_access
+    const GirAccess src = state.access | held;
     const GirLabelId block = gir_sync_cause_block(sync);
     GirValueId opened_by = GIR_INVALID_VALUE;
     if (is_transfer) {
@@ -643,7 +644,7 @@ gir_sync_cross(
                 .resource = root,
                 .range = range,
                 .src_access = state.access,
-                .dst_access = GIR_ACCESS_NONE,
+                .dst_access = access,
                 .domain = others,
                 .src_owner = others,
                 .dst_owner = sync->queue,
@@ -656,7 +657,7 @@ gir_sync_cross(
             (GirBarrier){
                 .resource = root,
                 .range = range,
-                .src_access = is_own ? own : access,
+                .src_access = src,
                 .dst_access = access,
                 .domain = sync->queue,
                 .src_owner = others,
@@ -670,7 +671,7 @@ gir_sync_cross(
             sync,
             root,
             range,
-            is_own ? own : access,
+            src,
             access,
             state.is_undefined
         );

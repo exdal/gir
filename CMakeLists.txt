@@ -35,13 +35,24 @@ add_library(gir STATIC
     src/gir_program.c
     src/gir_schedule.c
     src/gir_sync.c
+    src/gir_virtual_block.c
     ${GIR_OS_SOURCE}
     )
 target_include_directories(gir PUBLIC include)
 target_compile_options(gir PRIVATE ${GIR_WARNINGS})
 
+add_library(gir_vulkan STATIC
+    src/gir_vulkan_context.c
+    src/gir_vulkan_driver.c
+    src/gir_vulkan_memory.c
+    src/gir_vulkan_translate.c
+    )
+target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include)
+target_link_libraries(gir_vulkan PUBLIC gir)
+target_compile_options(gir_vulkan PRIVATE ${GIR_WARNINGS})
+
 enable_testing()
-foreach(name test_foundation test_module test_ir test_access test_pass test_control test_opt test_execute test_sync test_schedule test_multiqueue)
+foreach(name test_foundation test_module test_ir test_access test_pass test_control test_opt test_execute test_sync test_schedule test_multiqueue test_virtual_block)
     add_executable(${name} tests/${name}.c)
     target_include_directories(${name} PRIVATE src)
     target_link_libraries(${name} PRIVATE gir)

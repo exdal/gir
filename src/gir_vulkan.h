@@ -1,0 +1,232 @@
+#ifndef GIR_VULKAN_PRIVATE_H
+#define GIR_VULKAN_PRIVATE_H
+
+#include "gir/gir_vulkan.h"
+#include "gir_arena.h"
+#include "gir_array.h"
+#include "gir_virtual_block.h"
+
+#define GIR_VULKAN_QUEUES        3
+#define GIR_VULKAN_BLOCK_SIZE    GIR_MB(64)
+#define GIR_VULKAN_SEGMENT_SIZE  GIR_MB(16)
+#define GIR_VULKAN_IDLE_FRAMES   16
+#define GIR_VULKAN_VIEW_FORMATS  8
+#define GIR_VULKAN_LOCATIONS     3
+
+typedef struct GirVulkanFunctions GirVulkanFunctions;
+struct GirVulkanFunctions {
+    PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;
+    PFN_vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2;
+    PFN_vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties;
+    PFN_vkGetPhysicalDeviceFormatProperties vkGetPhysicalDeviceFormatProperties;
+
+    PFN_vkDeviceWaitIdle vkDeviceWaitIdle;
+    PFN_vkCreateSemaphore vkCreateSemaphore;
+    PFN_vkDestroySemaphore vkDestroySemaphore;
+    PFN_vkWaitSemaphores vkWaitSemaphores;
+    PFN_vkQueueSubmit2 vkQueueSubmit2;
+    PFN_vkCreateCommandPool vkCreateCommandPool;
+    PFN_vkDestroyCommandPool vkDestroyCommandPool;
+    PFN_vkResetCommandPool vkResetCommandPool;
+    PFN_vkAllocateCommandBuffers vkAllocateCommandBuffers;
+    PFN_vkBeginCommandBuffer vkBeginCommandBuffer;
+    PFN_vkEndCommandBuffer vkEndCommandBuffer;
+    PFN_vkCreateBuffer vkCreateBuffer;
+    PFN_vkDestroyBuffer vkDestroyBuffer;
+    PFN_vkCreateImage vkCreateImage;
+    PFN_vkDestroyImage vkDestroyImage;
+    PFN_vkGetBufferMemoryRequirements vkGetBufferMemoryRequirements;
+    PFN_vkGetImageMemoryRequirements vkGetImageMemoryRequirements;
+    PFN_vkAllocateMemory vkAllocateMemory;
+    PFN_vkFreeMemory vkFreeMemory;
+    PFN_vkMapMemory vkMapMemory;
+    PFN_vkBindBufferMemory vkBindBufferMemory;
+    PFN_vkBindImageMemory vkBindImageMemory;
+    PFN_vkGetBufferDeviceAddress vkGetBufferDeviceAddress;
+
+    PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2;
+    PFN_vkCmdCopyBuffer vkCmdCopyBuffer;
+    PFN_vkCmdFillBuffer vkCmdFillBuffer;
+    PFN_vkCmdUpdateBuffer vkCmdUpdateBuffer;
+    PFN_vkCmdCopyImage vkCmdCopyImage;
+    PFN_vkCmdBlitImage vkCmdBlitImage;
+    PFN_vkCmdResolveImage vkCmdResolveImage;
+    PFN_vkCmdCopyBufferToImage vkCmdCopyBufferToImage;
+    PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer;
+    PFN_vkCmdClearColorImage vkCmdClearColorImage;
+    PFN_vkCmdClearDepthStencilImage vkCmdClearDepthStencilImage;
+
+    // null without GIR_VULKAN_FEATURE_DEBUG_UTILS
+    PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
+    PFN_vkCmdEndDebugUtilsLabelEXT vkCmdEndDebugUtilsLabelEXT;
+    PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT;
+};
+
+// One VkDeviceMemory. Buffers and images never share a block, so buffer-image granularity does not
+// apply. A dedicated block holds one resource and has no virtual block.
+typedef struct GirVulkanBlock GirVulkanBlock;
+struct GirVulkanBlock {
+    VkDeviceMemory memory;
+    GirVirtualBlock *virtual_block;
+    u8 *mapped;
+    u64 size;
+    u32 type;
+    GIR_BOOL is_image;
+    GirVulkanBlock *prev;
+    GirVulkanBlock *next;
+};
+
+typedef struct GirVulkanMemory GirVulkanMemory;
+struct GirVulkanMemory {
+    GirVulkanBlock *block;
+    GirVirtualAllocation allocation;
+    u64 offset;
+};
+
+// What the driver_data of a buffer or image gir allocated points at.
+typedef struct GirVulkanResource GirVulkanResource;
+struct GirVulkanResource {
+    GirVulkanMemory memory;
+    VkBuffer buffer;
+    VkImage image;
+    // at the start of the buffer, null unless host visible
+    u8 *mapped;
+    GirVulkanResource *next_free;
+};
+
+typedef struct GirVulkanQueueState GirVulkanQueueState;
+struct GirVulkanQueueState {
+    VkQueue queue;
+    u32 family;
+    VkSemaphore timeline;
+    // the last value submitted
+    u64 value;
+};
+
+typedef struct GirVulkanCommandPool GirVulkanCommandPool;
+struct GirVulkanCommandPool {
+    VkCommandPool pool;
+    u32 family;
+    GIR_ARRAY(VkCommandBuffer) buffers;
+    u32 used;
+};
+
+typedef struct GirVulkanList GirVulkanList;
+struct GirVulkanList {
+    VkCommandBuffer buffer;
+    u32 queue;
+    GirDomainFlag domain;
+    GIR_BOOL is_ended;
+};
+
+// Transient buffers of a frame are ranges of a segment, which the frame resets when it is reused.
+typedef struct GirVulkanSegment GirVulkanSegment;
+struct GirVulkanSegment {
+    GirVulkanResource *resource;
+    GirVirtualBlock *linear;
+    GirMemoryLocation location;
+    u64 last_use;
+};
+
+typedef struct GirVulkanImageKey GirVulkanImageKey;
+struct GirVulkanImageKey {
+    GirExtent3D extent;
+    GirFormat format;
+    GirImageUsage usage;
+    GirImageType image_type;
+    GirImageFlags flags;
+    u32 mip_levels;
+    u32 array_layers;
+    GirSamples samples;
+    GirMemoryLocation location;
+    u32 view_formats_len;
+    GirFormat view_formats[GIR_VULKAN_VIEW_FORMATS];
+    GIR_BOOL is_concurrent;
+};
+
+// The n-th image of a shape a frame asks for is the n-th cached one of that shape.
+typedef struct GirVulkanCachedImage GirVulkanCachedImage;
+struct GirVulkanCachedImage {
+    GirVulkanImageKey key;
+    GirVulkanResource *resource;
+    u64 last_use;
+    GIR_BOOL is_used;
+};
+
+struct GirDriverFrame {
+    GirVulkanContext *context;
+    // cleared when the frame is begun again
+    Arena *arena;
+    // holds what outlives one use of the frame
+    Arena *cache_arena;
+    u64 index;
+    // the timeline value per queue its last submit reached
+    u64 reached[GIR_VULKAN_QUEUES];
+    GirVulkanCommandPool pools[GIR_VULKAN_QUEUES];
+    u32 pools_len;
+    GIR_ARRAY(GirVulkanList) lists;
+    GIR_ARRAY(GirVulkanSegment) segments;
+    GIR_ARRAY(GirVulkanCachedImage) images;
+    // images too unusual to cache, destroyed when the frame is reused
+    GIR_ARRAY(GirVulkanResource *) dropped_images;
+    // set by commands that cannot report an error themselves
+    GirResult result;
+    GIR_BOOL is_recording;
+};
+
+struct GirVulkanContext {
+    Arena *arena;
+    VkInstance instance;
+    VkPhysicalDevice physical_device;
+    VkDevice device;
+    GirVulkanFunctions fn;
+    GirVulkanFeature features;
+    VkPhysicalDeviceLimits limits;
+    VkPhysicalDeviceMemoryProperties memory_properties;
+    u64 scratch_alignment;
+    VkFormat d24_plus;
+    VkFormat d24_plus_s8;
+    GirVulkanQueueState queues[GIR_VULKAN_QUEUES];
+    u32 queues_len;
+    // graphics, compute and transfer to an index into queues
+    u32 domain_queues[GIR_VULKAN_QUEUES];
+    GirVulkanBlock *blocks;
+    GirVulkanResource *free_resources;
+    u32 frames_len;
+    GirDriverFrame *frames;
+    u64 frame_counter;
+};
+
+u32 gir_vulkan_domain_index(GirDomainFlag domain);
+GirVulkanQueueState *gir_vulkan_domain_queue(GirVulkanContext *context, GirDomainFlag domain);
+
+GirResult gir_vulkan_allocate(
+    GirVulkanContext *context, const VkMemoryRequirements *requirements,
+    GirMemoryLocation location, GIR_BOOL is_image, GirVulkanMemory *memory
+);
+void gir_vulkan_free(GirVulkanContext *context, const GirVulkanMemory *memory);
+void gir_vulkan_free_blocks(GirVulkanContext *context);
+
+VkBufferUsageFlags gir_vulkan_buffer_usage(const GirVulkanContext *context, GirBufferUsage usage);
+VkImageUsageFlags gir_vulkan_image_usage(GirImageUsage usage);
+VkImageAspectFlags gir_vulkan_aspect(GirFormat format);
+VkImageLayout gir_vulkan_layout(GirAccess access);
+VkPipelineStageFlags2 gir_vulkan_stages(GirAccess access);
+VkAccessFlags2 gir_vulkan_access(GirAccess access);
+
+GirVulkanResource *gir_vulkan_new_resource(GirVulkanContext *context);
+void gir_vulkan_release_resource(GirVulkanContext *context, GirVulkanResource *resource);
+GirResult gir_vulkan_create_buffer_resource(
+    GirVulkanContext *context, u64 size, VkBufferUsageFlags usage, GirMemoryLocation location,
+    const char *name, GirVulkanResource **resource
+);
+GirResult gir_vulkan_create_image_resource(
+    GirVulkanContext *context, const GirImageInfo *info, GirVulkanResource **resource
+);
+void gir_vulkan_destroy_resource(GirVulkanContext *context, GirVulkanResource *resource);
+
+void gir_vulkan_frame_init(GirVulkanContext *context, GirDriverFrame *frame);
+void gir_vulkan_frame_destroy(GirDriverFrame *frame);
+void gir_vulkan_driver_ops(GirDriver *driver);
+
+#endif

@@ -1,0 +1,70 @@
+#ifndef GIR_VULKAN_H
+#define GIR_VULKAN_H
+
+#include "gir/gir_driver.h"
+
+#include <vulkan/vulkan_core.h>
+
+typedef struct GirVulkanContext GirVulkanContext;
+
+// What the device was created with, beyond the required Vulkan 1.3 synchronization2,
+// dynamicRendering and timelineSemaphore features.
+enum GirVulkanFeature {
+    GIR_VULKAN_FEATURE_NONE = 0,
+    GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS = 1 << 0,
+    // VK_EXT_debug_utils on the instance
+    GIR_VULKAN_FEATURE_DEBUG_UTILS = 1 << 1,
+    GIR_VULKAN_FEATURE_MESH_SHADER = 1 << 2,
+    GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE = 1 << 3,
+    GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE = 1 << 4,
+};
+typedef enum GirVulkanFeature GirVulkanFeature;
+
+typedef struct GirVulkanQueue GirVulkanQueue;
+struct GirVulkanQueue {
+    VkQueue queue;
+    u32 family;
+};
+
+typedef struct GirVulkanContextInfo GirVulkanContextInfo;
+struct GirVulkanContextInfo {
+    VkInstance instance;
+    VkPhysicalDevice physical_device;
+    VkDevice device;
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr;
+    GirVulkanQueue graphics;
+    // A null queue runs its work on graphics.
+    GirVulkanQueue compute;
+    GirVulkanQueue transfer;
+    GirVulkanFeature features;
+    // 0 means 2
+    u32 frames_in_flight;
+};
+
+// A context and its driver are used from one thread at a time.
+GirResult gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **context);
+// Waits for the context's work to finish first.
+void gir_vulkan_context_free(GirVulkanContext *context);
+GirResult gir_vulkan_wait_idle(GirVulkanContext *context);
+GirDriver gir_vulkan_driver(GirVulkanContext *context);
+
+// Host visible memory is always coherent. A resource is destroyed right away, so no frame in flight
+// may still use it.
+GirResult gir_vulkan_create_buffer(
+    GirVulkanContext *context, const GirBufferInfo *info, GirBuffer *buffer
+);
+void gir_vulkan_destroy_buffer(GirVulkanContext *context, const GirBuffer *buffer);
+GirResult gir_vulkan_create_image(GirVulkanContext *context, const GirImageInfo *info, GirImage *image);
+void gir_vulkan_destroy_image(GirVulkanContext *context, const GirImage *image);
+// GIR_NULLPTR unless gir allocated the buffer in host visible memory.
+void *gir_vulkan_buffer_mapped(const GirBuffer *buffer);
+
+// Resources owned elsewhere.
+GirBuffer gir_vulkan_buffer(VkBuffer buffer, u64 offset, u64 size);
+GirImage gir_vulkan_image(VkImage image, const GirImageInfo *info);
+
+VkBuffer gir_vulkan_buffer_handle(const GirBuffer *buffer);
+VkImage gir_vulkan_image_handle(const GirImage *image);
+VkFormat gir_vulkan_format(const GirVulkanContext *context, GirFormat format);
+
+#endif
