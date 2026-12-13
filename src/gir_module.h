@@ -24,6 +24,9 @@ struct GirVariableValue {
             GirCallbackFn fn;
             void *user;
         } callback;
+        u8 *bytes;
+        GirBuffer buffer;
+        GirImage image;
     };
 };
 
@@ -35,6 +38,8 @@ struct GirVariableDecl {
     GirValueId id;
     // the construct a buffer or image variable fills in
     GirValueId resource;
+    // bytes, buffers and images have no value until the program is given one
+    GIR_BOOL is_bound;
 };
 
 typedef struct GirSelectionLabels GirSelectionLabels;

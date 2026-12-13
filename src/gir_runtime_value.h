@@ -23,6 +23,7 @@ enum GirRuntimeValueKind {
     GIR_RUNTIME_VALUE_ARRAY,
     GIR_RUNTIME_VALUE_REFERENCE,
     GIR_RUNTIME_VALUE_CALLBACK,
+    GIR_RUNTIME_VALUE_BYTES,
 };
 typedef enum GirRuntimeValueKind GirRuntimeValueKind;
 
@@ -50,6 +51,10 @@ struct GirRuntimeValue {
             GirCallbackFn fn;
             void *user;
         } callback;
+        struct {
+            const u8 *data;
+            u32 size;
+        } bytes;
     };
 };
 

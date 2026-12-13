@@ -52,7 +52,8 @@ struct GirExec {
     const GirDriver *driver;
     GirDriverFrame *frame;
     GirRuntimeValue *values;
-    GIR_BOOL *is_variable;
+    // for each resource construct a variable fills in, that variable
+    const GirVariableDecl **resource_variables;
     u32 active;
     GirExecQueue queues[GIR_EXEC_QUEUES];
     GirSubmitArray submits;
@@ -123,6 +124,19 @@ gir_exec_u64(const GirExec *exec, GirValueId id, u64 *out) {
     case GIR_RUNTIME_VALUE_U64: *out = value->u64; return true;
     default: return false;
     }
+}
+
+static GIR_BOOL
+gir_exec_bytes(const GirExec *exec, GirValueId id, const u8 **data, u32 *size) {
+    const GirRuntimeValue *value = gir_exec_value(exec, id);
+    if (value->kind != GIR_RUNTIME_VALUE_BYTES) {
+        return false;
+    }
+
+    *data = value->bytes.data;
+    *size = value->bytes.size;
+
+    return true;
 }
 
 static GIR_BOOL
@@ -461,7 +475,17 @@ gir_exec_variable(GirExec *exec, GirValueId id, const GirVariable *variable) {
             .callback = {.fn = decl->value.callback.fn, .user = decl->value.callback.user},
         };
     } break;
-    // TODO: bytes, swapchains, acceleration structure builds and query pools
+    case GIR_VARIABLE_TAG_BYTES: {
+        if (!decl->is_bound) {
+            return GIR_ERROR_UNBOUND_VARIABLE;
+        }
+
+        *value = (GirRuntimeValue){
+            .kind = GIR_RUNTIME_VALUE_BYTES,
+            .bytes = {.data = decl->value.bytes, .size = decl->kind.size},
+        };
+    } break;
+    // TODO: swapchains, acceleration structure builds and query pools
     default: return GIR_ERROR_UNSUPPORTED;
     }
 
@@ -470,12 +494,19 @@ gir_exec_variable(GirExec *exec, GirValueId id, const GirVariable *variable) {
 
 static GirResult
 gir_exec_construct_buffer(GirExec *exec, GirValueId id, const GirConstructBuffer *construct) {
-    // TODO: bind resource variables per execution
-    if (exec->is_variable[id]) {
-        return GIR_ERROR_UNBOUND_VARIABLE;
+    GirRuntimeValue *value = &exec->values[id];
+    const GirVariableDecl *variable = exec->resource_variables[id];
+    if (variable) {
+        if (!variable->is_bound) {
+            return GIR_ERROR_UNBOUND_VARIABLE;
+        }
+
+        *value =
+            (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_BUFFER, .buffer = variable->value.buffer};
+
+        return GIR_SUCCESS;
     }
 
-    GirRuntimeValue *value = &exec->values[id];
     if (construct->is_imported) {
         *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_BUFFER, .buffer = construct->buffer};
 
@@ -506,9 +537,50 @@ gir_exec_construct_buffer(GirExec *exec, GirValueId id, const GirConstructBuffer
 }
 
 static GirResult
-gir_exec_construct_image(GirExec *exec, GirValueId id, const GirConstructImage *construct) {
-    if (exec->is_variable[id]) {
+gir_exec_bound_image(
+    GirExec *exec, GirValueId id, const GirConstructImage *construct,
+    const GirVariableDecl *variable
+) {
+    if (!variable->is_bound) {
         return GIR_ERROR_UNBOUND_VARIABLE;
+    }
+
+    const GirImage *image = &variable->value.image;
+    const GirSubresource whole = {
+        .base_level = image->base_level,
+        .level_count = image->level_count,
+        .base_layer = image->base_layer,
+        .layer_count = image->layer_count,
+    };
+    GirSubresource relative;
+    GirSubresource range;
+    const GIR_BOOL is_range_known =
+        gir_exec_u32(exec, construct->base_level, &relative.base_level) &&
+        gir_exec_u32(exec, construct->level_count, &relative.level_count) &&
+        gir_exec_u32(exec, construct->base_layer, &relative.base_layer) &&
+        gir_exec_u32(exec, construct->layer_count, &relative.layer_count);
+    if (!is_range_known || !gir_exec_apply_range(whole, relative, &range)) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    exec->values[id] = (GirRuntimeValue){
+        .kind = GIR_RUNTIME_VALUE_IMAGE,
+        .image = {
+            .image = *image,
+            .range = range,
+            .format = image->format,
+            .view_type = image->view_type,
+        },
+    };
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_construct_image(GirExec *exec, GirValueId id, const GirConstructImage *construct) {
+    const GirVariableDecl *variable = exec->resource_variables[id];
+    if (variable) {
+        return gir_exec_bound_image(exec, id, construct, variable);
     }
 
     GirExtent3D extent = {0};
@@ -789,27 +861,24 @@ gir_exec_transfer(GirExec *exec, GirValueId id, const GirIR *ir) {
     } break;
     case GIR_IR_UPDATE_BUFFER: {
         const GirUpdateBuffer *update = &ir->update_buffer;
-        // TODO: read the bytes of a bound bytes variable
-        if (update->source != GIR_INVALID_VALUE) {
-            return GIR_ERROR_UNBOUND_VARIABLE;
-        }
-
         const GirBuffer *buffer = gir_exec_buffer(exec, update->buffer);
         if (!buffer) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
-        const GirResult updated = gir_exec_update_buffer(
-            exec,
-            list,
-            buffer,
-            update->offset,
-            update->data,
-            update->data_len
-        );
+        const u8 *data = update->data;
+        u32 data_len = update->data_len;
+        if (update->source != GIR_INVALID_VALUE &&
+            !gir_exec_bytes(exec, update->source, &data, &data_len)) {
+            return GIR_ERROR_INVALID_PROGRAM;
+        }
+
+        const GirResult updated =
+            gir_exec_update_buffer(exec, list, buffer, update->offset, data, data_len);
         if (updated != GIR_SUCCESS) {
             return updated;
         }
+
         gir_exec_forward(exec, id, update->buffer);
     } break;
     case GIR_IR_COPY_IMAGE: {
@@ -1167,13 +1236,20 @@ gir_exec_push_constants(
         return GIR_SUCCESS;
     }
 
-    // TODO: copy in bound bytes variables
-    if (push->variables.len != 0) {
-        return GIR_ERROR_UNBOUND_VARIABLE;
-    }
-
     u8 *bytes = push_array_no_zero(exec->arena, u8, size);
     memcpy(bytes, push->data.data, size);
+    for (u32 i = 0; i < push->variables.len; ++i) {
+        const GirPushVariable *variable = &push->variables.data[i];
+        const u8 *data;
+        u32 data_len;
+        if (!gir_exec_bytes(exec, variable->source, &data, &data_len) ||
+            variable->size > data_len || variable->offset < push->offset ||
+            variable->offset - push->offset + variable->size > size) {
+            return GIR_ERROR_INVALID_PROGRAM;
+        }
+
+        memcpy(bytes + (variable->offset - push->offset), data, variable->size);
+    }
 
     for (u32 i = 0; i < push->addresses.len; ++i) {
         const GirPushAddress *address = &push->addresses.data[i];
@@ -2456,11 +2532,12 @@ gir_execute(const GirProgram *program, const GirDriver *driver) {
         .driver = driver,
     };
     exec.values = push_array(exec.arena, GirRuntimeValue, program->ir->instructions.len);
-    exec.is_variable = push_array(exec.arena, GIR_BOOL, program->ir->instructions.len);
+    exec.resource_variables =
+        push_array(exec.arena, const GirVariableDecl *, program->ir->instructions.len);
     for (u32 i = 0; i < program->ir->variables.len; ++i) {
-        const GirValueId resource = program->ir->variables.data[i].resource;
-        if (resource != GIR_INVALID_VALUE) {
-            exec.is_variable[resource] = true;
+        const GirVariableDecl *decl = &program->ir->variables.data[i];
+        if (decl->resource != GIR_INVALID_VALUE) {
+            exec.resource_variables[decl->resource] = decl;
         }
     }
 

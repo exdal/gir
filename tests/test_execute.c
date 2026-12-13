@@ -1153,6 +1153,163 @@ test_callback_without_a_function_does_nothing(void) {
     gir_module_free(module);
 }
 
+static GirResult
+execute(const GirProgram *program, Mock *mock) {
+    const GirDriver driver = mock_driver(mock);
+
+    return gir_execute(program, &driver);
+}
+
+static void
+test_bound_buffer_fills_its_construct(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = gir_declare_buffer_var(module, "data", GIR_ACCESS_NONE);
+    const GirValueId flag = gir_declare_bool_var(module, "flag", false);
+    const GirValueId filled = gir_fill_buffer(module, buffer, 1, 0, GIR_WHOLE_SIZE);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &filled);
+    CHECK(program != GIR_NULLPTR);
+
+    const GirBuffer bound = {.external = {.handle = 7}, .size = 32};
+    CHECK(!gir_program_set_bool(program, buffer, true));
+    CHECK(!gir_program_set_buffer(program, flag, &bound));
+    CHECK(!gir_program_set_buffer(program, filled, &bound));
+    CHECK(gir_program_set_buffer(program, buffer, &bound));
+
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    const Event *fill = find_event(&mock, EVENT_FILL, 0);
+    CHECK(fill && fill->buffers[0].external.handle == 7 && fill->size == 32);
+    CHECK(count_events(&mock, EVENT_CREATE_BUFFER) == 0);
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_bound_image_must_match_its_declaration(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image =
+        gir_declare_image_var(module, "target", GIR_FORMAT_RGBA8_UNORM, GIR_ACCESS_NONE, 0);
+    const GirClearValue color = {.color_f32 = {1, 1, 1, 1}};
+    const GirValueId cleared = gir_clear(module, image, &color);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &cleared);
+    CHECK(program != GIR_NULLPTR);
+
+    GirImage bound = {
+        .external = {.handle = 5},
+        .extent = {16, 16, 1},
+        .format = GIR_FORMAT_RGBA8_SRGB,
+        .samples = GIR_SAMPLES_1,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .usage = GIR_IMAGE_USAGE_TRANSFER_DST,
+        .base_level = 1,
+        .level_count = 2,
+        .layer_count = 1,
+    };
+    CHECK(!gir_program_set_image(program, image, &bound));
+    bound.format = GIR_FORMAT_RGBA8_UNORM;
+    CHECK(gir_program_set_image(program, image, &bound));
+
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    const Event *clear = find_event(&mock, EVENT_CLEAR, 0);
+    CHECK(clear && clear->images[0].image.external.handle == 5);
+    CHECK(
+        clear && clear->images[0].range.base_level == 1 && clear->images[0].range.level_count == 2
+    );
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_bytes_must_be_given_before_running(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId bytes = gir_declare_bytes_var(module, "block", 8);
+    const GirValueId updated = gir_update_buffer_from(module, buffer, bytes, 16);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &updated);
+    CHECK(program != GIR_NULLPTR);
+
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
+    CHECK(mock.is_aborted);
+
+    const u32 data[2] = {0x1234, 0x5678};
+    CHECK(!gir_program_set_bytes(program, bytes, data, 4));
+    CHECK(gir_program_set_bytes(program, bytes, data, sizeof data));
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    const Event *update = find_event(&mock, EVENT_UPDATE, 0);
+    CHECK(update && update->offset == 16 && update->size == 8 && update->data == 0x1234);
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_push_constants_read_bound_bytes(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId bytes = gir_declare_bytes_var(module, "block", 8);
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    gir_begin_compute(module, attachments, 1);
+    gir_bind_compute_pipeline(module, 5);
+    gir_push_constants_from_at(module, 4, bytes);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    GirValueId end;
+    gir_end_compute(module, &end);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
+    CHECK(program != GIR_NULLPTR);
+
+    const u32 data[2] = {11, 22};
+    CHECK(gir_program_set_bytes(program, bytes, data, sizeof data));
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    const Event *push = find_event(&mock, EVENT_PUSH_CONSTANTS, 0);
+    CHECK(push && push->offset == 4 && push->size == 8);
+    if (push) {
+        u32 pushed[2];
+        memcpy(pushed, push->push, sizeof pushed);
+        CHECK(pushed[0] == 11 && pushed[1] == 22);
+    }
+
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_set_values_last_until_set_again(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId groups = gir_declare_u32_var(module, "groups", 2);
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    gir_begin_compute(module, attachments, 1);
+    gir_bind_compute_pipeline(module, 5);
+    gir_dispatch(module, GIR_COUNT_VALUE(groups), GIR_COUNT(1), GIR_COUNT(1));
+    GirValueId end;
+    gir_end_compute(module, &end);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
+    CHECK(program != GIR_NULLPTR);
+
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    const Event *dispatch = find_event(&mock, EVENT_DISPATCH, 0);
+    CHECK(dispatch && dispatch->counts[0] == 2);
+
+    CHECK(gir_program_set_u32(program, groups, 9));
+    for (u32 run = 0; run < 2; ++run) {
+        CHECK(execute(program, &mock) == GIR_SUCCESS);
+        dispatch = find_event(&mock, EVENT_DISPATCH, 0);
+        CHECK(dispatch && dispatch->counts[0] == 9);
+    }
+
+    GirProgram *fresh = gir_module_compile(module, GIR_NULLPTR, 1, &end);
+    CHECK(fresh && execute(fresh, &mock) == GIR_SUCCESS);
+    dispatch = find_event(&mock, EVENT_DISPATCH, 0);
+    CHECK(dispatch && dispatch->counts[0] == 2);
+    gir_program_free(fresh);
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
 int
 main(void) {
     test_whole_buffer_copy_takes_the_smaller_size();
@@ -1175,6 +1332,11 @@ main(void) {
     test_callback_sees_the_pass_it_records_into();
     test_callback_transfer_inside_rendering_aborts();
     test_callback_without_a_function_does_nothing();
+    test_bound_buffer_fills_its_construct();
+    test_bound_image_must_match_its_declaration();
+    test_bytes_must_be_given_before_running();
+    test_push_constants_read_bound_bytes();
+    test_set_values_last_until_set_again();
 
     return gir_test_failed;
 }

@@ -2,6 +2,8 @@
 
 #include "gir_module.h"
 
+#include <string.h>
+
 typedef struct GirCompileFrame GirCompileFrame;
 struct GirCompileFrame {
     GirValueId id;
@@ -306,6 +308,7 @@ gir_module_compile(
     gir_array_copy(arena, &ir->instructions, &module->instructions);
     gir_array_copy(arena, &ir->resolutions, &module->resolutions);
     gir_array_copy(arena, &ir->instruction_block, &module->instruction_block);
+    gir_array_copy(arena, &ir->variables, &module->variables);
 
     Arena *schedule_arena = ARENA_ALLOC();
     GirMap batches = {0};
@@ -365,6 +368,155 @@ gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorTy
     }
 
     *type = (GirDescriptorType)*found;
+
+    return true;
+}
+
+static GirVariableDecl *
+gir_program_variable(GirProgram *program, GirValueId variable, GirVariableTag tag) {
+    GirVariableArray *variables = &program->ir->variables;
+    for (u32 i = 0; i < variables->len; ++i) {
+        GirVariableDecl *decl = &variables->data[i];
+        if (decl->id == variable) {
+            return decl->kind.tag == tag ? decl : GIR_NULLPTR;
+        }
+    }
+
+    return GIR_NULLPTR;
+}
+
+GIR_BOOL
+gir_program_set_bool(GirProgram *program, GirValueId variable, GIR_BOOL value) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_BOOL);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.flag = value;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_i32(GirProgram *program, GirValueId variable, i32 value) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_I32);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.i32 = value;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_u32(GirProgram *program, GirValueId variable, u32 value) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_U32);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.u32 = value;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_extent_2d(GirProgram *program, GirValueId variable, const GirExtent2D *value) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_EXTENT_2D);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.extent2d = *value;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_extent_3d(GirProgram *program, GirValueId variable, const GirExtent3D *value) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_EXTENT_3D);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.extent3d = *value;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_clear(GirProgram *program, GirValueId variable, const GirClearValue *value) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_CLEAR_VALUE);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.clear = *value;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_bytes(GirProgram *program, GirValueId variable, const void *data, u32 size) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_BYTES);
+    if (!decl || decl->kind.size != size) {
+        return false;
+    }
+
+    // most runs rewrite the same block, so the storage it already has is reused
+    if (!decl->is_bound) {
+        decl->value.bytes = push_array_no_zero(program->arena, u8, GIR_MAX(size, 1));
+        decl->is_bound = true;
+    }
+
+    memcpy(decl->value.bytes, data, size);
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_callback(GirProgram *program, GirValueId variable, GirCallbackFn fn, void *user) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_CALLBACK);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.callback.fn = fn;
+    decl->value.callback.user = user;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_buffer(GirProgram *program, GirValueId variable, const GirBuffer *buffer) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_BUFFER);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.buffer = *buffer;
+    decl->is_bound = true;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_image(GirProgram *program, GirValueId variable, const GirImage *image) {
+    GirVariableDecl *decl =
+        gir_program_variable(program, variable, GIR_VARIABLE_TAG_IMAGE_ATTACHMENT);
+    if (!decl) {
+        return false;
+    }
+
+    const GirConstructImage *construct =
+        &program->ir->instructions.data[decl->resource].construct_image;
+    if (image->format != construct->format || image->samples != construct->samples) {
+        return false;
+    }
+
+    decl->value.image = *image;
+    decl->is_bound = true;
 
     return true;
 }
