@@ -3,6 +3,8 @@
 
 #include "gir/gir_access.h"
 #include "gir/gir_common.h"
+#include "gir/gir_geom.h"
+#include "gir/gir_pipeline.h"
 #include "gir/gir_types.h"
 
 typedef struct GirProgram GirProgram;
@@ -48,6 +50,87 @@ struct GirDriverBarrier {
     GIR_BOOL is_discard;
     GirDomainFlag src_owner;
     GirDomainFlag dst_owner;
+};
+
+enum GirLoadOp {
+    GIR_LOAD_OP_LOAD,
+    GIR_LOAD_OP_CLEAR,
+    GIR_LOAD_OP_DONT_CARE,
+};
+typedef enum GirLoadOp GirLoadOp;
+
+typedef struct GirRenderingAttachment GirRenderingAttachment;
+struct GirRenderingAttachment {
+    GirImageView image;
+    GirAccess access;
+    GirLoadOp load_op;
+    GirClearValue clear;
+};
+
+typedef struct GirRenderingInfo GirRenderingInfo;
+struct GirRenderingInfo {
+    GirRect2D area;
+    u32 layer_count;
+    u32 view_mask;
+    u32 colors_len;
+    const GirRenderingAttachment *colors;
+    GIR_BOOL has_depth;
+    GirRenderingAttachment depth;
+};
+
+typedef struct GirGraphicsPipelineState GirGraphicsPipelineState;
+struct GirGraphicsPipelineState {
+    GirPipelineId pipeline;
+    u32 color_formats_len;
+    const GirFormat *color_formats;
+    GirFormat depth_format;
+    GirFormat stencil_format;
+    GirSamples samples;
+    u32 view_mask;
+    GirPrimitiveTopology topology;
+    u32 patch_control_points;
+    GirRasterizationState rasterization;
+    u32 blend_len;
+    const GirColorBlendState *blend;
+    GirDepthState depth;
+    GirStencilState stencil;
+    u32 viewport_count;
+    // empty for the parts that are dynamic
+    u32 viewports_len;
+    const GirResolvedViewport *viewports;
+    u32 scissors_len;
+    const GirRect2D *scissors;
+    GirDynamicState dynamic;
+    u32 specialization_len;
+    const GirSpecEntry *specialization;
+};
+
+typedef struct GirDriverDescriptor GirDriverDescriptor;
+struct GirDriverDescriptor {
+    u32 set;
+    u32 binding;
+    GirDescriptorType type;
+    GirAccess access;
+    GirImageView image;
+    GirBuffer buffer;
+    u64 offset;
+    u64 range;
+    GirExternalSampler sampler;
+    GirExternalBufferView buffer_view;
+    GirExternalAccelerationStructure acceleration_structure;
+};
+
+typedef struct GirIndirectDraw GirIndirectDraw;
+struct GirIndirectDraw {
+    GirBuffer buffer;
+    u64 offset;
+    u32 stride;
+    // without a count buffer the draw count is count
+    GIR_BOOL has_count_buffer;
+    u32 count;
+    GirBuffer count_buffer;
+    u64 count_offset;
+    u32 max_count;
 };
 
 typedef struct GirSubmitWait GirSubmitWait;
@@ -123,6 +206,77 @@ struct GirDriver {
     void (*cmd_resolve_image)(
         GirDriverFrame *frame, GirCommandList list, const GirImageView *src,
         const GirImageView *dst, const GirImageCopy *region
+    );
+
+    void (*local_size)(
+        GirDriverFrame *frame, GirPipelineId pipeline, const GirSpecEntry *specialization,
+        u32 specialization_len, u32 size[3]
+    );
+    u64 (*buffer_address)(GirDriverFrame *frame, const GirBuffer *buffer);
+
+    // Either may be GIR_NULLPTR.
+    void (*cmd_begin_label)(GirDriverFrame *frame, GirCommandList list, const char *name);
+    void (*cmd_end_label)(GirDriverFrame *frame, GirCommandList list);
+
+    void (*cmd_begin_rendering)(
+        GirDriverFrame *frame, GirCommandList list, const GirRenderingInfo *info
+    );
+    void (*cmd_end_rendering)(GirDriverFrame *frame, GirCommandList list);
+
+    // The core calls these only when what is bound changes.
+    GirResult (*cmd_bind_graphics_pipeline)(
+        GirDriverFrame *frame, GirCommandList list, const GirGraphicsPipelineState *state
+    );
+    // A compute or ray tracing pipeline.
+    GirResult (*cmd_bind_pipeline)(
+        GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+        const GirSpecEntry *specialization, u32 specialization_len
+    );
+    GirResult (*cmd_set_descriptors)(
+        GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+        const GirDriverDescriptor *descriptors, u32 descriptors_len
+    );
+    void (*cmd_push_constants)(
+        GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline, u32 offset,
+        const void *data, u32 size
+    );
+    void (*cmd_set_viewports)(
+        GirDriverFrame *frame, GirCommandList list, const GirResolvedViewport *viewports,
+        u32 viewports_len
+    );
+    void (*cmd_set_scissors)(
+        GirDriverFrame *frame, GirCommandList list, const GirRect2D *scissors, u32 scissors_len
+    );
+    void (*cmd_bind_vertex_buffers)(
+        GirDriverFrame *frame, GirCommandList list, u32 first_binding, const GirBuffer *buffers,
+        const u64 *offsets, u32 buffers_len
+    );
+    void (*cmd_bind_index_buffer)(
+        GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset,
+        GirIndexType index_type
+    );
+
+    void (*cmd_draw)(
+        GirDriverFrame *frame, GirCommandList list, u32 vertex_count, u32 instance_count,
+        u32 first_vertex, u32 first_instance
+    );
+    void (*cmd_draw_indexed)(
+        GirDriverFrame *frame, GirCommandList list, u32 index_count, u32 instance_count,
+        u32 first_index, i32 vertex_offset, u32 first_instance
+    );
+    void (*cmd_draw_indirect)(
+        GirDriverFrame *frame, GirCommandList list, GIR_BOOL is_indexed, const GirIndirectDraw *draw
+    );
+    void (*cmd_draw_mesh_tasks)(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z);
+    void (*cmd_draw_mesh_tasks_indirect)(
+        GirDriverFrame *frame, GirCommandList list, const GirIndirectDraw *draw
+    );
+    void (*cmd_dispatch)(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z);
+    void (*cmd_dispatch_indirect)(
+        GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset
+    );
+    void (*cmd_trace_rays)(
+        GirDriverFrame *frame, GirCommandList list, u32 width, u32 height, u32 depth
     );
 };
 

@@ -4,8 +4,6 @@
 
 #include <string.h>
 
-#define GIR_ADDRESS_SIZE 8
-
 static GIR_BOOL
 gir_f32_equal(f32 a, f32 b) {
     return memcmp(&a, &b, sizeof a) == 0;
@@ -30,20 +28,17 @@ gir_blend_preset(GirBlendPreset preset) {
         state.dst_color_factor = GIR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         state.src_alpha_factor = GIR_BLEND_FACTOR_ONE;
         state.dst_alpha_factor = GIR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        break;
-    }
+    } break;
     case GIR_BLEND_PRESET_PREMULTIPLIED_ALPHA_BLEND: {
         state.src_color_factor = GIR_BLEND_FACTOR_ONE;
         state.dst_color_factor = GIR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         state.src_alpha_factor = GIR_BLEND_FACTOR_ONE;
         state.dst_alpha_factor = GIR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        break;
-    }
+    } break;
     case GIR_BLEND_PRESET_ADDITIVE: {
         state.dst_color_factor = GIR_BLEND_FACTOR_ONE;
         state.dst_alpha_factor = GIR_BLEND_FACTOR_ONE;
-        break;
-    }
+    } break;
     }
 
     return state;
@@ -528,26 +523,21 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
     switch (change->kind) {
     case GIR_STATE_PRIMITIVE_TOPOLOGY: {
         state->topology = change->topology;
-        break;
-    }
+    } break;
     case GIR_STATE_RASTERIZATION: {
         state->rasterization = change->rasterization;
-        break;
-    }
+    } break;
     case GIR_STATE_DYNAMIC: {
         state->dynamic = change->dynamic;
-        break;
-    }
+    } break;
     case GIR_STATE_SET_VIEWPORT: {
         *gir_viewport_slot(arena, &state->viewports, change->set_viewport.index) =
             change->set_viewport.viewport;
-        break;
-    }
+    } break;
     case GIR_STATE_SET_SCISSOR: {
         *gir_scissor_slot(arena, &state->scissors, change->set_scissor.index) =
             change->set_scissor.rect;
-        break;
-    }
+    } break;
     case GIR_STATE_COLOR_BLEND: {
         if (change->color_blend.has_index) {
             *gir_blend_slot(arena, &state->blend, change->color_blend.index) =
@@ -559,21 +549,16 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
                 state->blend.data[i] = change->color_blend.blend;
             }
         }
-
-        break;
-    }
+    } break;
     case GIR_STATE_DEPTH: {
         state->depth = change->depth;
-        break;
-    }
+    } break;
     case GIR_STATE_STENCIL: {
         state->stencil = change->stencil;
-        break;
-    }
+    } break;
     case GIR_STATE_PATCH_CONTROL_POINTS: {
         state->patch_control_points = change->patch_control_points;
-        break;
-    }
+    } break;
     case GIR_STATE_PUSH: {
         gir_push_constants_write(
             arena,
@@ -582,8 +567,7 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
             change->push.data_len,
             change->push.data
         );
-        break;
-    }
+    } break;
     case GIR_STATE_PUSH_FROM: {
         gir_push_constants_from_variable(
             arena,
@@ -592,8 +576,7 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
             change->push_from.size,
             change->push_from.source
         );
-        break;
-    }
+    } break;
     case GIR_STATE_PUSH_ADDRESS: {
         gir_push_constants_address(
             arena,
@@ -601,8 +584,7 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
             change->push_address.offset,
             change->push_address.buffer
         );
-        break;
-    }
+    } break;
     case GIR_STATE_SPECIALIZATION_CONSTANT: {
         gir_specialization_set(
             arena,
@@ -610,8 +592,7 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
             change->specialization_constant.id,
             change->specialization_constant.value
         );
-        break;
-    }
+    } break;
     }
 }
 

@@ -417,8 +417,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
     case GIR_IR_VARIABLE: {
         slots[0] = ir->variable.name;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_ARRAY: {
         if (slot > ir->array.elements_len) {
             return false;
@@ -432,15 +431,13 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[0] = ir->index.array;
         slots[1] = ir->index.index;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_CONSTRUCT_BUFFER: {
         slots[0] = ir->construct_buffer.size;
         slots[1] = ir->construct_buffer.initial_access;
         slots[2] = ir->construct_buffer.name;
         slots_len = 3;
-        break;
-    }
+    } break;
     case GIR_IR_CONSTRUCT_IMAGE: {
         slots[0] = ir->construct_image.extent;
         slots[1] = ir->construct_image.base_level;
@@ -450,83 +447,69 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[5] = ir->construct_image.initial_access;
         slots[6] = ir->construct_image.name;
         slots_len = 7;
-        break;
-    }
+    } break;
     case GIR_IR_VIEW: {
         slots[0] = ir->view.image;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_ACQUIRE_NEXT_IMAGE: {
         slots[0] = ir->acquire_next_image.swapchain;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_SWAPCHAIN_IMAGE: {
         slots[0] = ir->swapchain_image.swapchain;
         slots[1] = ir->swapchain_image.acquire;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_EXPORT: {
         slots[0] = ir->export.resource;
         slots[1] = ir->export.access;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_CLEAR: {
         slots[0] = ir->clear.attachment;
         slots[1] = ir->clear.color;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_BLIT: {
         slots[0] = ir->blit.src;
         slots[1] = ir->blit.dst;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_BUFFER: {
         slots[0] = ir->copy_buffer.src;
         slots[1] = ir->copy_buffer.dst;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_IMAGE: {
         slots[0] = ir->copy_image.src;
         slots[1] = ir->copy_image.dst;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_RESOLVE_IMAGE: {
         slots[0] = ir->resolve_image.src;
         slots[1] = ir->resolve_image.dst;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_BUFFER_TO_IMAGE: {
         slots[0] = ir->copy_buffer_to_image.buffer;
         slots[1] = ir->copy_buffer_to_image.image;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_IMAGE_TO_BUFFER: {
         slots[0] = ir->copy_image_to_buffer.image;
         slots[1] = ir->copy_image_to_buffer.buffer;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_FILL_BUFFER: {
         slots[0] = ir->fill_buffer.buffer;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_UPDATE_BUFFER: {
         slots[0] = ir->update_buffer.buffer;
         slots[1] = ir->update_buffer.source;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_BUILD_ACCELERATION_STRUCTURES: {
         const GirBuildAccelerationStructures *build = &ir->build_acceleration_structures;
         if (slot == 0) {
@@ -541,14 +524,12 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[0] = ir->write_acceleration_structure_properties.source;
         slots[1] = ir->write_acceleration_structure_properties.queries;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_ACCELERATION_STRUCTURE: {
         slots[0] = ir->copy_acceleration_structure.src;
         slots[1] = ir->copy_acceleration_structure.dst;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_BEGIN_RENDERING: {
         const GirBeginRendering *begin = &ir->begin_rendering;
         if (gir_ir_attachment_operand(begin->attachments, begin->attachments_len, slot, operand)) {
@@ -566,8 +547,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[0] = begin->render_area;
         slots[1] = begin->name;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_BEGIN_COMPUTE: {
         const GirBeginCompute *begin = &ir->begin_compute;
         if (gir_ir_attachment_operand(begin->attachments, begin->attachments_len, slot, operand)) {
@@ -577,29 +557,24 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slot -= begin->attachments_len * 2;
         slots[0] = begin->name;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_BIND_PIPELINE: {
         slots[0] = ir->bind_pipeline.pass;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_END_RENDERING: {
         slots[0] = ir->end_rendering.pass;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_END_COMPUTE: {
         slots[0] = ir->end_compute.pass;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_PASS_RESULT: {
         slots[0] = ir->pass_result.completion;
         slots[1] = ir->pass_result.resource;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_SET_STATE: {
         const GirStateChange *change = &ir->set_state.change;
         GirValueId source = GIR_INVALID_VALUE;
@@ -612,21 +587,18 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[0] = source;
         slots[1] = ir->set_state.pass;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_BIND_VERTEX_BUFFERS: {
         slots[0] = ir->bind_vertex_buffers.buffers;
         slots[1] = ir->bind_vertex_buffers.offsets;
         slots[2] = ir->bind_vertex_buffers.pass;
         slots_len = 3;
-        break;
-    }
+    } break;
     case GIR_IR_BIND_INDEX_BUFFER: {
         slots[0] = ir->bind_index_buffer.buffer;
         slots[1] = ir->bind_index_buffer.pass;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_WRITE_DESCRIPTOR: {
         GirValueId resource = GIR_INVALID_VALUE;
         gir_descriptor_resource(&ir->write_descriptor.descriptor, &resource);
@@ -635,8 +607,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[1] = ir->write_descriptor.access;
         slots[2] = ir->write_descriptor.pass;
         slots_len = 3;
-        break;
-    }
+    } break;
     case GIR_IR_DRAW: {
         slots[0] = ir->draw.vertex_count;
         slots[1] = ir->draw.instance_count;
@@ -644,8 +615,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[3] = ir->draw.first_instance;
         slots[4] = ir->draw.pass;
         slots_len = 5;
-        break;
-    }
+    } break;
     case GIR_IR_DRAW_INDEXED: {
         slots[0] = ir->draw_indexed.index_count;
         slots[1] = ir->draw_indexed.instance_count;
@@ -654,8 +624,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[4] = ir->draw_indexed.first_instance;
         slots[5] = ir->draw_indexed.pass;
         slots_len = 6;
-        break;
-    }
+    } break;
     case GIR_IR_DRAW_INDIRECT: {
         slots[0] = ir->draw_indirect.buffer;
         slots[1] = ir->draw_indirect.count.fixed;
@@ -663,8 +632,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[3] = ir->draw_indirect.count.max;
         slots[4] = ir->draw_indirect.pass;
         slots_len = 5;
-        break;
-    }
+    } break;
     case GIR_IR_DRAW_MESH_TASKS_INDIRECT: {
         slots[0] = ir->draw_mesh_tasks_indirect.buffer;
         slots[1] = ir->draw_mesh_tasks_indirect.count.fixed;
@@ -672,16 +640,14 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[3] = ir->draw_mesh_tasks_indirect.count.max;
         slots[4] = ir->draw_mesh_tasks_indirect.pass;
         slots_len = 5;
-        break;
-    }
+    } break;
     case GIR_IR_DRAW_MESH_TASKS: {
         slots[0] = ir->draw_mesh_tasks.x;
         slots[1] = ir->draw_mesh_tasks.y;
         slots[2] = ir->draw_mesh_tasks.z;
         slots[3] = ir->draw_mesh_tasks.pass;
         slots_len = 4;
-        break;
-    }
+    } break;
     case GIR_IR_DISPATCH: {
         slots[0] = ir->dispatch.size.x;
         slots[1] = ir->dispatch.size.y;
@@ -689,27 +655,23 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
         slots[3] = ir->dispatch.size.resource;
         slots[4] = ir->dispatch.pass;
         slots_len = 5;
-        break;
-    }
+    } break;
     case GIR_IR_CALL_OPAQUE: {
         slots[0] = ir->call_opaque.body;
         slots[1] = ir->call_opaque.pass;
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_TRACE_RAYS: {
         slots[0] = ir->trace_rays.width;
         slots[1] = ir->trace_rays.height;
         slots[2] = ir->trace_rays.depth;
         slots[3] = ir->trace_rays.pass;
         slots_len = 4;
-        break;
-    }
+    } break;
     case GIR_IR_BRANCH_CONDITIONAL: {
         slots[0] = ir->branch_conditional.condition;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_PHI: {
         if (slot >= ir->phi.incoming_len) {
             return false;
@@ -722,8 +684,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
     case GIR_IR_BARRIER: {
         slots[0] = ir->barrier.resource;
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_TYPE:
     case GIR_IR_CONST:
     case GIR_IR_CONSTRUCT_QUERY_POOL:
@@ -799,59 +760,49 @@ gir_ir_effect_slot(const GirIR *ir, u32 slot, GirResourceEffect *effect) {
     case GIR_IR_EXPORT: {
         slots[0] = (GirResourceEffect){ir->export.resource, GIR_ACCESS_EMPTY, ir->export.access};
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_CLEAR: {
         slots[0] = gir_effect(ir->clear.attachment, GIR_ACCESS_CLEAR);
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_BLIT: {
         slots[0] = gir_effect(ir->blit.src, GIR_ACCESS_BLIT_READ);
         slots[1] = gir_effect(ir->blit.dst, GIR_ACCESS_BLIT_WRITE);
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_BUFFER_TO_IMAGE: {
         slots[0] = gir_effect(ir->copy_buffer_to_image.buffer, GIR_ACCESS_COPY_READ);
         slots[1] = gir_effect(ir->copy_buffer_to_image.image, GIR_ACCESS_COPY_WRITE);
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_IMAGE_TO_BUFFER: {
         slots[0] = gir_effect(ir->copy_image_to_buffer.image, GIR_ACCESS_COPY_READ);
         slots[1] = gir_effect(ir->copy_image_to_buffer.buffer, GIR_ACCESS_COPY_WRITE);
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_BUFFER: {
         slots[0] = gir_effect(ir->copy_buffer.src, GIR_ACCESS_COPY_READ);
         slots[1] = gir_effect(ir->copy_buffer.dst, GIR_ACCESS_COPY_WRITE);
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_IMAGE: {
         slots[0] = gir_effect(ir->copy_image.src, GIR_ACCESS_COPY_READ);
         slots[1] = gir_effect(ir->copy_image.dst, GIR_ACCESS_COPY_WRITE);
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_FILL_BUFFER: {
         slots[0] = gir_effect(ir->fill_buffer.buffer, GIR_ACCESS_CLEAR);
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_UPDATE_BUFFER: {
         slots[0] = gir_effect(ir->update_buffer.buffer, GIR_ACCESS_CLEAR);
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_RESOLVE_IMAGE: {
         slots[0] = gir_effect(ir->resolve_image.src, GIR_ACCESS_RESOLVE_READ);
         slots[1] = gir_effect(ir->resolve_image.dst, GIR_ACCESS_RESOLVE_WRITE);
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_BUILD_ACCELERATION_STRUCTURES: {
         const GirBuildAccelerationStructures *build = &ir->build_acceleration_structures;
         return gir_ir_attachment_effect(build->resources, build->resources_len, slot, effect);
@@ -862,8 +813,7 @@ gir_ir_effect_slot(const GirIR *ir, u32 slot, GirResourceEffect *effect) {
             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_READ
         );
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_COPY_ACCELERATION_STRUCTURE: {
         slots[0] = gir_effect(
             ir->copy_acceleration_structure.src,
@@ -874,8 +824,7 @@ gir_ir_effect_slot(const GirIR *ir, u32 slot, GirResourceEffect *effect) {
             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
         );
         slots_len = 2;
-        break;
-    }
+    } break;
     case GIR_IR_BEGIN_RENDERING: {
         const GirBeginRendering *begin = &ir->begin_rendering;
         return gir_ir_attachment_effect(begin->attachments, begin->attachments_len, slot, effect);
@@ -890,39 +839,32 @@ gir_ir_effect_slot(const GirIR *ir, u32 slot, GirResourceEffect *effect) {
 
         slots[0] = (GirResourceEffect){resource, GIR_ACCESS_EMPTY, ir->write_descriptor.access};
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_BIND_VERTEX_BUFFERS: {
         slots[0] = gir_effect(ir->bind_vertex_buffers.buffers, GIR_ACCESS_ATTRIBUTE_READ);
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_BIND_INDEX_BUFFER: {
         slots[0] = gir_effect(ir->bind_index_buffer.buffer, GIR_ACCESS_INDEX_READ);
         slots_len = 1;
-        break;
-    }
+    } break;
     case GIR_IR_DISPATCH: {
         if (ir->dispatch.size.kind == GIR_DISPATCH_SIZE_INDIRECT) {
             slots[0] = gir_effect(ir->dispatch.size.resource, GIR_ACCESS_INDIRECT_READ);
             slots_len = 1;
         }
-
-        break;
-    }
+    } break;
     case GIR_IR_DRAW_INDIRECT: {
         slots_len =
             gir_ir_indirect_effects(ir->draw_indirect.buffer, &ir->draw_indirect.count, slots);
-        break;
-    }
+    } break;
     case GIR_IR_DRAW_MESH_TASKS_INDIRECT: {
         slots_len = gir_ir_indirect_effects(
             ir->draw_mesh_tasks_indirect.buffer,
             &ir->draw_mesh_tasks_indirect.count,
             slots
         );
-        break;
-    }
+    } break;
     default:;
     }
 
@@ -959,8 +901,7 @@ gir_ir_resolution_for(GirValueId id, const GirIR *ir, const GirResourceResolutio
     switch (object.kind) {
     case GIR_UNDERLYING_BASE: {
         resolution.base = id;
-        break;
-    }
+    } break;
     case GIR_UNDERLYING_FORWARDS: {
         if (next) {
             resolution = *next;
@@ -971,14 +912,11 @@ gir_ir_resolution_for(GirValueId id, const GirIR *ir, const GirResourceResolutio
         if (ir->kind == GIR_IR_VIEW) {
             resolution.range = ir->view.range;
         }
-
-        break;
-    }
+    } break;
     case GIR_UNDERLYING_ELEMENT: {
         resolution.base = next ? next->base : GIR_INVALID_VALUE;
         resolution.is_through_array = true;
-        break;
-    }
+    } break;
     case GIR_UNDERLYING_NONE: break;
     }
 

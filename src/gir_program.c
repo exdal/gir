@@ -83,12 +83,10 @@ gir_compile_roots(
         switch (ir->kind) {
         case GIR_IR_TYPE: {
             root = (GirValueId)i;
-            break;
-        }
+        } break;
         case GIR_IR_BRANCH_CONDITIONAL: {
             root = ir->branch_conditional.condition;
-            break;
-        }
+        } break;
         default: continue;
         }
 

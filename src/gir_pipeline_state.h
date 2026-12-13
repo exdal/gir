@@ -4,16 +4,6 @@
 #include "gir/gir_pipeline.h"
 #include "gir_array.h"
 
-typedef struct GirResolvedViewport GirResolvedViewport;
-struct GirResolvedViewport {
-    f32 x;
-    f32 y;
-    f32 width;
-    f32 height;
-    f32 min_depth;
-    f32 max_depth;
-};
-
 typedef GIR_ARRAY(u8) GirByteArray;
 typedef GIR_ARRAY(GirFormat) GirFormatArray;
 typedef GIR_ARRAY(GirColorBlendState) GirBlendArray;
@@ -38,6 +28,8 @@ struct GirPushVariable {
     GirValueId source;
 };
 
+#define GIR_ADDRESS_SIZE 8
+
 typedef struct GirPushAddress GirPushAddress;
 struct GirPushAddress {
     u32 offset;
@@ -55,12 +47,6 @@ struct GirPushConstants {
     // device addresses of these buffers are patched over data when the program runs, a transient
     // buffer has no address until then
     GirPushAddressArray addresses;
-};
-
-typedef struct GirSpecEntry GirSpecEntry;
-struct GirSpecEntry {
-    u32 id;
-    GirSpecValue value;
 };
 
 typedef GIR_ARRAY(GirSpecEntry) GirSpecEntryArray;

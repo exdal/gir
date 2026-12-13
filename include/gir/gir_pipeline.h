@@ -173,6 +173,16 @@ struct GirViewport {
     f32 max_depth;
 };
 
+typedef struct GirResolvedViewport GirResolvedViewport;
+struct GirResolvedViewport {
+    f32 x;
+    f32 y;
+    f32 width;
+    f32 height;
+    f32 min_depth;
+    f32 max_depth;
+};
+
 #define GIR_VIEWPORT_FRAMEBUFFER ((GirViewport){.max_depth = 1.0f})
 
 typedef struct GirDepthState GirDepthState;
@@ -255,6 +265,12 @@ struct GirSpecValue {
         f32 f32;
         f64 f64;
     };
+};
+
+typedef struct GirSpecEntry GirSpecEntry;
+struct GirSpecEntry {
+    u32 id;
+    GirSpecValue value;
 };
 
 // A draw or dispatch count that is either known now or held by a value when the program runs.

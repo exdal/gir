@@ -2,6 +2,7 @@
 #include "gir/gir_module.h"
 
 #include "test.h"
+#include <string.h>
 
 #define MAX_EVENTS 64
 
@@ -19,6 +20,18 @@ enum EventKind {
     EVENT_COPY_IMAGE_TO_BUFFER,
     EVENT_COPY_IMAGE,
     EVENT_RESOLVE,
+    EVENT_BEGIN_LABEL,
+    EVENT_END_LABEL,
+    EVENT_BEGIN_RENDERING,
+    EVENT_END_RENDERING,
+    EVENT_BIND_GRAPHICS_PIPELINE,
+    EVENT_BIND_PIPELINE,
+    EVENT_SET_DESCRIPTORS,
+    EVENT_PUSH_CONSTANTS,
+    EVENT_SET_VIEWPORTS,
+    EVENT_SET_SCISSORS,
+    EVENT_DRAW,
+    EVENT_DISPATCH,
 };
 typedef enum EventKind EventKind;
 
@@ -40,6 +53,16 @@ struct Event {
     u64 offset;
     u64 size;
     u32 data;
+    const char *label;
+    GirRenderingInfo rendering;
+    GirRenderingAttachment color;
+    GirPipelineId pipeline;
+    u32 counts[4];
+    u8 push[32];
+    GirDriverDescriptor descriptors[4];
+    u32 descriptors_len;
+    GirResolvedViewport viewport;
+    GirRect2D scissor;
 };
 
 typedef struct Mock Mock;
@@ -53,6 +76,7 @@ struct Mock {
     GIR_BOOL is_begun;
     GIR_BOOL is_submitted;
     GIR_BOOL is_aborted;
+    u32 local_size[3];
 };
 
 struct GirDriverFrame {
@@ -237,9 +261,139 @@ mock_resolve(
     event->image_copy = *region;
 }
 
+static void
+mock_local_size(
+    GirDriverFrame *frame, GirPipelineId pipeline, const GirSpecEntry *specialization,
+    u32 specialization_len, u32 size[3]
+) {
+    (void)pipeline;
+    (void)specialization;
+    (void)specialization_len;
+    memcpy(size, frame->mock->local_size, sizeof frame->mock->local_size);
+}
+
+static u64
+mock_buffer_address(GirDriverFrame *frame, const GirBuffer *buffer) {
+    (void)frame;
+
+    return buffer->external.handle * 0x1000;
+}
+
+static void
+mock_begin_label(GirDriverFrame *frame, GirCommandList list, const char *name) {
+    push_event(frame, EVENT_BEGIN_LABEL, list)->label = name;
+}
+
+static void
+mock_end_label(GirDriverFrame *frame, GirCommandList list) {
+    push_event(frame, EVENT_END_LABEL, list);
+}
+
+static void
+mock_begin_rendering(GirDriverFrame *frame, GirCommandList list, const GirRenderingInfo *info) {
+    Event *event = push_event(frame, EVENT_BEGIN_RENDERING, list);
+    event->rendering = *info;
+    event->rendering.colors = GIR_NULLPTR;
+    if (info->colors_len != 0) {
+        event->color = info->colors[0];
+    }
+}
+
+static void
+mock_end_rendering(GirDriverFrame *frame, GirCommandList list) {
+    push_event(frame, EVENT_END_RENDERING, list);
+}
+
+static GirResult
+mock_bind_graphics_pipeline(
+    GirDriverFrame *frame, GirCommandList list, const GirGraphicsPipelineState *state
+) {
+    push_event(frame, EVENT_BIND_GRAPHICS_PIPELINE, list)->pipeline = state->pipeline;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+mock_bind_pipeline(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+    const GirSpecEntry *specialization, u32 specialization_len
+) {
+    (void)specialization;
+    (void)specialization_len;
+    push_event(frame, EVENT_BIND_PIPELINE, list)->pipeline = pipeline;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+mock_set_descriptors(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+    const GirDriverDescriptor *descriptors, u32 descriptors_len
+) {
+    Event *event = push_event(frame, EVENT_SET_DESCRIPTORS, list);
+    event->pipeline = pipeline;
+    event->descriptors_len = descriptors_len;
+    for (u32 i = 0; i < descriptors_len && i < 4; ++i) {
+        event->descriptors[i] = descriptors[i];
+    }
+
+    return GIR_SUCCESS;
+}
+
+static void
+mock_push_constants(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline, u32 offset,
+    const void *data, u32 size
+) {
+    Event *event = push_event(frame, EVENT_PUSH_CONSTANTS, list);
+    event->pipeline = pipeline;
+    event->offset = offset;
+    event->size = size;
+    memcpy(event->push, data, GIR_MIN(size, sizeof event->push));
+}
+
+static void
+mock_set_viewports(
+    GirDriverFrame *frame, GirCommandList list, const GirResolvedViewport *viewports,
+    u32 viewports_len
+) {
+    Event *event = push_event(frame, EVENT_SET_VIEWPORTS, list);
+    event->counts[0] = viewports_len;
+    event->viewport = viewports[0];
+}
+
+static void
+mock_set_scissors(
+    GirDriverFrame *frame, GirCommandList list, const GirRect2D *scissors, u32 scissors_len
+) {
+    Event *event = push_event(frame, EVENT_SET_SCISSORS, list);
+    event->counts[0] = scissors_len;
+    event->scissor = scissors[0];
+}
+
+static void
+mock_draw(
+    GirDriverFrame *frame, GirCommandList list, u32 vertex_count, u32 instance_count,
+    u32 first_vertex, u32 first_instance
+) {
+    Event *event = push_event(frame, EVENT_DRAW, list);
+    event->counts[0] = vertex_count;
+    event->counts[1] = instance_count;
+    event->counts[2] = first_vertex;
+    event->counts[3] = first_instance;
+}
+
+static void
+mock_dispatch(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z) {
+    Event *event = push_event(frame, EVENT_DISPATCH, list);
+    event->counts[0] = x;
+    event->counts[1] = y;
+    event->counts[2] = z;
+}
+
 static GirDriver
 mock_driver(Mock *mock) {
-    *mock = (Mock){0};
+    *mock = (Mock){.local_size = {8, 8, 1}};
 
     return (GirDriver){
         .user = mock,
@@ -259,6 +413,20 @@ mock_driver(Mock *mock) {
         .cmd_copy_image_to_buffer = mock_copy_image_to_buffer,
         .cmd_copy_image = mock_copy_image,
         .cmd_resolve_image = mock_resolve,
+        .local_size = mock_local_size,
+        .buffer_address = mock_buffer_address,
+        .cmd_begin_label = mock_begin_label,
+        .cmd_end_label = mock_end_label,
+        .cmd_begin_rendering = mock_begin_rendering,
+        .cmd_end_rendering = mock_end_rendering,
+        .cmd_bind_graphics_pipeline = mock_bind_graphics_pipeline,
+        .cmd_bind_pipeline = mock_bind_pipeline,
+        .cmd_set_descriptors = mock_set_descriptors,
+        .cmd_push_constants = mock_push_constants,
+        .cmd_set_viewports = mock_set_viewports,
+        .cmd_set_scissors = mock_set_scissors,
+        .cmd_draw = mock_draw,
+        .cmd_dispatch = mock_dispatch,
     };
 }
 
@@ -284,9 +452,11 @@ count_events(const Mock *mock, EventKind kind) {
 }
 
 static GirResult
-compile_and_execute(GirModule *module, GirValueId root, Mock *mock) {
+compile_and_execute_with(
+    GirModule *module, const GirPipelineBindings *pipelines, GirValueId root, Mock *mock
+) {
     const GirDriver driver = mock_driver(mock);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
+    GirProgram *program = gir_module_compile(module, pipelines, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (!program) {
         return GIR_ERROR_INVALID_PROGRAM;
@@ -296,6 +466,11 @@ compile_and_execute(GirModule *module, GirValueId root, Mock *mock) {
     gir_program_free(program);
 
     return result;
+}
+
+static GirResult
+compile_and_execute(GirModule *module, GirValueId root, Mock *mock) {
+    return compile_and_execute_with(module, GIR_NULLPTR, root, mock);
 }
 
 static GirValueId
@@ -314,7 +489,7 @@ imported_image(GirModule *module, u32 base_level, u32 level_count) {
         .samples = GIR_SAMPLES_1,
         .image_type = GIR_IMAGE_TYPE_2D,
         .view_type = GIR_IMAGE_VIEW_TYPE_2D,
-        .usage = GIR_IMAGE_USAGE_TRANSFER_DST,
+        .usage = GIR_IMAGE_USAGE_TRANSFER_DST | GIR_IMAGE_USAGE_COLOR_ATTACHMENT,
         .base_level = base_level,
         .level_count = level_count,
         .layer_count = 1,
@@ -500,6 +675,233 @@ test_out_of_range_copy_aborts_the_frame(void) {
     gir_module_free(module);
 }
 
+static void
+test_rendering_binds_the_pipeline_once(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = imported_image(module, 0, 1);
+    const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_RW}};
+    GirValueId end;
+    gir_begin_rendering(module, attachments, 1);
+    gir_with_name(module, "main");
+    gir_bind_graphics_pipeline(module, 3);
+    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, GIR_COUNT(6), GIR_COUNT(2));
+    gir_end_rendering(module, &end);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
+    const Event *begin = find_event(&mock, EVENT_BEGIN_RENDERING, 0);
+    CHECK(begin != GIR_NULLPTR);
+    if (begin) {
+        CHECK(begin->rendering.area.width == 64 && begin->rendering.area.height == 32);
+        CHECK(begin->rendering.colors_len == 1 && !begin->rendering.has_depth);
+        CHECK(begin->color.load_op == GIR_LOAD_OP_LOAD);
+        CHECK(begin->color.image.image.external.handle == 9);
+    }
+
+    const Event *label = find_event(&mock, EVENT_BEGIN_LABEL, 0);
+    CHECK(label && strcmp(label->label, "main") == 0);
+    CHECK(count_events(&mock, EVENT_END_LABEL) == 1);
+    CHECK(count_events(&mock, EVENT_BIND_GRAPHICS_PIPELINE) == 1);
+    const Event *bind = find_event(&mock, EVENT_BIND_GRAPHICS_PIPELINE, 0);
+    CHECK(bind && bind->pipeline == 3);
+    const Event *second = find_event(&mock, EVENT_DRAW, 1);
+    CHECK(count_events(&mock, EVENT_DRAW) == 2);
+    CHECK(second && second->counts[0] == 6 && second->counts[1] == 2);
+    const Event *viewport = find_event(&mock, EVENT_SET_VIEWPORTS, 0);
+    const Event *scissor = find_event(&mock, EVENT_SET_SCISSORS, 0);
+    CHECK(count_events(&mock, EVENT_SET_VIEWPORTS) == 1);
+    CHECK(count_events(&mock, EVENT_SET_SCISSORS) == 1);
+    CHECK(viewport && viewport->viewport.width == 64 && viewport->viewport.height == 32);
+    CHECK(scissor && scissor->scissor.width == 64 && scissor->scissor.height == 32);
+    CHECK(count_events(&mock, EVENT_END_RENDERING) == 1);
+    CHECK(count_events(&mock, EVENT_BEGIN_COMMANDS) == 1);
+    CHECK(mock.submits_len == 1 && mock.submits[0].domain == GIR_DOMAIN_GRAPHICS);
+    gir_module_free(module);
+}
+
+static void
+test_a_clear_before_rendering_becomes_the_load_op(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = imported_image(module, 0, 1);
+    const GirClearValue color = {.color_f32 = {0, 1, 0, 1}};
+    const GirValueId cleared = gir_clear(module, image, &color);
+    const GirResourceAccess attachments[] = {{cleared, GIR_ACCESS_COLOR_WRITE}};
+    GirValueId end;
+    gir_begin_rendering(module, attachments, 1);
+    gir_bind_graphics_pipeline(module, 1);
+    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_end_rendering(module, &end);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
+    CHECK(count_events(&mock, EVENT_CLEAR) == 0);
+    const Event *begin = find_event(&mock, EVENT_BEGIN_RENDERING, 0);
+    CHECK(begin && begin->color.load_op == GIR_LOAD_OP_CLEAR);
+    CHECK(begin && begin->color.clear.color_f32[1] == 1);
+    gir_module_free(module);
+}
+
+static GirValueId
+compute_pass(GirModule *module, GirValueId buffer, GirDomainFlag domain) {
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    gir_begin_compute(module, attachments, 1);
+    gir_with_domain(module, domain);
+    gir_bind_compute_pipeline(module, 5);
+    gir_dispatch_invocations(module, GIR_COUNT(20), GIR_COUNT(9), GIR_COUNT(1));
+    GirValueId end;
+    gir_end_compute(module, &end);
+
+    return end;
+}
+
+static void
+test_invocations_round_up_to_groups(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId end = compute_pass(module, buffer, GIR_DOMAIN_GRAPHICS);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
+    const Event *bind = find_event(&mock, EVENT_BIND_PIPELINE, 0);
+    CHECK(bind && bind->pipeline == 5);
+    const Event *dispatch = find_event(&mock, EVENT_DISPATCH, 0);
+    CHECK(dispatch != GIR_NULLPTR);
+    if (dispatch) {
+        CHECK(dispatch->counts[0] == 3 && dispatch->counts[1] == 2 && dispatch->counts[2] == 1);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_compute_on_its_own_queue_is_joined_by_graphics(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId end = compute_pass(module, buffer, GIR_DOMAIN_COMPUTE);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
+    const Event *dispatch = find_event(&mock, EVENT_DISPATCH, 0);
+    const Event *begin = find_event(&mock, EVENT_BEGIN_COMMANDS, 0);
+    CHECK(begin && begin->domain == GIR_DOMAIN_COMPUTE);
+    CHECK(dispatch && begin && dispatch->list == begin->list);
+    CHECK(mock.submits_len == 2);
+    CHECK(mock.submits[0].domain == GIR_DOMAIN_COMPUTE && mock.lists_len[0] == 1);
+    CHECK(mock.submits[1].domain == GIR_DOMAIN_GRAPHICS && mock.lists_len[1] == 0);
+    CHECK(mock.submits[1].waits_len == 1);
+    gir_module_free(module);
+}
+
+static void
+test_push_constant_address_is_patched_in(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId target = imported_buffer(module, 4, 64);
+    const GirResourceAccess attachments[] = {
+        {buffer, GIR_ACCESS_COMPUTE_RW},
+        {target, GIR_ACCESS_COMPUTE_READ},
+    };
+    gir_begin_compute(module, attachments, 2);
+    gir_bind_compute_pipeline(module, 5);
+    const u32 value = 0xabcd;
+    gir_push_constant_bytes(module, 0, sizeof value, &value);
+    gir_push_constant_address(module, 8, target);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, GIR_COUNT(2), GIR_COUNT(1), GIR_COUNT(1));
+    GirValueId ends[2];
+    gir_end_compute(module, ends);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, ends[0], &mock) == GIR_SUCCESS);
+    CHECK(count_events(&mock, EVENT_PUSH_CONSTANTS) == 1);
+    CHECK(count_events(&mock, EVENT_DISPATCH) == 2);
+    const Event *push = find_event(&mock, EVENT_PUSH_CONSTANTS, 0);
+    CHECK(push != GIR_NULLPTR);
+    if (push) {
+        u32 pushed;
+        u64 address;
+        memcpy(&pushed, push->push, sizeof pushed);
+        memcpy(&address, push->push + 8, sizeof address);
+        CHECK(push->offset == 0 && push->size == 16);
+        CHECK(pushed == value && address == 4 * 0x1000);
+    }
+
+    gir_module_free(module);
+}
+
+typedef struct Declared Declared;
+struct Declared {
+    GirDescriptorBinding bindings[2];
+};
+
+static const GirDescriptorBinding *
+declared_bindings(const void *user, GirPipelineId pipeline, u32 *len) {
+    (void)pipeline;
+    *len = 2;
+
+    return ((const Declared *)user)->bindings;
+}
+
+static GIR_BOOL
+declared_bindless_set(const void *user, GirPipelineId pipeline, u32 *set) {
+    (void)user;
+    (void)pipeline;
+    (void)set;
+
+    return false;
+}
+
+static void
+test_descriptors_are_sorted_and_set_once(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId first = imported_buffer(module, 1, 64);
+    const GirValueId second = imported_buffer(module, 2, 64);
+    const GirResourceAccess attachments[] = {
+        {first, GIR_ACCESS_COMPUTE_RW},
+        {second, GIR_ACCESS_COMPUTE_RW},
+    };
+    gir_begin_compute(module, attachments, 2);
+    gir_bind_compute_pipeline(module, 5);
+    gir_bind_buffer(module, 0, 1, first);
+    gir_bind_buffer(module, 0, 0, second);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    GirValueId ends[2];
+    gir_end_compute(module, ends);
+
+    Declared declared = {0};
+    for (u32 i = 0; i < 2; ++i) {
+        declared.bindings[i] = (GirDescriptorBinding){
+            .binding = i,
+            .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .count = 1,
+            .stages = GIR_SHADER_STAGE_COMPUTE,
+            .access = GIR_ACCESS_COMPUTE_RW,
+        };
+    }
+
+    const GirPipelineBindings pipelines = {
+        .user = &declared,
+        .bindings = declared_bindings,
+        .bindless_set = declared_bindless_set,
+    };
+    Mock mock;
+    CHECK(compile_and_execute_with(module, &pipelines, ends[0], &mock) == GIR_SUCCESS);
+    CHECK(count_events(&mock, EVENT_SET_DESCRIPTORS) == 1);
+    const Event *set = find_event(&mock, EVENT_SET_DESCRIPTORS, 0);
+    CHECK(set != GIR_NULLPTR);
+    if (set) {
+        CHECK(set->pipeline == 5 && set->descriptors_len == 2);
+        CHECK(set->descriptors[0].binding == 0 && set->descriptors[0].buffer.external.handle == 2);
+        CHECK(set->descriptors[1].binding == 1 && set->descriptors[1].buffer.external.handle == 1);
+        CHECK(set->descriptors[0].type == GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+        CHECK(set->descriptors[0].access == GIR_ACCESS_COMPUTE_RW);
+    }
+
+    gir_module_free(module);
+}
+
 int
 main(void) {
     test_whole_buffer_copy_takes_the_smaller_size();
@@ -510,6 +912,12 @@ main(void) {
     test_selection_follows_the_condition();
     test_unbound_buffer_variable_aborts_the_frame();
     test_out_of_range_copy_aborts_the_frame();
+    test_rendering_binds_the_pipeline_once();
+    test_a_clear_before_rendering_becomes_the_load_op();
+    test_invocations_round_up_to_groups();
+    test_compute_on_its_own_queue_is_joined_by_graphics();
+    test_push_constant_address_is_patched_in();
+    test_descriptors_are_sorted_and_set_once();
 
     return gir_test_failed;
 }

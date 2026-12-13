@@ -1053,9 +1053,7 @@ gir_sync_collect_region(
             } else if (gir_descriptor_buffer_value(&ir->write_descriptor.descriptor, &resource)) {
                 gir_sync_merge_use(sync, buffers, resource, access, false);
             }
-
-            break;
-        }
+        } break;
         case GIR_IR_BIND_VERTEX_BUFFERS: {
             gir_sync_merge_elements(
                 sync,
@@ -1063,8 +1061,7 @@ gir_sync_collect_region(
                 ir->bind_vertex_buffers.buffers,
                 GIR_ACCESS_ATTRIBUTE_READ
             );
-            break;
-        }
+        } break;
         case GIR_IR_BIND_INDEX_BUFFER: {
             gir_sync_merge_use(
                 sync,
@@ -1073,8 +1070,7 @@ gir_sync_collect_region(
                 GIR_ACCESS_INDEX_READ,
                 false
             );
-            break;
-        }
+        } break;
         case GIR_IR_DISPATCH: {
             if (ir->dispatch.size.kind == GIR_DISPATCH_SIZE_INDIRECT) {
                 gir_sync_merge_use(
@@ -1085,9 +1081,7 @@ gir_sync_collect_region(
                     false
                 );
             }
-
-            break;
-        }
+        } break;
         case GIR_IR_DRAW_INDIRECT:
         case GIR_IR_DRAW_MESH_TASKS_INDIRECT: {
             const GIR_BOOL is_draw = ir->kind == GIR_IR_DRAW_INDIRECT;
@@ -1101,9 +1095,7 @@ gir_sync_collect_region(
             if (gir_draw_count_buffer(count, &count_buffer)) {
                 gir_sync_merge_use(sync, buffers, count_buffer, GIR_ACCESS_INDIRECT_READ, false);
             }
-
-            break;
-        }
+        } break;
         default:;
         }
     }
@@ -1569,8 +1561,7 @@ gir_sync_control(GirSyncState *sync, GirValueId id, const GirIR *ir) {
             .entry = gir_sync_copy_state(sync, &current),
         };
         gir_array_push(sync->arena, constructs, construct);
-        break;
-    }
+    } break;
     case GIR_IR_BRANCH: {
         if (constructs->len == 0) {
             break;
@@ -1591,8 +1582,7 @@ gir_sync_control(GirSyncState *sync, GirValueId id, const GirIR *ir) {
         const GirSyncSnapshot entry = gir_sync_copy_state(sync, &construct->entry);
         sync->images = entry.images;
         sync->buffers = entry.buffers;
-        break;
-    }
+    } break;
     case GIR_IR_LABEL: {
         const GirLabelId label = ir->label.label;
         if (constructs->len != 0 && constructs->data[constructs->len - 1].merge == label) {
@@ -1605,9 +1595,7 @@ gir_sync_control(GirSyncState *sync, GirValueId id, const GirIR *ir) {
         if (found && *found > 1) {
             gir_sync_forget_openers(sync);
         }
-
-        break;
-    }
+    } break;
     default:;
     }
 }
@@ -1756,23 +1744,19 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         const GirAccess access =
             gir_module_resolve_access(module, ir->construct_image.initial_access);
         gir_sync_construct_image(sync, id, access);
-        break;
-    }
+    } break;
     case GIR_IR_CONSTRUCT_BUFFER: {
         const GirAccess access =
             gir_module_resolve_access(module, ir->construct_buffer.initial_access);
         gir_sync_construct_buffer(sync, id, access);
-        break;
-    }
+    } break;
     case GIR_IR_CLEAR: {
         gir_sync_transition(sync, ir->clear.attachment, GIR_ACCESS_CLEAR, whole);
-        break;
-    }
+    } break;
     case GIR_IR_BLIT: {
         gir_sync_transition(sync, ir->blit.src, GIR_ACCESS_BLIT_READ, whole);
         gir_sync_transition(sync, ir->blit.dst, GIR_ACCESS_BLIT_WRITE, whole);
-        break;
-    }
+    } break;
     case GIR_IR_COPY_BUFFER_TO_IMAGE: {
         const GirCopyBufferToImage *copy = &ir->copy_buffer_to_image;
         const GirSubresource range = gir_sync_copy_range(
@@ -1783,8 +1767,7 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         );
         gir_sync_buffer(sync, copy->buffer, GIR_ACCESS_COPY_READ);
         gir_sync_transition(sync, copy->image, GIR_ACCESS_COPY_WRITE, range);
-        break;
-    }
+    } break;
     case GIR_IR_COPY_IMAGE_TO_BUFFER: {
         const GirCopyImageToBuffer *copy = &ir->copy_image_to_buffer;
         const GirSubresource range = gir_sync_copy_range(
@@ -1795,21 +1778,17 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         );
         gir_sync_transition(sync, copy->image, GIR_ACCESS_COPY_READ, range);
         gir_sync_buffer(sync, copy->buffer, GIR_ACCESS_COPY_WRITE);
-        break;
-    }
+    } break;
     case GIR_IR_COPY_BUFFER: {
         gir_sync_buffer(sync, ir->copy_buffer.src, GIR_ACCESS_COPY_READ);
         gir_sync_buffer(sync, ir->copy_buffer.dst, GIR_ACCESS_COPY_WRITE);
-        break;
-    }
+    } break;
     case GIR_IR_FILL_BUFFER: {
         gir_sync_buffer(sync, ir->fill_buffer.buffer, GIR_ACCESS_CLEAR);
-        break;
-    }
+    } break;
     case GIR_IR_UPDATE_BUFFER: {
         gir_sync_buffer(sync, ir->update_buffer.buffer, GIR_ACCESS_CLEAR);
-        break;
-    }
+    } break;
     case GIR_IR_COPY_IMAGE:
     case GIR_IR_RESOLVE_IMAGE: {
         const GIR_BOOL is_copy = ir->kind == GIR_IR_COPY_IMAGE;
@@ -1830,25 +1809,21 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         const GirAccess write = is_copy ? GIR_ACCESS_COPY_WRITE : GIR_ACCESS_RESOLVE_WRITE;
         gir_sync_transition(sync, src, read, src_range);
         gir_sync_transition(sync, dst, write, dst_range);
-        break;
-    }
+    } break;
     case GIR_IR_BUILD_ACCELERATION_STRUCTURES: {
         const GirBuildAccelerationStructures *build = &ir->build_acceleration_structures;
         for (u32 i = 0; i < build->resources_len; ++i) {
             const GirAccess access = gir_module_resolve_access(module, build->resources[i].access);
             gir_sync_buffer(sync, build->resources[i].resource, access);
         }
-
-        break;
-    }
+    } break;
     case GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES: {
         gir_sync_buffer(
             sync,
             ir->write_acceleration_structure_properties.source,
             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_READ
         );
-        break;
-    }
+    } break;
     case GIR_IR_COPY_ACCELERATION_STRUCTURE: {
         gir_sync_buffer(
             sync,
@@ -1860,20 +1835,16 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
             ir->copy_acceleration_structure.dst,
             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
         );
-        break;
-    }
+    } break;
     case GIR_IR_BEGIN_RENDERING:
     case GIR_IR_BEGIN_COMPUTE: {
         gir_sync_open_region(sync, index, ir);
-        break;
-    }
+    } break;
     case GIR_IR_DISPATCH: {
         if (ir->dispatch.size.kind == GIR_DISPATCH_SIZE_INDIRECT) {
             gir_sync_buffer(sync, ir->dispatch.size.resource, GIR_ACCESS_INDIRECT_READ);
         }
-
-        break;
-    }
+    } break;
     case GIR_IR_DRAW_INDIRECT:
     case GIR_IR_DRAW_MESH_TASKS_INDIRECT: {
         const GIR_BOOL is_draw = ir->kind == GIR_IR_DRAW_INDIRECT;
@@ -1887,9 +1858,7 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         if (gir_draw_count_buffer(count, &count_buffer)) {
             gir_sync_buffer(sync, count_buffer, GIR_ACCESS_INDIRECT_READ);
         }
-
-        break;
-    }
+    } break;
     case GIR_IR_EXPORT: {
         const GirAccess access = gir_module_resolve_access(module, ir->export.access);
         GirValueArray elements = {0};
@@ -1904,8 +1873,7 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         }
 
         sync->is_exporting = false;
-        break;
-    }
+    } break;
     case GIR_IR_RETURN: {
         // imported images rest with the graphics family between runs
         for (u32 i = 0; i < sync->image_roots.len; ++i) {
@@ -1934,15 +1902,12 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
                 );
             }
         }
-
-        break;
-    }
+    } break;
     case GIR_IR_SELECTION_MERGE:
     case GIR_IR_BRANCH:
     case GIR_IR_LABEL: {
         gir_sync_control(sync, id, ir);
-        break;
-    }
+    } break;
     default:;
     }
 }

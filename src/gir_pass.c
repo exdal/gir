@@ -296,28 +296,24 @@ gir_module_infer(GirModule *module, GirIR *ir) {
     switch (ir->kind) {
     case GIR_IR_BIND_PIPELINE: {
         pass->pipeline = ir->bind_pipeline.pipeline;
-        break;
-    }
+    } break;
     case GIR_IR_SET_STATE: {
         gir_pass_state_apply(module->arena, &pass->state, &ir->set_state.change);
-        break;
-    }
+    } break;
     case GIR_IR_DISPATCH: {
         ir->dispatch.pipeline = pass->pipeline;
         ir->dispatch.push_constants =
             gir_push_constants_clone(module->arena, &pass->state.push_constants);
         ir->dispatch.specialization =
             gir_specialization_clone(module->arena, &pass->state.specialization);
-        break;
-    }
+    } break;
     case GIR_IR_TRACE_RAYS: {
         ir->trace_rays.pipeline = pass->pipeline;
         ir->trace_rays.push_constants =
             gir_push_constants_clone(module->arena, &pass->state.push_constants);
         ir->trace_rays.specialization =
             gir_specialization_clone(module->arena, &pass->state.specialization);
-        break;
-    }
+    } break;
     default:;
     }
 }
