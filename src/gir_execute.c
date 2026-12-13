@@ -1,6 +1,8 @@
 #include "gir/gir_driver.h"
+#include "gir/gir_recorder.h"
 #include "gir_module.h"
 #include "gir_program.h"
+#include "gir_recorder.h"
 #include "gir_runtime_value.h"
 
 #include <string.h>
@@ -10,8 +12,15 @@
 typedef GIR_ARRAY(GirCommandList) GirCommandListArray;
 typedef GIR_ARRAY(GirSubmitWait) GirSubmitWaitArray;
 typedef GIR_ARRAY(GirSubmit) GirSubmitArray;
-typedef GIR_ARRAY(GirDriverDescriptor) GirDriverDescriptorArray;
 typedef GIR_ARRAY(GirRenderingAttachment) GirRenderingAttachmentArray;
+
+typedef struct GirExecCallbackImage GirExecCallbackImage;
+struct GirExecCallbackImage {
+    GirImageView image;
+    GirAccess access;
+};
+
+typedef GIR_ARRAY(GirExecCallbackImage) GirExecCallbackImageArray;
 
 typedef struct GirExecBound GirExecBound;
 struct GirExecBound {
@@ -48,10 +57,13 @@ struct GirExec {
     GirExecQueue queues[GIR_EXEC_QUEUES];
     GirSubmitArray submits;
     GIR_BOOL is_in_pass;
+    GIR_BOOL is_rendering;
     GIR_BOOL is_labeled;
     GirRect2D render_area;
     // sorted by set and binding
     GirDriverDescriptorArray descriptors;
+    // the images the open pass declared, for callbacks to look up
+    GirExecCallbackImageArray callback_images;
 };
 
 static const GirDomainFlag gir_exec_domains[GIR_EXEC_QUEUES] = {
@@ -254,6 +266,15 @@ gir_exec_flush(GirExec *exec, u32 index) {
     queue->waits.len = 0;
 }
 
+static void
+gir_exec_forget_bound(GirExecQueue *queue) {
+    queue->bound = (GirExecBound){
+        .pipeline = GIR_INVALID_PIPELINE,
+        .descriptors = GIR_INVALID_PIPELINE,
+        .push_pipeline = GIR_INVALID_PIPELINE,
+    };
+}
+
 static GirResult
 gir_exec_list(GirExec *exec, GirCommandList *list) {
     GirExecQueue *queue = gir_exec_queue(exec);
@@ -265,11 +286,7 @@ gir_exec_list(GirExec *exec, GirCommandList *list) {
         }
 
         queue->is_recording = true;
-        queue->bound = (GirExecBound){
-            .pipeline = GIR_INVALID_PIPELINE,
-            .descriptors = GIR_INVALID_PIPELINE,
-            .push_pipeline = GIR_INVALID_PIPELINE,
-        };
+        gir_exec_forget_bound(queue);
     }
 
     *list = queue->list;
@@ -438,7 +455,13 @@ gir_exec_variable(GirExec *exec, GirValueId id, const GirVariable *variable) {
     case GIR_VARIABLE_TAG_CLEAR_VALUE: {
         *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_CLEAR, .clear = decl->value.clear};
     } break;
-    // TODO: bytes, callbacks, swapchains, acceleration structure builds and query pools
+    case GIR_VARIABLE_TAG_CALLBACK: {
+        *value = (GirRuntimeValue){
+            .kind = GIR_RUNTIME_VALUE_CALLBACK,
+            .callback = {.fn = decl->value.callback.fn, .user = decl->value.callback.user},
+        };
+    } break;
+    // TODO: bytes, swapchains, acceleration structure builds and query pools
     default: return GIR_ERROR_UNSUPPORTED;
     }
 
@@ -627,6 +650,59 @@ gir_exec_image_pair(
 }
 
 static GirResult
+gir_exec_copy_buffer(
+    GirExec *exec, GirCommandList list, const GirBuffer *src, const GirBuffer *dst,
+    GirBufferCopy region
+) {
+    if (region.src_offset > src->size || region.dst_offset > dst->size) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    if (region.size == GIR_WHOLE_SIZE) {
+        region.size = GIR_MIN(src->size - region.src_offset, dst->size - region.dst_offset);
+    }
+
+    if (region.size != 0) {
+        exec->driver->cmd_copy_buffer(exec->frame, list, src, dst, &region);
+    }
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_fill_buffer(
+    GirExec *exec, GirCommandList list, const GirBuffer *buffer, u64 offset, u64 size, u32 data
+) {
+    if (offset > buffer->size) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    if (size == GIR_WHOLE_SIZE) {
+        size = (buffer->size - offset) & ~(u64)3;
+    }
+
+    if (size != 0) {
+        exec->driver->cmd_fill_buffer(exec->frame, list, buffer, offset, size, data);
+    }
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_update_buffer(
+    GirExec *exec, GirCommandList list, const GirBuffer *buffer, u64 offset, const void *data,
+    u32 size
+) {
+    if (offset > buffer->size || size > buffer->size - offset) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    exec->driver->cmd_update_buffer(exec->frame, list, buffer, offset, data, size);
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
 gir_exec_transfer(GirExec *exec, GirValueId id, const GirIR *ir) {
     GirCommandList list;
     const GirResult result = gir_exec_list(exec, &list);
@@ -685,17 +761,13 @@ gir_exec_transfer(GirExec *exec, GirValueId id, const GirIR *ir) {
     case GIR_IR_COPY_BUFFER: {
         const GirBuffer *src = gir_exec_buffer(exec, ir->copy_buffer.src);
         const GirBuffer *dst = gir_exec_buffer(exec, ir->copy_buffer.dst);
-        GirBufferCopy region = ir->copy_buffer.region;
-        if (!src || !dst || region.src_offset > src->size || region.dst_offset > dst->size) {
+        if (!src || !dst) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
-        if (region.size == GIR_WHOLE_SIZE) {
-            region.size = GIR_MIN(src->size - region.src_offset, dst->size - region.dst_offset);
-        }
-
-        if (region.size != 0) {
-            driver->cmd_copy_buffer(exec->frame, list, src, dst, &region);
+        const GirResult copied = gir_exec_copy_buffer(exec, list, src, dst, ir->copy_buffer.region);
+        if (copied != GIR_SUCCESS) {
+            return copied;
         }
 
         gir_exec_forward(exec, id, ir->copy_buffer.dst);
@@ -703,14 +775,14 @@ gir_exec_transfer(GirExec *exec, GirValueId id, const GirIR *ir) {
     case GIR_IR_FILL_BUFFER: {
         const GirFillBuffer *fill = &ir->fill_buffer;
         const GirBuffer *buffer = gir_exec_buffer(exec, fill->buffer);
-        if (!buffer || fill->offset > buffer->size) {
+        if (!buffer) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
-        const u64 size =
-            fill->size == GIR_WHOLE_SIZE ? (buffer->size - fill->offset) & ~(u64)3 : fill->size;
-        if (size != 0) {
-            driver->cmd_fill_buffer(exec->frame, list, buffer, fill->offset, size, fill->data);
+        const GirResult filled =
+            gir_exec_fill_buffer(exec, list, buffer, fill->offset, fill->size, fill->data);
+        if (filled != GIR_SUCCESS) {
+            return filled;
         }
 
         gir_exec_forward(exec, id, fill->buffer);
@@ -723,19 +795,21 @@ gir_exec_transfer(GirExec *exec, GirValueId id, const GirIR *ir) {
         }
 
         const GirBuffer *buffer = gir_exec_buffer(exec, update->buffer);
-        if (!buffer || update->offset > buffer->size ||
-            update->data_len > buffer->size - update->offset) {
+        if (!buffer) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
-        driver->cmd_update_buffer(
-            exec->frame,
+        const GirResult updated = gir_exec_update_buffer(
+            exec,
             list,
             buffer,
             update->offset,
             update->data,
             update->data_len
         );
+        if (updated != GIR_SUCCESS) {
+            return updated;
+        }
         gir_exec_forward(exec, id, update->buffer);
     } break;
     case GIR_IR_COPY_IMAGE: {
@@ -816,6 +890,7 @@ gir_exec_end_pass(GirExec *exec, GirCommandList list) {
 
     exec->is_labeled = false;
     exec->is_in_pass = false;
+    exec->callback_images.len = 0;
     gir_exec_open_descriptors(exec);
 }
 
@@ -829,6 +904,30 @@ gir_exec_access(const GirExec *exec, GirValueId id, GirAccess *access) {
     *access = value->access;
 
     return true;
+}
+
+static GirResult
+gir_exec_callback_images(GirExec *exec, const GirAttachment *attachments, u32 attachments_len) {
+    exec->callback_images.len = 0;
+    GirValueArray elements = {0};
+    for (u32 i = 0; i < attachments_len; ++i) {
+        GirAccess access;
+        if (!gir_exec_access(exec, attachments[i].access, &access)) {
+            return GIR_ERROR_INVALID_PROGRAM;
+        }
+
+        elements.len = 0;
+        gir_exec_elements(exec, attachments[i].resource, &elements);
+        for (u32 j = 0; j < elements.len; ++j) {
+            const GirImageView *image = gir_exec_image(exec, elements.data[j]);
+            if (image) {
+                const GirExecCallbackImage entry = {.image = *image, .access = access};
+                gir_array_push(exec->arena, &exec->callback_images, entry);
+            }
+        }
+    }
+
+    return GIR_SUCCESS;
 }
 
 static GIR_BOOL
@@ -869,13 +968,17 @@ gir_exec_area_of(const GirImageView *image) {
 static GirResult
 gir_exec_begin_rendering(GirExec *exec, GirValueId id, const GirBeginRendering *begin) {
     GirCommandList list;
-    const GirResult result = gir_exec_list(exec, &list);
+    GirResult result = gir_exec_list(exec, &list);
     if (result != GIR_SUCCESS) {
         return result;
     }
 
     gir_exec_begin_label(exec, list, begin->name);
     gir_exec_open_descriptors(exec);
+    result = gir_exec_callback_images(exec, begin->attachments, begin->attachments_len);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
 
     GirRenderingInfo info = {.layer_count = begin->layer_count, .view_mask = begin->view_mask};
     GirRenderingAttachmentArray colors = {0};
@@ -933,6 +1036,7 @@ gir_exec_begin_rendering(GirExec *exec, GirValueId id, const GirBeginRendering *
     info.colors = colors.data;
     exec->render_area = info.area;
     exec->driver->cmd_begin_rendering(exec->frame, list, &info);
+    exec->is_rendering = true;
     if (begin->attachments_len != 0) {
         gir_exec_forward(exec, id, begin->attachments[0].resource);
     }
@@ -943,18 +1047,49 @@ gir_exec_begin_rendering(GirExec *exec, GirValueId id, const GirBeginRendering *
 static GirResult
 gir_exec_begin_compute(GirExec *exec, GirValueId id, const GirBeginCompute *begin) {
     GirCommandList list;
-    const GirResult result = gir_exec_list(exec, &list);
+    GirResult result = gir_exec_list(exec, &list);
     if (result != GIR_SUCCESS) {
         return result;
     }
 
     gir_exec_begin_label(exec, list, begin->name);
     gir_exec_open_descriptors(exec);
+    result = gir_exec_callback_images(exec, begin->attachments, begin->attachments_len);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
     if (begin->attachments_len != 0) {
         gir_exec_forward(exec, id, begin->attachments[0].resource);
     }
 
     return GIR_SUCCESS;
+}
+
+static void
+gir_exec_put_descriptor(
+    Arena *arena, GirDriverDescriptorArray *descriptors, const GirDriverDescriptor *descriptor
+) {
+    u32 at = 0;
+    while (at < descriptors->len && (descriptors->data[at].set < descriptor->set ||
+                                     (descriptors->data[at].set == descriptor->set &&
+                                      descriptors->data[at].binding < descriptor->binding))) {
+        ++at;
+    }
+
+    const GIR_BOOL is_replaced = at < descriptors->len &&
+                                 descriptors->data[at].set == descriptor->set &&
+                                 descriptors->data[at].binding == descriptor->binding;
+    if (!is_replaced) {
+        gir_array_reserve(arena, descriptors, descriptors->len + 1);
+        memmove(
+            &descriptors->data[at + 1],
+            &descriptors->data[at],
+            (descriptors->len - at) * sizeof *descriptors->data
+        );
+        ++descriptors->len;
+    }
+
+    descriptors->data[at] = *descriptor;
 }
 
 static GirResult
@@ -993,27 +1128,7 @@ gir_exec_write_descriptor(GirExec *exec, GirValueId id, const GirWriteDescriptor
         written.buffer = *buffer;
     }
 
-    GirDriverDescriptorArray *descriptors = &exec->descriptors;
-    u32 at = 0;
-    while (at < descriptors->len && (descriptors->data[at].set < write->set ||
-                                     (descriptors->data[at].set == write->set &&
-                                      descriptors->data[at].binding < write->binding))) {
-        ++at;
-    }
-
-    const GIR_BOOL is_replaced = at < descriptors->len && descriptors->data[at].set == write->set &&
-                                 descriptors->data[at].binding == write->binding;
-    if (!is_replaced) {
-        gir_array_reserve(exec->arena, descriptors, descriptors->len + 1);
-        memmove(
-            &descriptors->data[at + 1],
-            &descriptors->data[at],
-            (descriptors->len - at) * sizeof *descriptors->data
-        );
-        ++descriptors->len;
-    }
-
-    descriptors->data[at] = written;
+    gir_exec_put_descriptor(exec->arena, &exec->descriptors, &written);
     gir_exec_bound(exec)->descriptors = GIR_INVALID_PIPELINE;
     gir_exec_forward(exec, id, write->pass);
 
@@ -1103,7 +1218,7 @@ gir_exec_dynamic_state(GirExec *exec, GirCommandList list, const GirDynamicValue
         }
 
         if (!is_same) {
-            exec->driver->cmd_set_viewports(exec->frame, list, viewports, viewports_len);
+            exec->driver->cmd_set_viewports(exec->frame, list, 0, viewports, viewports_len);
             bound->viewports = (GirResolvedViewportArray){viewports, viewports_len, viewports_len};
         }
     }
@@ -1119,7 +1234,7 @@ gir_exec_dynamic_state(GirExec *exec, GirCommandList list, const GirDynamicValue
         }
 
         if (!is_same) {
-            exec->driver->cmd_set_scissors(exec->frame, list, scissors, scissors_len);
+            exec->driver->cmd_set_scissors(exec->frame, list, 0, scissors, scissors_len);
             bound->scissors = (GirRectArray){scissors, scissors_len, scissors_len};
         }
     }
@@ -1154,7 +1269,10 @@ gir_exec_graphics_state(GirPipelineId pipeline, const GirPipelineState *state) {
 }
 
 static GirResult
-gir_exec_prepare_draw(GirExec *exec, const GirDrawContext *context, GirCommandList *list) {
+gir_exec_prepare_draw(
+    GirExec *exec, const GirDrawContext *context, GIR_BOOL is_binding_descriptors,
+    GirCommandList *list
+) {
     GirResult result = gir_exec_list(exec, list);
     if (result != GIR_SUCCESS) {
         return result;
@@ -1176,9 +1294,11 @@ gir_exec_prepare_draw(GirExec *exec, const GirDrawContext *context, GirCommandLi
         bound->specialization = GIR_NULLPTR;
     }
 
-    result = gir_exec_bind_descriptors(exec, *list, context->pipeline);
-    if (result != GIR_SUCCESS) {
-        return result;
+    if (is_binding_descriptors) {
+        result = gir_exec_bind_descriptors(exec, *list, context->pipeline);
+        if (result != GIR_SUCCESS) {
+            return result;
+        }
     }
 
     gir_exec_dynamic_state(exec, *list, &context->dynamic);
@@ -1189,7 +1309,7 @@ gir_exec_prepare_draw(GirExec *exec, const GirDrawContext *context, GirCommandLi
 static GirResult
 gir_exec_prepare_dispatch(
     GirExec *exec, GirPipelineId pipeline, const GirSpecialization *specialization,
-    const GirPushConstants *push, GirCommandList *list
+    const GirPushConstants *push, GIR_BOOL is_binding_descriptors, GirCommandList *list
 ) {
     GirResult result = gir_exec_list(exec, list);
     if (result != GIR_SUCCESS) {
@@ -1216,9 +1336,11 @@ gir_exec_prepare_dispatch(
         bound->specialization = specialization;
     }
 
-    result = gir_exec_bind_descriptors(exec, *list, pipeline);
-    if (result != GIR_SUCCESS) {
-        return result;
+    if (is_binding_descriptors) {
+        result = gir_exec_bind_descriptors(exec, *list, pipeline);
+        if (result != GIR_SUCCESS) {
+            return result;
+        }
     }
 
     return gir_exec_push_constants(exec, *list, pipeline, push);
@@ -1265,7 +1387,7 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
     switch (ir->kind) {
     case GIR_IR_DRAW: {
         const GirDraw *draw = &ir->draw;
-        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, &list);
+        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, true, &list);
         if (result != GIR_SUCCESS) {
             return result;
         }
@@ -1287,7 +1409,7 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
     } break;
     case GIR_IR_DRAW_INDEXED: {
         const GirDrawIndexed *draw = &ir->draw_indexed;
-        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, &list);
+        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, true, &list);
         if (result != GIR_SUCCESS) {
             return result;
         }
@@ -1319,7 +1441,7 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
     } break;
     case GIR_IR_DRAW_INDIRECT: {
         const GirDrawIndirect *draw = &ir->draw_indirect;
-        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, &list);
+        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, true, &list);
         if (result != GIR_SUCCESS) {
             return result;
         }
@@ -1341,7 +1463,7 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
     } break;
     case GIR_IR_DRAW_MESH_TASKS: {
         const GirDrawMeshTasks *draw = &ir->draw_mesh_tasks;
-        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, &list);
+        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, true, &list);
         if (result != GIR_SUCCESS) {
             return result;
         }
@@ -1356,7 +1478,7 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
     } break;
     case GIR_IR_DRAW_MESH_TASKS_INDIRECT: {
         const GirDrawMeshTasksIndirect *draw = &ir->draw_mesh_tasks_indirect;
-        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, &list);
+        const GirResult result = gir_exec_prepare_draw(exec, &draw->context, true, &list);
         if (result != GIR_SUCCESS) {
             return result;
         }
@@ -1390,6 +1512,7 @@ gir_exec_dispatch(GirExec *exec, GirValueId id, const GirDispatch *dispatch) {
         dispatch->pipeline,
         &dispatch->specialization,
         &dispatch->push_constants,
+        true,
         &list
     );
     if (result != GIR_SUCCESS) {
@@ -1478,6 +1601,7 @@ gir_exec_trace_rays(GirExec *exec, GirValueId id, const GirTraceRays *trace) {
         trace->pipeline,
         &trace->specialization,
         &trace->push_constants,
+        true,
         &list
     );
     if (result != GIR_SUCCESS) {
@@ -1558,6 +1682,7 @@ gir_exec_end_rendering(GirExec *exec, GirValueId id, const GirEndRendering *end)
     }
 
     exec->driver->cmd_end_rendering(exec->frame, list);
+    exec->is_rendering = false;
     gir_exec_end_pass(exec, list);
     gir_exec_forward(exec, id, end->pass);
 
@@ -1576,6 +1701,505 @@ gir_exec_end_compute(GirExec *exec, GirValueId id, const GirEndCompute *end) {
     gir_exec_forward(exec, id, end->pass);
 
     return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_call_opaque(GirExec *exec, GirValueId id, const GirCallOpaque *call) {
+    const GirRuntimeValue *body = gir_exec_value(exec, call->body);
+    if (body->kind != GIR_RUNTIME_VALUE_CALLBACK) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    // the callback binds its own descriptors, it can add to them or skip the work altogether
+    const GirDrawContext *context = &call->context;
+    GirCommandList list;
+    GirResult result;
+    if (context->pipeline == GIR_INVALID_PIPELINE) {
+        result = gir_exec_list(exec, &list);
+    } else if (exec->is_rendering) {
+        result = gir_exec_prepare_draw(exec, context, false, &list);
+    } else {
+        result = gir_exec_prepare_dispatch(
+            exec,
+            context->pipeline,
+            &context->state.specialization,
+            &context->dynamic.push_constants,
+            false,
+            &list
+        );
+    }
+
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    GirRecorder recorder = {
+        .exec = exec,
+        .list = list,
+        .pipeline = context->pipeline,
+    };
+    gir_array_copy(exec->arena, &recorder.descriptors, &exec->descriptors);
+    if (body->callback.fn) {
+        body->callback.fn(body->callback.user, &recorder);
+    }
+
+    // whatever the callback recorded replaced what was bound
+    gir_exec_forget_bound(gir_exec_queue(exec));
+    gir_exec_forward(exec, id, call->pass);
+
+    return recorder.result;
+}
+
+static GIR_BOOL
+gir_recorder_is_ok(const GirRecorder *recorder) {
+    return recorder->result == GIR_SUCCESS;
+}
+
+static void
+gir_recorder_fail(GirRecorder *recorder, GirResult result) {
+    if (recorder->result == GIR_SUCCESS) {
+        recorder->result = result;
+    }
+}
+
+GirDriverFrame *
+gir_recorder_frame(const GirRecorder *recorder) {
+    return recorder->exec->frame;
+}
+
+GirCommandList
+gir_recorder_command_list(const GirRecorder *recorder) {
+    return recorder->list;
+}
+
+GirRect2D
+gir_recorder_render_area(const GirRecorder *recorder) {
+    return recorder->exec->render_area;
+}
+
+GIR_BOOL
+gir_recorder_buffer(const GirRecorder *recorder, GirValueId id, GirBuffer *buffer) {
+    if (id >= recorder->exec->ir->instructions.len) {
+        return false;
+    }
+
+    const GirBuffer *found = gir_exec_buffer(recorder->exec, id);
+    if (!found) {
+        return false;
+    }
+
+    *buffer = *found;
+
+    return true;
+}
+
+static GIR_BOOL
+gir_exec_ranges_overlap(GirSubresource a, GirSubresource b) {
+    return (u64)a.base_level + a.level_count > b.base_level &&
+           (u64)b.base_level + b.level_count > a.base_level &&
+           (u64)a.base_layer + a.layer_count > b.base_layer &&
+           (u64)b.base_layer + b.layer_count > a.base_layer;
+}
+
+GIR_BOOL
+gir_recorder_image(
+    const GirRecorder *recorder, GirValueId id, GirImageView *image, GirAccess *access
+) {
+    const GirExec *exec = recorder->exec;
+    if (id >= exec->ir->instructions.len) {
+        return false;
+    }
+
+    const GirImageView *found = gir_exec_image(exec, id);
+    if (!found) {
+        return false;
+    }
+
+    *image = *found;
+    if (access) {
+        *access = GIR_ACCESS_EMPTY;
+        for (u32 i = 0; i < exec->callback_images.len; ++i) {
+            const GirExecCallbackImage *declared = &exec->callback_images.data[i];
+            if (declared->image.image.external.handle == found->image.external.handle &&
+                gir_exec_ranges_overlap(declared->image.range, found->range)) {
+                *access |= declared->access;
+            }
+        }
+    }
+
+    return true;
+}
+
+void
+gir_recorder_set_viewport(GirRecorder *recorder, u32 index, const GirViewport *viewport) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return;
+    }
+
+    GirExec *exec = recorder->exec;
+    const GirResolvedViewport resolved = gir_viewport_resolve(viewport, exec->render_area);
+    exec->driver->cmd_set_viewports(exec->frame, recorder->list, index, &resolved, 1);
+}
+
+void
+gir_recorder_set_scissor(GirRecorder *recorder, u32 index, const GirRect2DSpec *rect) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return;
+    }
+
+    GirExec *exec = recorder->exec;
+    const GirRect2D resolved = gir_rect2d_resolve(*rect, exec->render_area);
+    exec->driver->cmd_set_scissors(exec->frame, recorder->list, index, &resolved, 1);
+}
+
+void
+gir_recorder_push_constant_bytes(GirRecorder *recorder, u32 offset, const void *data, u32 size) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return;
+    }
+
+    if (recorder->pipeline == GIR_INVALID_PIPELINE) {
+        gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+        return;
+    }
+
+    GirExec *exec = recorder->exec;
+    exec->driver
+        ->cmd_push_constants(exec->frame, recorder->list, recorder->pipeline, offset, data, size);
+}
+
+static GIR_BOOL
+gir_recorder_fits(GirDescriptorType type, GirDescriptorKind kind) {
+    switch (type) {
+    case GIR_DESCRIPTOR_TYPE_SAMPLER: return kind == GIR_DESCRIPTOR_KIND_SAMPLER;
+    case GIR_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+        return kind == GIR_DESCRIPTOR_KIND_COMBINED_IMAGE_SAMPLER;
+    case GIR_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+    case GIR_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+    case GIR_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: return kind == GIR_DESCRIPTOR_KIND_IMAGE;
+    case GIR_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+    case GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER: return kind == GIR_DESCRIPTOR_KIND_BUFFER;
+    default: return false;
+    }
+}
+
+// the pipeline's reflection says what the binding is and how it is touched
+static void
+gir_recorder_write(GirRecorder *recorder, GirDescriptorKind kind, GirDriverDescriptor *descriptor) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return;
+    }
+
+    const GirExec *exec = recorder->exec;
+    u32 bindings_len = 0;
+    const GirDescriptorBinding *bindings =
+        gir_pipeline_bindings_get(&exec->program->pipelines, recorder->pipeline, &bindings_len);
+    for (u32 i = 0; bindings && i < bindings_len; ++i) {
+        const GirDescriptorBinding *binding = &bindings[i];
+        if (binding->set != descriptor->set || binding->binding != descriptor->binding) {
+            continue;
+        }
+
+        if (!gir_recorder_fits(binding->type, kind)) {
+            break;
+        }
+
+        descriptor->type = binding->type;
+        descriptor->access = binding->access;
+        gir_exec_put_descriptor(exec->arena, &recorder->descriptors, descriptor);
+
+        return;
+    }
+
+    gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+}
+
+void
+gir_recorder_bind_image(GirRecorder *recorder, u32 set, u32 binding, const GirImageView *image) {
+    GirDriverDescriptor descriptor = {.set = set, .binding = binding, .image = *image};
+    gir_recorder_write(recorder, GIR_DESCRIPTOR_KIND_IMAGE, &descriptor);
+}
+
+void
+gir_recorder_bind_texture(
+    GirRecorder *recorder, u32 set, u32 binding, const GirImageView *image,
+    const GirExternalSampler *sampler
+) {
+    GirDriverDescriptor descriptor = {
+        .set = set,
+        .binding = binding,
+        .image = *image,
+        .sampler = *sampler,
+    };
+    gir_recorder_write(recorder, GIR_DESCRIPTOR_KIND_COMBINED_IMAGE_SAMPLER, &descriptor);
+}
+
+void
+gir_recorder_bind_sampler(
+    GirRecorder *recorder, u32 set, u32 binding, const GirExternalSampler *sampler
+) {
+    GirDriverDescriptor descriptor = {.set = set, .binding = binding, .sampler = *sampler};
+    gir_recorder_write(recorder, GIR_DESCRIPTOR_KIND_SAMPLER, &descriptor);
+}
+
+void
+gir_recorder_bind_buffer(
+    GirRecorder *recorder, u32 set, u32 binding, const GirBuffer *buffer, u64 offset, u64 range
+) {
+    if (offset > buffer->size) {
+        gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+        return;
+    }
+
+    GirDriverDescriptor descriptor = {
+        .set = set,
+        .binding = binding,
+        .buffer = *buffer,
+        .offset = offset,
+        .range = range,
+    };
+    gir_recorder_write(recorder, GIR_DESCRIPTOR_KIND_BUFFER, &descriptor);
+}
+
+void
+gir_recorder_bind_vertex_buffer(
+    GirRecorder *recorder, u32 binding, const GirBuffer *buffer, u64 offset
+) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return;
+    }
+
+    if (offset > buffer->size) {
+        gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+        return;
+    }
+
+    GirExec *exec = recorder->exec;
+    exec->driver->cmd_bind_vertex_buffers(exec->frame, recorder->list, binding, buffer, &offset, 1);
+}
+
+void
+gir_recorder_bind_index_buffer(
+    GirRecorder *recorder, const GirBuffer *buffer, GirIndexType index_type, u64 offset
+) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return;
+    }
+
+    if (offset > buffer->size) {
+        gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+        return;
+    }
+
+    GirExec *exec = recorder->exec;
+    exec->driver->cmd_bind_index_buffer(exec->frame, recorder->list, buffer, offset, index_type);
+}
+
+// consecutive transfers in one callback are not ordered against each other by the pass, so each
+// waits for the ones before it
+static GIR_BOOL
+gir_recorder_transfer(GirRecorder *recorder) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return false;
+    }
+
+    GirExec *exec = recorder->exec;
+    if (exec->is_rendering) {
+        gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+        return false;
+    }
+
+    if (recorder->has_transferred) {
+        const GirDriverBarrier barrier = {
+            .target = GIR_BARRIER_TARGET_MEMORY,
+            .src_access = GIR_ACCESS_TRANSFER_RW,
+            .dst_access = GIR_ACCESS_TRANSFER_RW,
+        };
+        exec->driver->cmd_barriers(exec->frame, recorder->list, &barrier, 1);
+    }
+
+    recorder->has_transferred = true;
+
+    return true;
+}
+
+void
+gir_recorder_copy_buffer(
+    GirRecorder *recorder, const GirBuffer *src, const GirBuffer *dst, const GirBufferCopy *region
+) {
+    if (gir_recorder_transfer(recorder)) {
+        const GirBufferCopy whole = {.size = GIR_WHOLE_SIZE};
+        gir_recorder_fail(
+            recorder,
+            gir_exec_copy_buffer(recorder->exec, recorder->list, src, dst, region ? *region : whole)
+        );
+    }
+}
+
+void
+gir_recorder_fill_buffer(
+    GirRecorder *recorder, const GirBuffer *buffer, u32 data, u64 offset, u64 size
+) {
+    if (gir_recorder_transfer(recorder)) {
+        gir_recorder_fail(
+            recorder,
+            gir_exec_fill_buffer(recorder->exec, recorder->list, buffer, offset, size, data)
+        );
+    }
+}
+
+void
+gir_recorder_update_buffer(
+    GirRecorder *recorder, const GirBuffer *buffer, u64 offset, const void *data, u32 size
+) {
+    if (gir_recorder_transfer(recorder)) {
+        gir_recorder_fail(
+            recorder,
+            gir_exec_update_buffer(recorder->exec, recorder->list, buffer, offset, data, size)
+        );
+    }
+}
+
+void
+gir_recorder_copy_image(
+    GirRecorder *recorder, const GirImageView *src, const GirImageView *dst,
+    const GirImageCopy *region
+) {
+    if (gir_recorder_transfer(recorder)) {
+        const GirImageCopy copied = region ? *region : gir_exec_whole_image_copy(src, dst);
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_copy_image(exec->frame, recorder->list, src, dst, &copied);
+    }
+}
+
+void
+gir_recorder_resolve_image(
+    GirRecorder *recorder, const GirImageView *src, const GirImageView *dst,
+    const GirImageCopy *region
+) {
+    if (gir_recorder_transfer(recorder)) {
+        const GirImageCopy resolved = region ? *region : gir_exec_whole_image_copy(src, dst);
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_resolve_image(exec->frame, recorder->list, src, dst, &resolved);
+    }
+}
+
+void
+gir_recorder_copy_buffer_to_image(
+    GirRecorder *recorder, const GirBuffer *buffer, const GirImageView *image,
+    const GirBufferImageCopy *region
+) {
+    if (gir_recorder_transfer(recorder)) {
+        const GirBufferImageCopy copied =
+            region ? *region : gir_exec_whole_buffer_image_copy(image);
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_copy_buffer_to_image(exec->frame, recorder->list, buffer, image, &copied);
+    }
+}
+
+void
+gir_recorder_copy_image_to_buffer(
+    GirRecorder *recorder, const GirImageView *image, const GirBuffer *buffer,
+    const GirBufferImageCopy *region
+) {
+    if (gir_recorder_transfer(recorder)) {
+        const GirBufferImageCopy copied =
+            region ? *region : gir_exec_whole_buffer_image_copy(image);
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_copy_image_to_buffer(exec->frame, recorder->list, image, buffer, &copied);
+    }
+}
+
+static GIR_BOOL
+gir_recorder_bind_descriptors(GirRecorder *recorder) {
+    if (!gir_recorder_is_ok(recorder)) {
+        return false;
+    }
+
+    if (recorder->pipeline == GIR_INVALID_PIPELINE || recorder->descriptors.len == 0) {
+        return true;
+    }
+
+    GirExec *exec = recorder->exec;
+    gir_recorder_fail(
+        recorder,
+        exec->driver->cmd_set_descriptors(
+            exec->frame,
+            recorder->list,
+            recorder->pipeline,
+            recorder->descriptors.data,
+            recorder->descriptors.len
+        )
+    );
+
+    return gir_recorder_is_ok(recorder);
+}
+
+void
+gir_recorder_draw(
+    GirRecorder *recorder, u32 vertex_count, u32 instance_count, u32 first_vertex,
+    u32 first_instance
+) {
+    if (gir_recorder_bind_descriptors(recorder)) {
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_draw(
+            exec->frame,
+            recorder->list,
+            vertex_count,
+            instance_count,
+            first_vertex,
+            first_instance
+        );
+    }
+}
+
+void
+gir_recorder_draw_indexed(
+    GirRecorder *recorder, u32 index_count, u32 instance_count, u32 first_index, i32 vertex_offset,
+    u32 first_instance
+) {
+    if (gir_recorder_bind_descriptors(recorder)) {
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_draw_indexed(
+            exec->frame,
+            recorder->list,
+            index_count,
+            instance_count,
+            first_index,
+            vertex_offset,
+            first_instance
+        );
+    }
+}
+
+void
+gir_recorder_draw_indirect(
+    GirRecorder *recorder, GIR_BOOL is_indexed, const GirBuffer *buffer, u64 offset, u32 draw_count,
+    u32 stride
+) {
+    if (offset > buffer->size) {
+        gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+        return;
+    }
+
+    if (gir_recorder_bind_descriptors(recorder)) {
+        const GirIndirectDraw draw = {
+            .buffer = *buffer,
+            .offset = offset,
+            .stride = stride,
+            .count = draw_count,
+        };
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_draw_indirect(exec->frame, recorder->list, is_indexed, &draw);
+    }
+}
+
+void
+gir_recorder_dispatch(GirRecorder *recorder, u32 groups_x, u32 groups_y, u32 groups_z) {
+    if (gir_recorder_bind_descriptors(recorder)) {
+        GirExec *exec = recorder->exec;
+        exec->driver->cmd_dispatch(exec->frame, recorder->list, groups_x, groups_y, groups_z);
+    }
 }
 
 // commands outside a pass run on graphics, a pass on its own domain
@@ -1690,7 +2314,8 @@ gir_exec_instruction(GirExec *exec, GirValueId id, const GirIR *ir) {
     case GIR_IR_DRAW_MESH_TASKS_INDIRECT: return gir_exec_draw(exec, id, ir);
     case GIR_IR_DISPATCH: return gir_exec_dispatch(exec, id, &ir->dispatch);
     case GIR_IR_TRACE_RAYS: return gir_exec_trace_rays(exec, id, &ir->trace_rays);
-    // TODO: opaque callbacks, swapchains, queries and acceleration structures
+    case GIR_IR_CALL_OPAQUE: return gir_exec_call_opaque(exec, id, &ir->call_opaque);
+    // TODO: swapchains, queries and acceleration structures
     default: return GIR_ERROR_UNSUPPORTED;
     }
 }

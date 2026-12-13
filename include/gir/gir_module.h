@@ -249,7 +249,8 @@ void gir_end_if(GirModule *module, const GirValueId *skipped, u32 len, GirValueI
 // or descriptors that do not fit the pipelines they are consumed by. A GIR_NULLPTR pipelines checks
 // nothing against a reflection, so it only suits modules that write no descriptors.
 // Compiling leaves the module unchanged. The program owns a copy of the IR until gir_program_free,
-// but it shares the module's payload arrays, so the module must outlive the program.
+// but it shares the module's payload arrays, so the module must outlive the program. The program
+// also keeps pipelines for callbacks to resolve their descriptors, so its user must outlive it too.
 GirProgram *gir_module_compile(
     const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
     const GirValueId *roots

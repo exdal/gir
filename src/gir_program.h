@@ -7,6 +7,7 @@
 struct GirProgram {
     Arena *arena;
     GirModule *ir;
+    GirPipelineBindings pipelines;
     const GirValueId *instructions;
     usize instructions_len;
     GirMap labels;

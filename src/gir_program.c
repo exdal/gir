@@ -293,6 +293,10 @@ gir_module_compile(
         .instructions = instructions,
         .instructions_len = gir_compile_layout_blocks(arena, &walk, instructions),
     };
+    if (pipelines) {
+        program->pipelines = *pipelines;
+    }
+
     temp_end(scratch);
 
     GirModule *ir = push_array(arena, GirModule, 1);

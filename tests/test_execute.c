@@ -1,5 +1,6 @@
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
+#include "gir/gir_recorder.h"
 
 #include "test.h"
 #include <string.h>
@@ -354,19 +355,22 @@ mock_push_constants(
 
 static void
 mock_set_viewports(
-    GirDriverFrame *frame, GirCommandList list, const GirResolvedViewport *viewports,
+    GirDriverFrame *frame, GirCommandList list, u32 first, const GirResolvedViewport *viewports,
     u32 viewports_len
 ) {
     Event *event = push_event(frame, EVENT_SET_VIEWPORTS, list);
+    event->data = first;
     event->counts[0] = viewports_len;
     event->viewport = viewports[0];
 }
 
 static void
 mock_set_scissors(
-    GirDriverFrame *frame, GirCommandList list, const GirRect2D *scissors, u32 scissors_len
+    GirDriverFrame *frame, GirCommandList list, u32 first, const GirRect2D *scissors,
+    u32 scissors_len
 ) {
     Event *event = push_event(frame, EVENT_SET_SCISSORS, list);
+    event->data = first;
     event->counts[0] = scissors_len;
     event->scissor = scissors[0];
 }
@@ -902,6 +906,253 @@ test_descriptors_are_sorted_and_set_once(void) {
     gir_module_free(module);
 }
 
+typedef struct Callback Callback;
+struct Callback {
+    GirValueId resource;
+    u32 binding;
+    GIR_BOOL is_called;
+    GIR_BOOL is_found;
+    GIR_BOOL is_transferring;
+    GirImageView image;
+    GirAccess access;
+    GirRect2D area;
+};
+
+static void
+record_dispatch(void *user, GirRecorder *recorder) {
+    Callback *callback = user;
+    callback->is_called = true;
+    GirBuffer buffer;
+    callback->is_found = gir_recorder_buffer(recorder, callback->resource, &buffer);
+    if (callback->is_found) {
+        gir_recorder_bind_buffer(recorder, 0, callback->binding, &buffer, 0, GIR_WHOLE_SIZE);
+    }
+
+    gir_recorder_dispatch(recorder, 4, 1, 1);
+}
+
+static GirModule *
+callback_compute(Callback *callback, GirValueId *end) {
+    GirModule *module = gir_module_new();
+    const GirValueId first = imported_buffer(module, 1, 64);
+    const GirValueId second = imported_buffer(module, 2, 64);
+    const GirResourceAccess attachments[] = {
+        {first, GIR_ACCESS_COMPUTE_RW},
+        {second, GIR_ACCESS_COMPUTE_RW},
+    };
+    callback->resource = second;
+    const GirValueId body =
+        gir_declare_callback_var_with(module, "body", record_dispatch, callback);
+    gir_begin_compute(module, attachments, 2);
+    gir_bind_compute_pipeline(module, 5);
+    gir_bind_buffer(module, 0, 0, first);
+    gir_record_from(module, body);
+    GirValueId ends[2];
+    gir_end_compute(module, ends);
+    *end = ends[0];
+
+    return module;
+}
+
+static Declared
+two_storage_buffers(void) {
+    Declared declared = {0};
+    for (u32 i = 0; i < 2; ++i) {
+        declared.bindings[i] = (GirDescriptorBinding){
+            .binding = i,
+            .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .count = 1,
+            .stages = GIR_SHADER_STAGE_COMPUTE,
+            .access = GIR_ACCESS_COMPUTE_RW,
+        };
+    }
+
+    return declared;
+}
+
+static void
+test_callback_adds_to_the_pass_descriptors(void) {
+    Callback callback = {.binding = 1};
+    GirValueId end;
+    GirModule *module = callback_compute(&callback, &end);
+    const Declared declared = two_storage_buffers();
+    const GirPipelineBindings pipelines = {
+        .user = &declared,
+        .bindings = declared_bindings,
+        .bindless_set = declared_bindless_set,
+    };
+
+    Mock mock;
+    CHECK(compile_and_execute_with(module, &pipelines, end, &mock) == GIR_SUCCESS);
+    CHECK(callback.is_called && callback.is_found);
+    CHECK(count_events(&mock, EVENT_BIND_PIPELINE) == 1);
+    CHECK(count_events(&mock, EVENT_SET_DESCRIPTORS) == 1);
+    const Event *set = find_event(&mock, EVENT_SET_DESCRIPTORS, 0);
+    CHECK(set != GIR_NULLPTR);
+    if (set) {
+        CHECK(set->pipeline == 5 && set->descriptors_len == 2);
+        CHECK(set->descriptors[0].buffer.external.handle == 1);
+        CHECK(set->descriptors[1].buffer.external.handle == 2);
+        CHECK(set->descriptors[1].access == GIR_ACCESS_COMPUTE_RW);
+    }
+
+    const Event *dispatch = find_event(&mock, EVENT_DISPATCH, 0);
+    CHECK(dispatch && dispatch->counts[0] == 4 && dispatch->counts[1] == 1);
+    gir_module_free(module);
+}
+
+static void
+test_callback_binding_an_undeclared_slot_aborts(void) {
+    Callback callback = {.binding = 7};
+    GirValueId end;
+    GirModule *module = callback_compute(&callback, &end);
+    const Declared declared = two_storage_buffers();
+    const GirPipelineBindings pipelines = {
+        .user = &declared,
+        .bindings = declared_bindings,
+        .bindless_set = declared_bindless_set,
+    };
+
+    Mock mock;
+    CHECK(compile_and_execute_with(module, &pipelines, end, &mock) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(callback.is_called && mock.is_aborted);
+    CHECK(count_events(&mock, EVENT_DISPATCH) == 0);
+    gir_module_free(module);
+}
+
+static void
+record_transfers(void *user, GirRecorder *recorder) {
+    Callback *callback = user;
+    callback->is_called = true;
+    GirBuffer buffer;
+    callback->is_found = gir_recorder_buffer(recorder, callback->resource, &buffer);
+    if (callback->is_found) {
+        gir_recorder_fill_buffer(recorder, &buffer, 3, 0, GIR_WHOLE_SIZE);
+        gir_recorder_copy_buffer(
+            recorder,
+            &buffer,
+            &buffer,
+            &(GirBufferCopy){.dst_offset = 32, .size = 32}
+        );
+    }
+}
+
+static void
+test_callback_transfers_wait_on_each_other(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    Callback callback = {.resource = buffer};
+    const GirValueId body =
+        gir_declare_callback_var_with(module, "body", record_transfers, &callback);
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_TRANSFER_RW}};
+    gir_begin_compute(module, attachments, 1);
+    gir_record_from(module, body);
+    GirValueId end;
+    gir_end_compute(module, &end);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
+    CHECK(callback.is_called && callback.is_found);
+    const Event *fill = find_event(&mock, EVENT_FILL, 0);
+    const Event *copy = find_event(&mock, EVENT_COPY_BUFFER, 0);
+    CHECK(fill && fill->size == 64 && fill->data == 3);
+    CHECK(copy && copy->buffer_copy.dst_offset == 32 && copy->buffer_copy.size == 32);
+    const Event *barrier = GIR_NULLPTR;
+    for (u32 i = 0; i < mock.events_len; ++i) {
+        if (&mock.events[i] == copy) {
+            break;
+        }
+
+        if (mock.events[i].kind == EVENT_BARRIERS) {
+            barrier = &mock.events[i];
+        }
+    }
+
+    CHECK(barrier && fill && barrier > fill);
+    CHECK(barrier && barrier->barrier.target == GIR_BARRIER_TARGET_MEMORY);
+    CHECK(barrier && barrier->barrier.src_access == GIR_ACCESS_TRANSFER_RW);
+    gir_module_free(module);
+}
+
+static void
+record_in_rendering(void *user, GirRecorder *recorder) {
+    Callback *callback = user;
+    callback->is_called = true;
+    callback->is_found =
+        gir_recorder_image(recorder, callback->resource, &callback->image, &callback->access);
+    callback->area = gir_recorder_render_area(recorder);
+    const GirRect2DSpec half = {
+        .kind = GIR_RECT2D_RELATIVE,
+        .data.relative = {.width = 0.5f, .height = 1.0f},
+    };
+    gir_recorder_set_scissor(recorder, 1, &half);
+    gir_recorder_draw(recorder, 3, 1, 0, 0);
+    if (callback->is_transferring) {
+        GirBuffer buffer = {.external = {.handle = 4}, .size = 16};
+        gir_recorder_fill_buffer(recorder, &buffer, 0, 0, GIR_WHOLE_SIZE);
+    }
+}
+
+static GirResult
+run_callback_in_rendering(Callback *callback, Mock *mock) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = imported_image(module, 0, 1);
+    callback->resource = image;
+    const GirValueId body =
+        gir_declare_callback_var_with(module, "body", record_in_rendering, callback);
+    const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_RW}};
+    gir_begin_rendering(module, attachments, 1);
+    gir_bind_graphics_pipeline(module, 2);
+    gir_record_from(module, body);
+    GirValueId end;
+    gir_end_rendering(module, &end);
+    const GirResult result = compile_and_execute(module, end, mock);
+    gir_module_free(module);
+
+    return result;
+}
+
+static void
+test_callback_sees_the_pass_it_records_into(void) {
+    Callback callback = {0};
+    Mock mock;
+    CHECK(run_callback_in_rendering(&callback, &mock) == GIR_SUCCESS);
+    CHECK(callback.is_called && callback.is_found);
+    CHECK(callback.image.image.external.handle == 9);
+    CHECK(callback.access == GIR_ACCESS_COLOR_RW);
+    CHECK(callback.area.width == 64 && callback.area.height == 32);
+    CHECK(count_events(&mock, EVENT_BIND_GRAPHICS_PIPELINE) == 1);
+    CHECK(count_events(&mock, EVENT_DRAW) == 1);
+    const Event *scissor = find_event(&mock, EVENT_SET_SCISSORS, 1);
+    CHECK(scissor && scissor->data == 1 && scissor->scissor.width == 32);
+}
+
+static void
+test_callback_transfer_inside_rendering_aborts(void) {
+    Callback callback = {.is_transferring = true};
+    Mock mock;
+    CHECK(run_callback_in_rendering(&callback, &mock) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(mock.is_aborted && count_events(&mock, EVENT_FILL) == 0);
+}
+
+static void
+test_callback_without_a_function_does_nothing(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId body = gir_declare_callback_var(module, "body");
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    gir_begin_compute(module, attachments, 1);
+    gir_bind_compute_pipeline(module, 5);
+    gir_record_from(module, body);
+    GirValueId end;
+    gir_end_compute(module, &end);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
+    CHECK(count_events(&mock, EVENT_DISPATCH) == 0);
+    gir_module_free(module);
+}
+
 int
 main(void) {
     test_whole_buffer_copy_takes_the_smaller_size();
@@ -918,6 +1169,12 @@ main(void) {
     test_compute_on_its_own_queue_is_joined_by_graphics();
     test_push_constant_address_is_patched_in();
     test_descriptors_are_sorted_and_set_once();
+    test_callback_adds_to_the_pass_descriptors();
+    test_callback_binding_an_undeclared_slot_aborts();
+    test_callback_transfers_wait_on_each_other();
+    test_callback_sees_the_pass_it_records_into();
+    test_callback_transfer_inside_rendering_aborts();
+    test_callback_without_a_function_does_nothing();
 
     return gir_test_failed;
 }

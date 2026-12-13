@@ -241,11 +241,12 @@ struct GirDriver {
         const void *data, u32 size
     );
     void (*cmd_set_viewports)(
-        GirDriverFrame *frame, GirCommandList list, const GirResolvedViewport *viewports,
+        GirDriverFrame *frame, GirCommandList list, u32 first, const GirResolvedViewport *viewports,
         u32 viewports_len
     );
     void (*cmd_set_scissors)(
-        GirDriverFrame *frame, GirCommandList list, const GirRect2D *scissors, u32 scissors_len
+        GirDriverFrame *frame, GirCommandList list, u32 first, const GirRect2D *scissors,
+        u32 scissors_len
     );
     void (*cmd_bind_vertex_buffers)(
         GirDriverFrame *frame, GirCommandList list, u32 first_binding, const GirBuffer *buffers,
