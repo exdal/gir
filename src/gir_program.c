@@ -153,10 +153,6 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *
     for (usize i = 0; i < walk->instructions_len; ++i) {
         markers_len += gir_compile_is_block_marker(walk->instructions[i].kind);
     }
-    if (markers_len == 0) {
-        memcpy(instructions, walk->order, walk->order_len * sizeof *instructions);
-        return walk->order_len;
-    }
 
     const usize spans_len = markers_len + 2;
     GirLayoutSpan *spans = push_array(arena, GirLayoutSpan, spans_len);
@@ -300,7 +296,13 @@ gir_module_compile(
     };
     temp_end(scratch);
 
-    if (!gir_program_analyze(program, module, pipelines) || !gir_program_sync(program, module)) {
+    Arena *schedule_arena = ARENA_ALLOC();
+    GirMap batches = {0};
+    const GIR_BOOL is_ready = gir_program_analyze(program, module, pipelines) &&
+                              gir_program_schedule(program, module, schedule_arena, &batches) &&
+                              gir_program_sync(program, module, &batches);
+    arena_release(schedule_arena);
+    if (!is_ready) {
         gir_program_free(program);
         return GIR_NULLPTR;
     }

@@ -889,7 +889,7 @@ test_compile_order(void) {
     );
 
     const GirValueId roots[] = {root, root};
-    const GirValueId expected[] = {ty, value, array, index, root, unused_type};
+    const GirValueId expected[] = {ty, value, array, index, unused_type, root};
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
     CHECK(program != GIR_NULLPTR);
     if (program) {

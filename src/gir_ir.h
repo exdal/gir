@@ -543,6 +543,15 @@ struct GirBarrier {
     GirAccess dst_access;
     GIR_BOOL is_discard;
     GirDomainFlag domain;
+    GirDomainFlag src_owner;
+    GirDomainFlag dst_owner;
+};
+
+typedef struct GirQueueSync GirQueueSync;
+struct GirQueueSync {
+    GirDomainFlag src;
+    GirDomainFlag dst;
+    GirAccess dst_access;
 };
 
 enum GirIRKind {
@@ -595,6 +604,7 @@ enum GirIRKind {
     GIR_IR_RETURN,
     GIR_IR_PHI,
     GIR_IR_BARRIER,
+    GIR_IR_QUEUE_SYNC,
 };
 typedef enum GirIRKind GirIRKind;
 
@@ -650,6 +660,7 @@ struct GirIR {
         GirBranchConditional branch_conditional;
         GirPhi phi;
         GirBarrier barrier;
+        GirQueueSync queue_sync;
     };
 };
 

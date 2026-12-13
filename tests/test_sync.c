@@ -663,7 +663,8 @@ test_unknown_buffer_root_starts_at_host_write(void) {
             .instructions = without_constructs,
             .instructions_len = without_constructs_len,
         };
-        CHECK(gir_program_sync(&unknown, module));
+        const GirMap batches = {0};
+        CHECK(gir_program_sync(&unknown, module, &batches));
 
         const Barriers on_source = barriers_of(module, &unknown, source);
         CHECK(on_source.len == 1);

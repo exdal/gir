@@ -14,10 +14,29 @@ struct GirProgram {
     GirMap write_accesses;
 };
 
+typedef struct GirBatch GirBatch;
+struct GirBatch {
+    u32 index;
+    GirDomainFlag domain;
+};
+
+static inline u64
+gir_batch_pack(GirBatch batch) {
+    return ((u64)batch.index << 32) | (u32)batch.domain;
+}
+
+static inline GirBatch
+gir_batch_unpack(u64 packed) {
+    return (GirBatch){.index = (u32)(packed >> 32), .domain = (GirDomainFlag)(u32)packed};
+}
+
 GIR_BOOL gir_program_write_access(const GirProgram *program, GirValueId id, GirAccess *access);
 GIR_BOOL
 gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorType *type);
-GIR_BOOL gir_program_sync(GirProgram *program, GirModule *module);
+// Maps the id of the first instruction of each scheduled command to its GirBatch.
+GIR_BOOL
+gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMap *batches);
+GIR_BOOL gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches);
 GIR_BOOL gir_program_analyze(
     GirProgram *program, const GirModule *module, const GirPipelineBindings *pipelines
 );

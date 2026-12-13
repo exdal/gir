@@ -327,7 +327,8 @@ gir_ir_side_effects(const GirIR *ir) {
     case GIR_IR_BRANCH:
     case GIR_IR_BRANCH_CONDITIONAL:
     case GIR_IR_RETURN: return GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR;
-    case GIR_IR_BARRIER: return GIR_SIDE_EFFECT_SYNC | GIR_SIDE_EFFECT_COMMAND;
+    case GIR_IR_BARRIER:
+    case GIR_IR_QUEUE_SYNC: return GIR_SIDE_EFFECT_SYNC | GIR_SIDE_EFFECT_COMMAND;
     }
 
     return GIR_SIDE_EFFECT_EMPTY;
@@ -711,6 +712,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
     case GIR_IR_LABEL:
     case GIR_IR_SELECTION_MERGE:
     case GIR_IR_BRANCH:
+    case GIR_IR_QUEUE_SYNC:
     case GIR_IR_RETURN: break;
     }
 
