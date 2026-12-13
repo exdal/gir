@@ -301,6 +301,19 @@ enum GirQueryType {
 };
 typedef enum GirQueryType GirQueryType;
 
+typedef struct GirExternalQueryPool GirExternalQueryPool;
+struct GirExternalQueryPool {
+    u64 handle;
+    u64 driver_data;
+};
+
+typedef struct GirQueryPool GirQueryPool;
+struct GirQueryPool {
+    GirExternalQueryPool external;
+    GirQueryType type;
+    u32 count;
+};
+
 enum GirAccelerationStructureAddressKind {
     GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES,
     GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,

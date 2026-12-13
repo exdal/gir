@@ -537,3 +537,33 @@ gir_program_set_swapchain(
 
     return true;
 }
+
+GIR_BOOL
+gir_program_set_query_pool(GirProgram *program, GirValueId variable, const GirQueryPool *pool) {
+    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_QUERY_POOL);
+    if (!decl) {
+        return false;
+    }
+
+    decl->value.query_pool = *pool;
+    decl->is_bound = true;
+
+    return true;
+}
+
+GIR_BOOL
+gir_program_set_acceleration_structure_builds(
+    GirProgram *program, GirValueId variable, const void *builds, u32 builds_len
+) {
+    GirVariableDecl *decl =
+        gir_program_variable(program, variable, GIR_VARIABLE_TAG_ACCELERATION_STRUCTURE_BUILDS);
+    if (!decl || (!builds && builds_len != 0)) {
+        return false;
+    }
+
+    decl->value.builds.data = builds;
+    decl->value.builds.len = builds_len;
+    decl->is_bound = true;
+
+    return true;
+}

@@ -140,6 +140,13 @@ struct GirSubmitWait {
     GirAccess access;
 };
 
+typedef struct GirAccelerationStructurePatch GirAccelerationStructurePatch;
+struct GirAccelerationStructurePatch {
+    u32 geometry_index;
+    GirAccelerationStructureAddressKind kind;
+    u64 address;
+};
+
 typedef struct GirAcquireWait GirAcquireWait;
 struct GirAcquireWait {
     // which of the frame's acquire_next_image calls, counted from 0
@@ -188,6 +195,9 @@ struct GirDriver {
     GirResult (*swapchain_image)(
         GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index,
         GirImage *image
+    );
+    GirResult (*create_query_pool)(
+        GirDriverFrame *frame, GirQueryType type, u32 count, GirQueryPool *pool
     );
 
     GirResult (*begin_commands)(GirDriverFrame *frame, GirDomainFlag domain, GirCommandList *list);
@@ -305,6 +315,22 @@ struct GirDriver {
     );
     void (*cmd_trace_rays)(
         GirDriverFrame *frame, GirCommandList list, u32 width, u32 height, u32 depth
+    );
+
+    // builds are the descriptions the program was given, which only the driver reads. The patches
+    // are device addresses to write into build build_index before it is recorded.
+    GirResult (*cmd_build_acceleration_structure)(
+        GirDriverFrame *frame, GirCommandList list, const void *builds, u32 build_index,
+        const GirAccelerationStructurePatch *patches, u32 patches_len
+    );
+    // Resets the query before writing it.
+    void (*cmd_write_acceleration_structure_properties)(
+        GirDriverFrame *frame, GirCommandList list,
+        const GirExternalAccelerationStructure *structure, const GirQueryPool *pool, u32 query
+    );
+    void (*cmd_copy_acceleration_structure)(
+        GirDriverFrame *frame, GirCommandList list, const GirExternalAccelerationStructure *src,
+        const GirExternalAccelerationStructure *dst, GirAccelerationStructureCopyMode mode
     );
 };
 

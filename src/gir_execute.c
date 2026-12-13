@@ -550,7 +550,26 @@ gir_exec_variable(GirExec *exec, GirValueId id, const GirVariable *variable) {
             },
         };
     } break;
-    // TODO: acceleration structure builds and query pools
+    case GIR_VARIABLE_TAG_QUERY_POOL: {
+        if (!decl->is_bound) {
+            return GIR_ERROR_UNBOUND_VARIABLE;
+        }
+
+        *value = (GirRuntimeValue){
+            .kind = GIR_RUNTIME_VALUE_QUERY_POOL,
+            .query_pool = decl->value.query_pool,
+        };
+    } break;
+    case GIR_VARIABLE_TAG_ACCELERATION_STRUCTURE_BUILDS: {
+        if (!decl->is_bound) {
+            return GIR_ERROR_UNBOUND_VARIABLE;
+        }
+
+        *value = (GirRuntimeValue){
+            .kind = GIR_RUNTIME_VALUE_ACCELERATION_STRUCTURE_BUILDS,
+            .builds = {.data = decl->value.builds.data, .len = decl->value.builds.len},
+        };
+    } break;
     default: return GIR_ERROR_UNSUPPORTED;
     }
 
@@ -2447,6 +2466,160 @@ gir_exec_present(GirExec *exec, const GirExport *export) {
     return GIR_ERROR_INVALID_PROGRAM;
 }
 
+static GirResult
+gir_exec_construct_query_pool(GirExec *exec, GirValueId id, const GirConstructQueryPool *construct) {
+    GirQueryPool pool = {.type = construct->type, .count = construct->count};
+    const GirResult result =
+        exec->driver->create_query_pool(exec->frame, construct->type, construct->count, &pool);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    exec->values[id] = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_QUERY_POOL, .query_pool = pool};
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_build_acceleration_structures(GirExec *exec, const GirBuildAccelerationStructures *build) {
+    const GirRuntimeValue *builds = gir_exec_value(exec, build->builds);
+    if (builds->kind != GIR_RUNTIME_VALUE_ACCELERATION_STRUCTURE_BUILDS) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    if (builds->builds.len == 0) {
+        return GIR_SUCCESS;
+    }
+
+    GirAccelerationStructurePatch *patches = push_array_no_zero(
+        exec->arena,
+        GirAccelerationStructurePatch,
+        GIR_MAX(build->addresses_len, 1)
+    );
+    u32 *build_of = push_array_no_zero(exec->arena, u32, GIR_MAX(build->addresses_len, 1));
+    for (u32 i = 0; i < build->addresses_len; ++i) {
+        const GirAccelerationStructureAddress *address = &build->addresses[i];
+        const GirBuffer *buffer = gir_exec_buffer(exec, address->buffer);
+        if (address->build_index >= builds->builds.len || !buffer ||
+            address->offset >= buffer->size) {
+            return GIR_ERROR_INVALID_PROGRAM;
+        }
+
+        const u64 base = exec->driver->buffer_address(exec->frame, buffer);
+        if (base == 0 || address->offset > ~(u64)0 - base) {
+            return GIR_ERROR_INVALID_PROGRAM;
+        }
+
+        build_of[i] = address->build_index;
+        patches[i] = (GirAccelerationStructurePatch){
+            .geometry_index = address->geometry_index,
+            .kind = address->kind,
+            .address = base + address->offset,
+        };
+    }
+
+    GirCommandList list;
+    GirResult result = gir_exec_list(exec, &list);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    // one build at a time keeps the order of builds that depend on each other
+    GirAccelerationStructurePatch *own = push_array_no_zero(
+        exec->arena,
+        GirAccelerationStructurePatch,
+        GIR_MAX(build->addresses_len, 1)
+    );
+    for (u32 index = 0; index < builds->builds.len; ++index) {
+        u32 own_len = 0;
+        for (u32 i = 0; i < build->addresses_len; ++i) {
+            if (build_of[i] == index) {
+                own[own_len++] = patches[i];
+            }
+        }
+
+        result = exec->driver->cmd_build_acceleration_structure(
+            exec->frame,
+            list,
+            builds->builds.data,
+            index,
+            own,
+            own_len
+        );
+        if (result != GIR_SUCCESS) {
+            return result;
+        }
+
+        if (index + 1 < builds->builds.len) {
+            const GirDriverBarrier barrier = {
+                .target = GIR_BARRIER_TARGET_MEMORY,
+                .src_access = GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_RW,
+                .dst_access = GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_RW,
+            };
+            exec->driver->cmd_barriers(exec->frame, list, &barrier, 1);
+        }
+    }
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_write_acceleration_structure_properties(
+    GirExec *exec, GirValueId id, const GirWriteAccelerationStructureProperties *write
+) {
+    const GirRuntimeValue *queries = gir_exec_value(exec, write->queries);
+    if (queries->kind != GIR_RUNTIME_VALUE_QUERY_POOL) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    const GirQueryPool *pool = &queries->query_pool;
+    const GIR_BOOL is_property_pool =
+        pool->type == GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE ||
+        pool->type == GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE;
+    if (!is_property_pool || write->first_query >= pool->count) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    GirCommandList list;
+    const GirResult result = gir_exec_list(exec, &list);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    exec->driver->cmd_write_acceleration_structure_properties(
+        exec->frame,
+        list,
+        &write->structure,
+        pool,
+        write->first_query
+    );
+    gir_exec_forward(exec, id, write->source);
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_exec_copy_acceleration_structure(
+    GirExec *exec, GirValueId id, const GirCopyAccelerationStructure *copy
+) {
+    GirCommandList list;
+    const GirResult result = gir_exec_list(exec, &list);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    exec->driver->cmd_copy_acceleration_structure(
+        exec->frame,
+        list,
+        &copy->source,
+        &copy->destination,
+        copy->mode
+    );
+    gir_exec_forward(exec, id, copy->dst);
+
+    return GIR_SUCCESS;
+}
+
 // commands outside a pass run on graphics, a pass on its own domain
 static void
 gir_exec_route(GirExec *exec, const GirIR *ir) {
@@ -2565,7 +2738,18 @@ gir_exec_instruction(GirExec *exec, GirValueId id, const GirIR *ir) {
     case GIR_IR_DISPATCH: return gir_exec_dispatch(exec, id, &ir->dispatch);
     case GIR_IR_TRACE_RAYS: return gir_exec_trace_rays(exec, id, &ir->trace_rays);
     case GIR_IR_CALL_OPAQUE: return gir_exec_call_opaque(exec, id, &ir->call_opaque);
-    // TODO: queries and acceleration structures
+    case GIR_IR_CONSTRUCT_QUERY_POOL:
+        return gir_exec_construct_query_pool(exec, id, &ir->construct_query_pool);
+    case GIR_IR_BUILD_ACCELERATION_STRUCTURES:
+        return gir_exec_build_acceleration_structures(exec, &ir->build_acceleration_structures);
+    case GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES:
+        return gir_exec_write_acceleration_structure_properties(
+            exec,
+            id,
+            &ir->write_acceleration_structure_properties
+        );
+    case GIR_IR_COPY_ACCELERATION_STRUCTURE:
+        return gir_exec_copy_acceleration_structure(exec, id, &ir->copy_acceleration_structure);
     default: return GIR_ERROR_UNSUPPORTED;
     }
 }

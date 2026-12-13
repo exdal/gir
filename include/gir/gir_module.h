@@ -258,10 +258,10 @@ GirProgram *gir_module_compile(
 void gir_program_free(GirProgram *program);
 
 // A program starts with the values its variables were declared with, and keeps what it is given for
-// every run until it is given another. Bytes, buffers, images and swapchains declared without one
-// must be given before the program runs. A setter returns false when variable is not a variable of
-// its kind, or for bytes of another size, or an image of another format or sample count than
-// declared.
+// every run until it is given another. Bytes, buffers, images, swapchains, query pools and
+// acceleration structure builds declared without one must be given before the program runs. A
+// setter returns false when variable is not a variable of its kind, or for bytes of another size,
+// or an image of another format or sample count than declared.
 GIR_BOOL gir_program_set_bool(GirProgram *program, GirValueId variable, GIR_BOOL value);
 GIR_BOOL gir_program_set_i32(GirProgram *program, GirValueId variable, i32 value);
 GIR_BOOL gir_program_set_u32(GirProgram *program, GirValueId variable, u32 value);
@@ -280,6 +280,13 @@ GIR_BOOL gir_program_set_image(GirProgram *program, GirValueId variable, const G
 GIR_BOOL gir_program_set_swapchain(
     GirProgram *program, GirValueId variable, const GirExternalSwapchain *swapchain,
     const GirExtent2D *extent
+);
+GIR_BOOL
+gir_program_set_query_pool(GirProgram *program, GirValueId variable, const GirQueryPool *pool);
+// builds points at builds_len build descriptions of the driver's own, which must stay valid while
+// the program runs.
+GIR_BOOL gir_program_set_acceleration_structure_builds(
+    GirProgram *program, GirValueId variable, const void *builds, u32 builds_len
 );
 
 #endif

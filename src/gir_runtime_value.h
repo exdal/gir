@@ -25,6 +25,8 @@ enum GirRuntimeValueKind {
     GIR_RUNTIME_VALUE_CALLBACK,
     GIR_RUNTIME_VALUE_BYTES,
     GIR_RUNTIME_VALUE_SWAPCHAIN,
+    GIR_RUNTIME_VALUE_QUERY_POOL,
+    GIR_RUNTIME_VALUE_ACCELERATION_STRUCTURE_BUILDS,
 };
 typedef enum GirRuntimeValueKind GirRuntimeValueKind;
 
@@ -60,6 +62,11 @@ struct GirRuntimeValue {
             GirExternalSwapchain external;
             GirExtent2D extent;
         } swapchain;
+        GirQueryPool query_pool;
+        struct {
+            const void *data;
+            u32 len;
+        } builds;
     };
 };
 

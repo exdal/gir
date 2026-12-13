@@ -32,6 +32,10 @@ enum EventKind {
     EVENT_SET_VIEWPORTS,
     EVENT_SET_SCISSORS,
     EVENT_DRAW,
+    EVENT_CREATE_QUERY_POOL,
+    EVENT_BUILD_ACCELERATION_STRUCTURE,
+    EVENT_WRITE_PROPERTIES,
+    EVENT_COPY_ACCELERATION_STRUCTURE,
     EVENT_DISPATCH,
 };
 typedef enum EventKind EventKind;
@@ -64,6 +68,11 @@ struct Event {
     u32 descriptors_len;
     GirResolvedViewport viewport;
     GirRect2D scissor;
+    GirQueryPool query_pool;
+    const void *builds;
+    GirAccelerationStructurePatch patch;
+    u32 patches_len;
+    u64 structures[2];
 };
 
 typedef struct Mock Mock;
@@ -184,6 +193,55 @@ mock_swapchain_image(
     };
 
     return GIR_SUCCESS;
+}
+
+static GirResult
+mock_create_query_pool(GirDriverFrame *frame, GirQueryType type, u32 count, GirQueryPool *pool) {
+    Event *event = push_event(frame, EVENT_CREATE_QUERY_POOL, 0);
+    pool->external.handle = 300;
+    pool->type = type;
+    pool->count = count;
+    event->query_pool = *pool;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+mock_build_acceleration_structure(
+    GirDriverFrame *frame, GirCommandList list, const void *builds, u32 build_index,
+    const GirAccelerationStructurePatch *patches, u32 patches_len
+) {
+    Event *event = push_event(frame, EVENT_BUILD_ACCELERATION_STRUCTURE, list);
+    event->builds = builds;
+    event->data = build_index;
+    event->patches_len = patches_len;
+    if (patches_len != 0) {
+        event->patch = patches[0];
+    }
+
+    return GIR_SUCCESS;
+}
+
+static void
+mock_write_properties(
+    GirDriverFrame *frame, GirCommandList list, const GirExternalAccelerationStructure *structure,
+    const GirQueryPool *pool, u32 query
+) {
+    Event *event = push_event(frame, EVENT_WRITE_PROPERTIES, list);
+    event->structures[0] = structure->handle;
+    event->query_pool = *pool;
+    event->data = query;
+}
+
+static void
+mock_copy_acceleration_structure(
+    GirDriverFrame *frame, GirCommandList list, const GirExternalAccelerationStructure *src,
+    const GirExternalAccelerationStructure *dst, GirAccelerationStructureCopyMode mode
+) {
+    Event *event = push_event(frame, EVENT_COPY_ACCELERATION_STRUCTURE, list);
+    event->structures[0] = src->handle;
+    event->structures[1] = dst->handle;
+    event->data = mode;
 }
 
 static GirResult
@@ -450,6 +508,10 @@ mock_driver(Mock *mock) {
         .create_image = mock_create_image,
         .acquire_next_image = mock_acquire_next_image,
         .swapchain_image = mock_swapchain_image,
+        .create_query_pool = mock_create_query_pool,
+        .cmd_build_acceleration_structure = mock_build_acceleration_structure,
+        .cmd_write_acceleration_structure_properties = mock_write_properties,
+        .cmd_copy_acceleration_structure = mock_copy_acceleration_structure,
         .begin_commands = mock_begin_commands,
         .cmd_barriers = mock_barriers,
         .cmd_clear_image = mock_clear,
@@ -1438,6 +1500,149 @@ test_swapchain_variable_must_be_given(void) {
     gir_module_free(module);
 }
 
+static GirModule *
+two_builds(GirValueId *builds, GirValueId *root) {
+    GirModule *module = gir_module_new();
+    const GirValueId scratch = imported_buffer(module, 3, 256);
+    const GirValueId vertices = imported_buffer(module, 4, 128);
+    const GirValueId structure = imported_buffer(module, 6, 512);
+    *builds = gir_declare_acceleration_structure_builds_var(module, "builds");
+    const GirAccelerationStructureAddress addresses[] = {
+        {.build_index = 0,
+         .kind = GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES,
+         .buffer = vertices,
+         .offset = 16},
+        {.build_index = 1, .kind = GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, .buffer = scratch},
+    };
+    const GirResourceAccess resources[] = {
+        {structure, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+    };
+    gir_build_acceleration_structures(module, *builds, addresses, 2, resources, 1, root);
+
+    return module;
+}
+
+static void
+test_builds_run_one_at_a_time_with_addresses(void) {
+    GirValueId builds;
+    GirValueId built;
+    GirModule *module = two_builds(&builds, &built);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &built);
+    CHECK(program != GIR_NULLPTR);
+
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
+
+    const int descriptions[2] = {0};
+    CHECK(gir_program_set_acceleration_structure_builds(program, builds, descriptions, 2));
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(count_events(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE) == 2);
+    const Event *first = find_event(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE, 0);
+    const Event *second = find_event(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE, 1);
+    CHECK(first && first->builds == descriptions && first->data == 0 && first->patches_len == 1);
+    CHECK(first && first->patch.kind == GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES);
+    CHECK(first && first->patch.address == 4 * 0x1000 + 16);
+    CHECK(second && second->data == 1 && second->patch.address == 3 * 0x1000);
+    const Event *between = GIR_NULLPTR;
+    for (const Event *event = first; event && event < second; ++event) {
+        if (event->kind == EVENT_BARRIERS) {
+            between = event;
+        }
+    }
+
+    CHECK(between && between->barrier.target == GIR_BARRIER_TARGET_MEMORY);
+    CHECK(between && between->barrier.src_access == GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_RW);
+
+    CHECK(gir_program_set_acceleration_structure_builds(program, builds, GIR_NULLPTR, 0));
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(count_events(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE) == 0);
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_properties_are_written_into_a_property_pool(void) {
+    for (u32 is_timestamp = 0; is_timestamp <= 1; ++is_timestamp) {
+        GirModule *module = gir_module_new();
+        const GirValueId source = imported_buffer(module, 6, 512);
+        const GirValueId queries = gir_transient_query_pool(
+            module,
+            is_timestamp ? GIR_QUERY_TYPE_TIMESTAMP
+                         : GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE,
+            4
+        );
+        const GirExternalAccelerationStructure structure = {.handle = 9};
+        const GirValueId written =
+            gir_write_acceleration_structure_properties(module, source, &structure, queries, 2);
+
+        Mock mock;
+        if (is_timestamp) {
+            CHECK(compile_and_execute(module, written, &mock) == GIR_ERROR_INVALID_PROGRAM);
+            CHECK(count_events(&mock, EVENT_WRITE_PROPERTIES) == 0);
+        } else {
+            CHECK(compile_and_execute(module, written, &mock) == GIR_SUCCESS);
+            const Event *created = find_event(&mock, EVENT_CREATE_QUERY_POOL, 0);
+            const Event *write = find_event(&mock, EVENT_WRITE_PROPERTIES, 0);
+            CHECK(created && created->query_pool.count == 4);
+            CHECK(write && write->structures[0] == 9 && write->data == 2);
+            CHECK(write && write->query_pool.external.handle == 300);
+        }
+
+        gir_module_free(module);
+    }
+}
+
+static void
+test_query_pool_variable_is_written(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId source = imported_buffer(module, 6, 512);
+    const GirValueId queries = gir_declare_query_pool_var(module, "sizes");
+    const GirExternalAccelerationStructure structure = {.handle = 9};
+    const GirValueId written =
+        gir_write_acceleration_structure_properties(module, source, &structure, queries, 0);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &written);
+    CHECK(program != GIR_NULLPTR);
+
+    Mock mock;
+    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
+    const GirQueryPool pool = {
+        .external = {.handle = 77},
+        .type = GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE,
+        .count = 1,
+    };
+    CHECK(gir_program_set_query_pool(program, queries, &pool));
+    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    const Event *write = find_event(&mock, EVENT_WRITE_PROPERTIES, 0);
+    CHECK(write && write->query_pool.external.handle == 77 && write->data == 0);
+    CHECK(count_events(&mock, EVENT_CREATE_QUERY_POOL) == 0);
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_acceleration_structure_copy_is_recorded(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId src = imported_buffer(module, 6, 512);
+    const GirValueId dst = imported_buffer(module, 7, 256);
+    const GirExternalAccelerationStructure source = {.handle = 10};
+    const GirExternalAccelerationStructure destination = {.handle = 11};
+    const GirValueId copied = gir_copy_acceleration_structure(
+        module,
+        src,
+        dst,
+        &source,
+        &destination,
+        GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT
+    );
+
+    Mock mock;
+    CHECK(compile_and_execute(module, copied, &mock) == GIR_SUCCESS);
+    const Event *copy = find_event(&mock, EVENT_COPY_ACCELERATION_STRUCTURE, 0);
+    CHECK(copy && copy->structures[0] == 10 && copy->structures[1] == 11);
+    CHECK(copy && copy->data == GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+    gir_module_free(module);
+}
+
 int
 main(void) {
     test_whole_buffer_copy_takes_the_smaller_size();
@@ -1469,6 +1674,10 @@ main(void) {
     test_only_acquired_images_can_be_presented();
     test_untouched_acquire_is_still_waited_for();
     test_swapchain_variable_must_be_given();
+    test_builds_run_one_at_a_time_with_addresses();
+    test_properties_are_written_into_a_property_pool();
+    test_query_pool_variable_is_written();
+    test_acceleration_structure_copy_is_recorded();
 
     return gir_test_failed;
 }

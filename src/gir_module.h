@@ -27,6 +27,11 @@ struct GirVariableValue {
         u8 *bytes;
         GirBuffer buffer;
         GirImage image;
+        GirQueryPool query_pool;
+        struct {
+            const void *data;
+            u32 len;
+        } builds;
     };
 };
 
@@ -38,7 +43,7 @@ struct GirVariableDecl {
     GirValueId id;
     // the construct a buffer or image variable fills in
     GirValueId resource;
-    // bytes, buffers, images and swapchains have no value until the program is given one
+    // only scalars and callbacks have a value before the program is given one
     GIR_BOOL is_bound;
 };
 
