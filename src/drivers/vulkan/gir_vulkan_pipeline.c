@@ -1,3 +1,4 @@
+#include "base/gir_hash.h"
 #include "drivers/vulkan/gir_vulkan.h"
 #include "ir/gir_access.h"
 
@@ -379,21 +380,21 @@ gir_vulkan_copy_inputs(const GirPipelineInfo *info, GirVulkanPipeline *pipeline)
         pipeline->arena,
         info->vertex_bindings,
         info->vertex_bindings_len,
-        sizeof *info->vertex_bindings
+        sizeof(*info->vertex_bindings)
     );
     pipeline->vertex_attributes_len = info->vertex_attributes_len;
     pipeline->vertex_attributes = gir_array_clone(
         pipeline->arena,
         info->vertex_attributes,
         info->vertex_attributes_len,
-        sizeof *info->vertex_attributes
+        sizeof(*info->vertex_attributes)
     );
-    memcpy(pipeline->local_size, info->local_size, sizeof pipeline->local_size);
+    memcpy(pipeline->local_size, info->local_size, sizeof(pipeline->local_size));
     pipeline->local_size_spec_mask = info->local_size_spec_mask;
     memcpy(
         pipeline->local_size_spec_ids,
         info->local_size_spec_ids,
-        sizeof pipeline->local_size_spec_ids
+        sizeof(pipeline->local_size_spec_ids)
     );
 }
 
@@ -481,40 +482,194 @@ gir_vulkan_spec_size(GirSpecValueKind kind) {
     return kind == GIR_SPEC_VALUE_F64 ? 8 : 4;
 }
 
-static GIR_BOOL
-gir_vulkan_spec_value_equal(const GirSpecValue *a, const GirSpecValue *b) {
-    if (a->kind != b->kind) {
-        return false;
+void
+gir_vulkan_put(Arena *arena, GirVulkanBytes *bytes, const void *data, u32 size) {
+    gir_array_reserve(arena, bytes, bytes->len + size);
+    memcpy(bytes->data + bytes->len, data, size);
+    bytes->len += size;
+}
+
+void
+gir_vulkan_put_u32(Arena *arena, GirVulkanBytes *bytes, u32 value) {
+    gir_vulkan_put(arena, bytes, &value, sizeof(value));
+}
+
+GirVulkanKey
+gir_vulkan_key(const GirVulkanBytes *bytes) {
+    return (GirVulkanKey){
+        .hash = gir_hash_bytes(GIR_HASH_SEED, bytes->data, bytes->len),
+        .len = bytes->len,
+        .data = bytes->data,
+    };
+}
+
+GIR_BOOL
+gir_vulkan_key_equal(const GirVulkanKey *a, const GirVulkanKey *b) {
+    return a->hash == b->hash && a->len == b->len &&
+           (a->len == 0 || memcmp(a->data, b->data, a->len) == 0);
+}
+
+GirVulkanKey
+gir_vulkan_key_clone(Arena *arena, const GirVulkanKey *key) {
+    GirVulkanKey clone = *key;
+    clone.data = gir_array_clone(arena, key->data, key->len, 1);
+
+    return clone;
+}
+
+static void
+gir_vulkan_put_specialization(
+    Arena *arena, GirVulkanBytes *bytes, const GirSpecEntry *specialization, u32 specialization_len
+) {
+    gir_vulkan_put_u32(arena, bytes, specialization_len);
+    for (u32 i = 0; i < specialization_len; ++i) {
+        const GirSpecValue *value = &specialization[i].value;
+        gir_vulkan_put_u32(arena, bytes, specialization[i].id);
+        gir_vulkan_put_u32(arena, bytes, value->kind);
+        switch (value->kind) {
+        case GIR_SPEC_VALUE_BOOL: gir_vulkan_put_u32(arena, bytes, value->b ? 1 : 0); break;
+        case GIR_SPEC_VALUE_U32: gir_vulkan_put_u32(arena, bytes, value->u32); break;
+        case GIR_SPEC_VALUE_I32:
+            gir_vulkan_put(arena, bytes, &value->i32, sizeof(value->i32));
+            break;
+        case GIR_SPEC_VALUE_F32:
+            gir_vulkan_put(arena, bytes, &value->f32, sizeof(value->f32));
+            break;
+        case GIR_SPEC_VALUE_F64:
+            gir_vulkan_put(arena, bytes, &value->f64, sizeof(value->f64));
+            break;
+        }
+    }
+}
+
+static void
+gir_vulkan_put_stencil_face(Arena *arena, GirVulkanBytes *bytes, const GirStencilFaceState *face) {
+    const u32 values[] = {
+        face->fail_op,
+        face->pass_op,
+        face->depth_fail_op,
+        face->compare_op,
+        face->compare_mask,
+        face->write_mask,
+        face->reference,
+    };
+    gir_vulkan_put(arena, bytes, values, sizeof(values));
+}
+
+// What a graphics VkPipeline is made from. Depth bias set when the pipeline is bound is left out,
+// so its values share one VkPipeline.
+static void
+gir_vulkan_put_graphics_state(
+    Arena *arena, GirVulkanBytes *bytes, const GirGraphicsPipelineState *state
+) {
+    const GirRasterizationState *raster = &state->rasterization;
+    const u32 fixed[] = {
+        state->depth_format,
+        state->stencil_format,
+        state->samples,
+        state->view_mask,
+        state->topology,
+        state->patch_control_points,
+        raster->polygon_mode,
+        raster->cull_mode,
+        raster->front_face,
+        raster->is_depth_clamp_enabled,
+        raster->is_rasterizer_discard_enabled,
+        raster->is_depth_bias_enabled,
+        raster->is_conservative,
+        state->depth.is_test_enabled,
+        state->depth.is_write_enabled,
+        state->depth.compare_op,
+        state->stencil.is_test_enabled,
+        state->viewport_count,
+        state->dynamic,
+    };
+    gir_vulkan_put(arena, bytes, fixed, sizeof(fixed));
+    gir_vulkan_put(arena, bytes, &raster->line_width, sizeof(raster->line_width));
+    if ((state->dynamic & GIR_DYNAMIC_STATE_DEPTH_BIAS) == 0) {
+        const f32 bias[] = {
+            raster->depth_bias_constant,
+            raster->depth_bias_clamp,
+            raster->depth_bias_slope,
+        };
+        gir_vulkan_put(arena, bytes, bias, sizeof(bias));
     }
 
-    switch (a->kind) {
-    case GIR_SPEC_VALUE_BOOL: return a->b == b->b;
-    case GIR_SPEC_VALUE_U32: return a->u32 == b->u32;
-    case GIR_SPEC_VALUE_I32: return a->i32 == b->i32;
-    case GIR_SPEC_VALUE_F32: return memcmp(&a->f32, &b->f32, sizeof a->f32) == 0;
-    case GIR_SPEC_VALUE_F64: return memcmp(&a->f64, &b->f64, sizeof a->f64) == 0;
+    gir_vulkan_put_stencil_face(arena, bytes, &state->stencil.front);
+    gir_vulkan_put_stencil_face(arena, bytes, &state->stencil.back);
+    gir_vulkan_put_u32(arena, bytes, state->color_formats_len);
+    for (u32 i = 0; i < state->color_formats_len; ++i) {
+        gir_vulkan_put_u32(arena, bytes, state->color_formats[i]);
+    }
+
+    gir_vulkan_put_u32(arena, bytes, state->blend_len);
+    for (u32 i = 0; i < state->blend_len; ++i) {
+        const GirColorBlendState *blend = &state->blend[i];
+        const u32 values[] = {
+            blend->is_blend_enabled,
+            blend->src_color_factor,
+            blend->dst_color_factor,
+            blend->color_op,
+            blend->src_alpha_factor,
+            blend->dst_alpha_factor,
+            blend->alpha_op,
+            blend->write_mask,
+        };
+        gir_vulkan_put(arena, bytes, values, sizeof(values));
+    }
+
+    gir_vulkan_put_u32(arena, bytes, state->viewports_len);
+    for (u32 i = 0; i < state->viewports_len; ++i) {
+        const GirResolvedViewport *viewport = &state->viewports[i];
+        const f32 values[] = {
+            viewport->x,
+            viewport->y,
+            viewport->width,
+            viewport->height,
+            viewport->min_depth,
+            viewport->max_depth,
+        };
+        gir_vulkan_put(arena, bytes, values, sizeof(values));
+    }
+
+    gir_vulkan_put_u32(arena, bytes, state->scissors_len);
+    for (u32 i = 0; i < state->scissors_len; ++i) {
+        const GirRect2D *scissor = &state->scissors[i];
+        const u32 values[] = {
+            (u32)scissor->x,
+            (u32)scissor->y,
+            scissor->width,
+            scissor->height,
+        };
+        gir_vulkan_put(arena, bytes, values, sizeof(values));
+    }
+
+    gir_vulkan_put_specialization(arena, bytes, state->specialization, state->specialization_len);
+}
+
+static GIR_BOOL
+gir_vulkan_find_variant(
+    const GirVulkanPipeline *pipeline, const GirVulkanKey *key, VkPipeline *out
+) {
+    for (u32 i = 0; i < pipeline->variants.len; ++i) {
+        const GirVulkanVariant *variant = &pipeline->variants.data[i];
+        if (gir_vulkan_key_equal(&variant->key, key)) {
+            *out = variant->pipeline;
+
+            return true;
+        }
     }
 
     return false;
 }
 
-static GIR_BOOL
-gir_vulkan_spec_equal(
-    const GirVulkanVariant *variant, const GirSpecEntry *specialization, u32 specialization_len
-) {
-    if (variant->specialization_len != specialization_len) {
-        return false;
-    }
-
-    for (u32 i = 0; i < specialization_len; ++i) {
-        const GirSpecEntry *a = &variant->specialization[i];
-        const GirSpecEntry *b = &specialization[i];
-        if (a->id != b->id || !gir_vulkan_spec_value_equal(&a->value, &b->value)) {
-            return false;
-        }
-    }
-
-    return true;
+static void
+gir_vulkan_add_variant(GirVulkanPipeline *pipeline, const GirVulkanKey *key, VkPipeline made) {
+    const GirVulkanVariant variant = {
+        .key = gir_vulkan_key_clone(pipeline->arena, key),
+        .pipeline = made,
+    };
+    gir_array_push(pipeline->arena, &pipeline->variants, variant);
 }
 
 // packs the entries the way VkSpecializationInfo reads them, booleans as VkBool32
@@ -535,12 +690,12 @@ gir_vulkan_spec_info(Arena *arena, const GirSpecEntry *specialization, u32 speci
         switch (value->kind) {
         case GIR_SPEC_VALUE_BOOL: {
             const VkBool32 flag = value->b ? VK_TRUE : VK_FALSE;
-            memcpy(data + size, &flag, sizeof flag);
+            memcpy(data + size, &flag, sizeof(flag));
         } break;
-        case GIR_SPEC_VALUE_U32: memcpy(data + size, &value->u32, sizeof value->u32); break;
-        case GIR_SPEC_VALUE_I32: memcpy(data + size, &value->i32, sizeof value->i32); break;
-        case GIR_SPEC_VALUE_F32: memcpy(data + size, &value->f32, sizeof value->f32); break;
-        case GIR_SPEC_VALUE_F64: memcpy(data + size, &value->f64, sizeof value->f64); break;
+        case GIR_SPEC_VALUE_U32: memcpy(data + size, &value->u32, sizeof(value->u32)); break;
+        case GIR_SPEC_VALUE_I32: memcpy(data + size, &value->i32, sizeof(value->i32)); break;
+        case GIR_SPEC_VALUE_F32: memcpy(data + size, &value->f32, sizeof(value->f32)); break;
+        case GIR_SPEC_VALUE_F64: memcpy(data + size, &value->f64, sizeof(value->f64)); break;
         }
 
         size += value_size;
@@ -554,62 +709,292 @@ gir_vulkan_spec_info(Arena *arena, const GirSpecEntry *specialization, u32 speci
     };
 }
 
-static GirResult
-gir_vulkan_compute_variant(
-    GirVulkanContext *context, GirVulkanPipeline *pipeline, const GirSpecEntry *specialization,
-    u32 specialization_len, VkPipeline *out
+static VkPipelineShaderStageCreateInfo *
+gir_vulkan_stage_infos(
+    Arena *arena, const GirVulkanPipeline *pipeline, const VkSpecializationInfo *specialization
 ) {
-    for (u32 i = 0; i < pipeline->variants.len; ++i) {
-        const GirVulkanVariant *variant = &pipeline->variants.data[i];
-        if (gir_vulkan_spec_equal(variant, specialization, specialization_len)) {
-            *out = variant->pipeline;
-
-            return GIR_SUCCESS;
-        }
+    VkPipelineShaderStageCreateInfo *stages =
+        push_array(arena, VkPipelineShaderStageCreateInfo, pipeline->shaders_len);
+    for (u32 i = 0; i < pipeline->shaders_len; ++i) {
+        const GirVulkanShader *shader = &pipeline->shaders[i];
+        stages[i] = (VkPipelineShaderStageCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = shader->stage,
+            .module = shader->module,
+            .pName = shader->entry_point,
+            .pSpecializationInfo = specialization,
+        };
     }
 
-    Temp scratch = temp_begin(pipeline->arena);
+    return stages;
+}
+
+// Scratch stays in the frame's arena, which is cleared when the frame is begun again.
+static GirResult
+gir_vulkan_compute_variant(
+    GirDriverFrame *frame, GirVulkanPipeline *pipeline, const GirSpecEntry *specialization,
+    u32 specialization_len, VkPipeline *out
+) {
+    GirVulkanContext *context = frame->context;
+    Arena *arena = frame->arena;
+    GirVulkanBytes bytes = {0};
+    gir_vulkan_put_specialization(arena, &bytes, specialization, specialization_len);
+    const GirVulkanKey key = gir_vulkan_key(&bytes);
+    if (gir_vulkan_find_variant(pipeline, &key, out)) {
+        return GIR_SUCCESS;
+    }
+
     const VkSpecializationInfo spec =
-        gir_vulkan_spec_info(pipeline->arena, specialization, specialization_len);
-    const GirVulkanShader *shader = &pipeline->shaders[0];
+        gir_vulkan_spec_info(arena, specialization, specialization_len);
     const VkComputePipelineCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage =
-            {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .stage = shader->stage,
-                .module = shader->module,
-                .pName = shader->entry_point,
-                .pSpecializationInfo = specialization_len != 0 ? &spec : GIR_NULLPTR,
-            },
+            *gir_vulkan_stage_infos(arena, pipeline, specialization_len != 0 ? &spec : GIR_NULLPTR),
         .layout = pipeline->layout,
     };
-    VkPipeline made;
-    const VkResult result = context->fn.vkCreateComputePipelines(
-        context->device,
-        VK_NULL_HANDLE,
-        1,
-        &info,
-        GIR_NULLPTR,
-        &made
-    );
-    temp_end(scratch);
+    const VkResult result =
+        context->fn
+            .vkCreateComputePipelines(context->device, VK_NULL_HANDLE, 1, &info, GIR_NULLPTR, out);
     if (result != VK_SUCCESS) {
         return gir_vulkan_result(result);
     }
 
-    const GirVulkanVariant variant = {
-        .specialization_len = specialization_len,
-        .specialization = gir_array_clone(
-            pipeline->arena,
-            specialization,
-            specialization_len,
-            sizeof *specialization
-        ),
-        .pipeline = made,
+    gir_vulkan_add_variant(pipeline, &key, *out);
+
+    return GIR_SUCCESS;
+}
+
+static VkPipelineVertexInputStateCreateInfo
+gir_vulkan_vertex_input(Arena *arena, GirVulkanContext *context, const GirVulkanPipeline *pipeline) {
+    VkVertexInputBindingDescription *bindings = push_array(
+        arena,
+        VkVertexInputBindingDescription,
+        GIR_MAX(pipeline->vertex_bindings_len, 1)
+    );
+    for (u32 i = 0; i < pipeline->vertex_bindings_len; ++i) {
+        const GirVertexBinding *binding = &pipeline->vertex_bindings[i];
+        bindings[i] = (VkVertexInputBindingDescription){
+            .binding = binding->binding,
+            .stride = binding->stride,
+            .inputRate = binding->is_per_instance ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                                  : VK_VERTEX_INPUT_RATE_VERTEX,
+        };
+    }
+
+    VkVertexInputAttributeDescription *attributes = push_array(
+        arena,
+        VkVertexInputAttributeDescription,
+        GIR_MAX(pipeline->vertex_attributes_len, 1)
+    );
+    for (u32 i = 0; i < pipeline->vertex_attributes_len; ++i) {
+        const GirVertexAttribute *attribute = &pipeline->vertex_attributes[i];
+        attributes[i] = (VkVertexInputAttributeDescription){
+            .location = attribute->location,
+            .binding = attribute->binding,
+            .format = gir_vulkan_format(context, attribute->format),
+            .offset = attribute->offset,
+        };
+    }
+
+    return (VkPipelineVertexInputStateCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = pipeline->vertex_bindings_len,
+        .pVertexBindingDescriptions = bindings,
+        .vertexAttributeDescriptionCount = pipeline->vertex_attributes_len,
+        .pVertexAttributeDescriptions = attributes,
     };
-    gir_array_push(pipeline->arena, &pipeline->variants, variant);
-    *out = made;
+}
+
+// Static viewports and scissors, a dynamic part is left null.
+static VkPipelineViewportStateCreateInfo
+gir_vulkan_viewport_state(Arena *arena, const GirGraphicsPipelineState *state) {
+    VkViewport *viewports = GIR_NULLPTR;
+    if ((state->dynamic & GIR_DYNAMIC_STATE_VIEWPORT) == 0) {
+        viewports = push_array(arena, VkViewport, GIR_MAX(state->viewports_len, 1));
+        for (u32 i = 0; i < state->viewports_len; ++i) {
+            const GirResolvedViewport *viewport = &state->viewports[i];
+            viewports[i] = (VkViewport){
+                viewport->x,
+                viewport->y,
+                viewport->width,
+                viewport->height,
+                viewport->min_depth,
+                viewport->max_depth,
+            };
+        }
+    }
+
+    VkRect2D *scissors = GIR_NULLPTR;
+    if ((state->dynamic & GIR_DYNAMIC_STATE_SCISSOR) == 0) {
+        scissors = push_array(arena, VkRect2D, GIR_MAX(state->scissors_len, 1));
+        for (u32 i = 0; i < state->scissors_len; ++i) {
+            const GirRect2D *scissor = &state->scissors[i];
+            scissors[i] = (VkRect2D){
+                {scissor->x, scissor->y},
+                {scissor->width, scissor->height},
+            };
+        }
+    }
+
+    return (VkPipelineViewportStateCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = state->viewport_count,
+        .pViewports = viewports,
+        .scissorCount = state->viewport_count,
+        .pScissors = scissors,
+    };
+}
+
+static VkStencilOpState
+gir_vulkan_stencil_face(const GirStencilFaceState *face) {
+    return (VkStencilOpState){
+        .failOp = gir_vulkan_stencil_op(face->fail_op),
+        .passOp = gir_vulkan_stencil_op(face->pass_op),
+        .depthFailOp = gir_vulkan_stencil_op(face->depth_fail_op),
+        .compareOp = gir_vulkan_compare_op(face->compare_op),
+        .compareMask = face->compare_mask,
+        .writeMask = face->write_mask,
+        .reference = face->reference,
+    };
+}
+
+static VkPipelineColorBlendAttachmentState *
+gir_vulkan_blend_attachments(Arena *arena, const GirGraphicsPipelineState *state) {
+    VkPipelineColorBlendAttachmentState *attachments =
+        push_array(arena, VkPipelineColorBlendAttachmentState, GIR_MAX(state->blend_len, 1));
+    for (u32 i = 0; i < state->blend_len; ++i) {
+        const GirColorBlendState *blend = &state->blend[i];
+        attachments[i] = (VkPipelineColorBlendAttachmentState){
+            .blendEnable = blend->is_blend_enabled ? VK_TRUE : VK_FALSE,
+            .srcColorBlendFactor = gir_vulkan_blend_factor(blend->src_color_factor),
+            .dstColorBlendFactor = gir_vulkan_blend_factor(blend->dst_color_factor),
+            .colorBlendOp = gir_vulkan_blend_op(blend->color_op),
+            .srcAlphaBlendFactor = gir_vulkan_blend_factor(blend->src_alpha_factor),
+            .dstAlphaBlendFactor = gir_vulkan_blend_factor(blend->dst_alpha_factor),
+            .alphaBlendOp = gir_vulkan_blend_op(blend->alpha_op),
+            .colorWriteMask = gir_vulkan_color_components(blend->write_mask),
+        };
+    }
+
+    return attachments;
+}
+
+static GirResult
+gir_vulkan_graphics_variant(
+    GirDriverFrame *frame, GirVulkanPipeline *pipeline, const GirGraphicsPipelineState *state,
+    VkPipeline *out
+) {
+    GirVulkanContext *context = frame->context;
+    Arena *arena = frame->arena;
+    GirVulkanBytes bytes = {0};
+    gir_vulkan_put_graphics_state(arena, &bytes, state);
+    const GirVulkanKey key = gir_vulkan_key(&bytes);
+    if (gir_vulkan_find_variant(pipeline, &key, out)) {
+        return GIR_SUCCESS;
+    }
+
+    VkPipelineRenderingCreateInfo rendering;
+    VkRenderPass render_pass;
+    GirResult result = gir_vulkan_pipeline_target(context, arena, state, &rendering, &render_pass);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    const VkSpecializationInfo spec =
+        gir_vulkan_spec_info(arena, state->specialization, state->specialization_len);
+    const GIR_BOOL is_mesh = (pipeline->stages & GIR_SHADER_STAGE_MESH) != 0;
+    const GIR_BOOL is_tessellated = (pipeline->stages & GIR_SHADER_STAGE_TESSELLATION_CONTROL) != 0;
+    const VkPipelineVertexInputStateCreateInfo vertex_input =
+        gir_vulkan_vertex_input(arena, context, pipeline);
+    const VkPipelineInputAssemblyStateCreateInfo input_assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = gir_vulkan_topology(state->topology),
+    };
+    const VkPipelineTessellationStateCreateInfo tessellation = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
+        .patchControlPoints = state->patch_control_points,
+    };
+    const VkPipelineViewportStateCreateInfo viewport = gir_vulkan_viewport_state(arena, state);
+    const GirRasterizationState *raster = &state->rasterization;
+    const VkPipelineRasterizationStateCreateInfo rasterization = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .depthClampEnable = raster->is_depth_clamp_enabled ? VK_TRUE : VK_FALSE,
+        .rasterizerDiscardEnable = raster->is_rasterizer_discard_enabled ? VK_TRUE : VK_FALSE,
+        .polygonMode = gir_vulkan_polygon_mode(raster->polygon_mode),
+        .cullMode = gir_vulkan_cull_mode(raster->cull_mode),
+        .frontFace = gir_vulkan_front_face(raster->front_face),
+        .depthBiasEnable = raster->is_depth_bias_enabled ? VK_TRUE : VK_FALSE,
+        .depthBiasConstantFactor = raster->depth_bias_constant,
+        .depthBiasClamp = raster->depth_bias_clamp,
+        .depthBiasSlopeFactor = raster->depth_bias_slope,
+        .lineWidth = raster->line_width,
+    };
+    const VkPipelineMultisampleStateCreateInfo multisample = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = gir_vulkan_samples(state->samples),
+    };
+    const VkPipelineDepthStencilStateCreateInfo depth_stencil = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = state->depth.is_test_enabled ? VK_TRUE : VK_FALSE,
+        .depthWriteEnable = state->depth.is_write_enabled ? VK_TRUE : VK_FALSE,
+        .depthCompareOp = gir_vulkan_compare_op(state->depth.compare_op),
+        .stencilTestEnable = state->stencil.is_test_enabled ? VK_TRUE : VK_FALSE,
+        .front = gir_vulkan_stencil_face(&state->stencil.front),
+        .back = gir_vulkan_stencil_face(&state->stencil.back),
+    };
+    const VkPipelineColorBlendStateCreateInfo blend = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = state->blend_len,
+        .pAttachments = gir_vulkan_blend_attachments(arena, state),
+    };
+    VkDynamicState dynamic_states[3];
+    u32 dynamic_states_len = 0;
+    if (state->dynamic & GIR_DYNAMIC_STATE_VIEWPORT) {
+        dynamic_states[dynamic_states_len++] = VK_DYNAMIC_STATE_VIEWPORT;
+    }
+
+    if (state->dynamic & GIR_DYNAMIC_STATE_SCISSOR) {
+        dynamic_states[dynamic_states_len++] = VK_DYNAMIC_STATE_SCISSOR;
+    }
+
+    if (state->dynamic & GIR_DYNAMIC_STATE_DEPTH_BIAS) {
+        dynamic_states[dynamic_states_len++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
+    }
+
+    const VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = dynamic_states_len,
+        .pDynamicStates = dynamic_states,
+    };
+    const VkGraphicsPipelineCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = render_pass == VK_NULL_HANDLE ? &rendering : GIR_NULLPTR,
+        .stageCount = pipeline->shaders_len,
+        .pStages = gir_vulkan_stage_infos(
+            arena,
+            pipeline,
+            state->specialization_len != 0 ? &spec : GIR_NULLPTR
+        ),
+        .pVertexInputState = is_mesh ? GIR_NULLPTR : &vertex_input,
+        .pInputAssemblyState = is_mesh ? GIR_NULLPTR : &input_assembly,
+        .pTessellationState = is_tessellated ? &tessellation : GIR_NULLPTR,
+        .pViewportState = &viewport,
+        .pRasterizationState = &rasterization,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = &blend,
+        .pDynamicState = &dynamic,
+        .layout = pipeline->layout,
+        .renderPass = render_pass,
+    };
+    const VkResult made =
+        context->fn
+            .vkCreateGraphicsPipelines(context->device, VK_NULL_HANDLE, 1, &info, GIR_NULLPTR, out);
+    if (made != VK_SUCCESS) {
+        return gir_vulkan_result(made);
+    }
+
+    gir_vulkan_add_variant(pipeline, &key, *out);
 
     return GIR_SUCCESS;
 }
@@ -650,13 +1035,54 @@ gir_vulkan_cmd_bind_pipeline(
 
     VkPipeline made;
     const GirResult result =
-        gir_vulkan_compute_variant(context, pipeline, specialization, specialization_len, &made);
+        gir_vulkan_compute_variant(frame, pipeline, specialization, specialization_len, &made);
     if (result != GIR_SUCCESS) {
         return result;
     }
 
     const VkCommandBuffer buffer = gir_vulkan_command_buffer(frame, list);
     context->fn.vkCmdBindPipeline(buffer, pipeline->bind_point, made);
+    gir_vulkan_bind_bindless(context, buffer, pipeline);
+
+    return GIR_SUCCESS;
+}
+
+GirResult
+gir_vulkan_cmd_bind_graphics_pipeline(
+    GirDriverFrame *frame, GirCommandList list, const GirGraphicsPipelineState *state
+) {
+    GirVulkanContext *context = frame->context;
+    GirVulkanPipeline *pipeline = gir_vulkan_pipeline(context, state->pipeline);
+    const GIR_BOOL is_valid = pipeline && pipeline->bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS &&
+                              state->blend_len == state->color_formats_len &&
+                              state->viewport_count != 0;
+    if (!is_valid) {
+        return GIR_ERROR_INVALID_PIPELINE;
+    }
+
+    // needs VK_EXT_conservative_rasterization, which the context does not know of
+    if (state->rasterization.is_conservative) {
+        return GIR_ERROR_UNSUPPORTED;
+    }
+
+    VkPipeline made;
+    const GirResult result = gir_vulkan_graphics_variant(frame, pipeline, state, &made);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    const VkCommandBuffer buffer = gir_vulkan_command_buffer(frame, list);
+    context->fn.vkCmdBindPipeline(buffer, pipeline->bind_point, made);
+    if (state->dynamic & GIR_DYNAMIC_STATE_DEPTH_BIAS) {
+        const GirRasterizationState *raster = &state->rasterization;
+        context->fn.vkCmdSetDepthBias(
+            buffer,
+            raster->depth_bias_constant,
+            raster->depth_bias_clamp,
+            raster->depth_bias_slope
+        );
+    }
+
     gir_vulkan_bind_bindless(context, buffer, pipeline);
 
     return GIR_SUCCESS;

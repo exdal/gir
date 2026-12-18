@@ -75,6 +75,26 @@ struct GirVulkanFunctions {
     PFN_vkCmdPushConstants vkCmdPushConstants;
     PFN_vkCmdDispatch vkCmdDispatch;
     PFN_vkCmdDispatchIndirect vkCmdDispatchIndirect;
+    PFN_vkCreateGraphicsPipelines vkCreateGraphicsPipelines;
+    PFN_vkCreateRenderPass2 vkCreateRenderPass2;
+    PFN_vkDestroyRenderPass vkDestroyRenderPass;
+    PFN_vkCreateFramebuffer vkCreateFramebuffer;
+    PFN_vkDestroyFramebuffer vkDestroyFramebuffer;
+    PFN_vkCmdBeginRenderPass2 vkCmdBeginRenderPass2;
+    PFN_vkCmdEndRenderPass2 vkCmdEndRenderPass2;
+    PFN_vkCmdBeginRendering vkCmdBeginRendering;
+    PFN_vkCmdEndRendering vkCmdEndRendering;
+    PFN_vkCmdSetViewport vkCmdSetViewport;
+    PFN_vkCmdSetScissor vkCmdSetScissor;
+    PFN_vkCmdSetDepthBias vkCmdSetDepthBias;
+    PFN_vkCmdBindVertexBuffers vkCmdBindVertexBuffers;
+    PFN_vkCmdBindIndexBuffer vkCmdBindIndexBuffer;
+    PFN_vkCmdDraw vkCmdDraw;
+    PFN_vkCmdDrawIndexed vkCmdDrawIndexed;
+    PFN_vkCmdDrawIndirect vkCmdDrawIndirect;
+    PFN_vkCmdDrawIndexedIndirect vkCmdDrawIndexedIndirect;
+    PFN_vkCmdDrawIndirectCount vkCmdDrawIndirectCount;
+    PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCount;
 
     // null without GIR_VULKAN_FEATURE_DEBUG_UTILS
     PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
@@ -137,6 +157,8 @@ struct GirVulkanList {
     u32 queue;
     GirDomainFlag domain;
     GIR_BOOL is_ended;
+    // a rendering scope is open, so draws and its end are recorded
+    GIR_BOOL is_rendering;
 };
 
 // Transient buffers of a frame are ranges of a segment, which the frame resets when it is reused.
@@ -182,6 +204,18 @@ struct GirVulkanView {
     VkImageView view;
 };
 
+// A framebuffer of the render pass model, which renders to views of one frame.
+typedef struct GirVulkanFramebuffer GirVulkanFramebuffer;
+struct GirVulkanFramebuffer {
+    VkRenderPass render_pass;
+    u32 views_len;
+    VkImageView *views;
+    u32 width;
+    u32 height;
+    u32 layers;
+    VkFramebuffer framebuffer;
+};
+
 struct GirDriverFrame {
     GirVulkanContext *context;
     // cleared when the frame is begun again
@@ -200,6 +234,7 @@ struct GirDriverFrame {
     GIR_ARRAY(GirVulkanResource *) dropped_images;
     // made while recording, destroyed when the frame is reused
     GIR_ARRAY(GirVulkanView) views;
+    GIR_ARRAY(GirVulkanFramebuffer) framebuffers;
     // reset when the frame is reused, sets come from the one at descriptor_pool and those before it
     // are full
     GIR_ARRAY(VkDescriptorPool) descriptor_pools;
@@ -216,12 +251,27 @@ struct GirVulkanShader {
     const char *entry_point;
 };
 
-// A VkPipeline made from a GirVulkanPipeline for one specialization.
+typedef GIR_ARRAY(u8) GirVulkanBytes;
+
+// Bytes that tell apart what a VkPipeline or VkRenderPass was made from.
+typedef struct GirVulkanKey GirVulkanKey;
+struct GirVulkanKey {
+    u64 hash;
+    u32 len;
+    u8 *data;
+};
+
+// A VkPipeline made from a GirVulkanPipeline, for one specialization and for graphics one state.
 typedef struct GirVulkanVariant GirVulkanVariant;
 struct GirVulkanVariant {
-    u32 specialization_len;
-    GirSpecEntry *specialization;
+    GirVulkanKey key;
     VkPipeline pipeline;
+};
+
+typedef struct GirVulkanRenderPass GirVulkanRenderPass;
+struct GirVulkanRenderPass {
+    GirVulkanKey key;
+    VkRenderPass render_pass;
 };
 
 // A pipeline as create_pipeline made it. Its VkPipelines are made when a pass binds it.
@@ -281,6 +331,8 @@ struct GirVulkanContext {
     // indexed by GirPipelineId, a pointer into it lasts until the next pipeline is created
     GIR_ARRAY(GirVulkanPipeline) pipelines;
     GirPipelineId free_pipeline;
+    // of the render pass model, kept for the context's life
+    GIR_ARRAY(GirVulkanRenderPass) render_passes;
 };
 
 u32 gir_vulkan_domain_index(GirDomainFlag domain);
@@ -303,9 +355,28 @@ VkShaderStageFlags gir_vulkan_shader_stages(GirShaderStage stages);
 VkDescriptorType gir_vulkan_descriptor_type(GirDescriptorType type);
 VkImageViewType
 gir_vulkan_view_type(GirImageViewType type, GirImageType image_type, u32 layer_count);
+VkPrimitiveTopology gir_vulkan_topology(GirPrimitiveTopology topology);
+VkPolygonMode gir_vulkan_polygon_mode(GirPolygonMode mode);
+VkCullModeFlags gir_vulkan_cull_mode(GirCullMode mode);
+VkFrontFace gir_vulkan_front_face(GirFrontFace face);
+VkCompareOp gir_vulkan_compare_op(GirCompareOp op);
+VkStencilOp gir_vulkan_stencil_op(GirStencilOp op);
+VkBlendFactor gir_vulkan_blend_factor(GirBlendFactor factor);
+VkBlendOp gir_vulkan_blend_op(GirBlendOp op);
+VkColorComponentFlags gir_vulkan_color_components(GirColorComponent components);
+VkIndexType gir_vulkan_index_type(GirIndexType type);
+VkAttachmentLoadOp gir_vulkan_load_op(GirLoadOp op);
+VkSampleCountFlagBits gir_vulkan_samples(GirSamples samples);
 
 GirResult gir_vulkan_result(VkResult result);
 void gir_vulkan_name(GirVulkanContext *context, VkObjectType type, u64 handle, const char *name);
+
+void gir_vulkan_put(Arena *arena, GirVulkanBytes *bytes, const void *data, u32 size);
+void gir_vulkan_put_u32(Arena *arena, GirVulkanBytes *bytes, u32 value);
+// A key over bytes, which it points into.
+GirVulkanKey gir_vulkan_key(const GirVulkanBytes *bytes);
+GIR_BOOL gir_vulkan_key_equal(const GirVulkanKey *a, const GirVulkanKey *b);
+GirVulkanKey gir_vulkan_key_clone(Arena *arena, const GirVulkanKey *key);
 
 // GIR_NULLPTR for a pipeline that does not exist.
 GirVulkanPipeline *gir_vulkan_pipeline(const GirVulkanContext *context, GirPipelineId id);
@@ -319,6 +390,9 @@ void gir_vulkan_cmd_push_constants(
     GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline, u32 offset,
     const void *data, u32 size
 );
+GirResult gir_vulkan_cmd_bind_graphics_pipeline(
+    GirDriverFrame *frame, GirCommandList list, const GirGraphicsPipelineState *state
+);
 void gir_vulkan_local_size(
     GirDriverFrame *frame, GirPipelineId pipeline, const GirSpecEntry *specialization,
     u32 specialization_len, u32 size[3]
@@ -330,6 +404,15 @@ GirResult gir_vulkan_cmd_set_descriptors(
 );
 void gir_vulkan_reset_descriptors(GirDriverFrame *frame);
 void gir_vulkan_destroy_descriptors(GirDriverFrame *frame);
+
+// What a graphics pipeline is made to render to under the context's rendering model: formats
+// chained through rendering, or a render pass compatible with those it is used in.
+GirResult gir_vulkan_pipeline_target(
+    GirVulkanContext *context, Arena *arena, const GirGraphicsPipelineState *state,
+    VkPipelineRenderingCreateInfo *rendering, VkRenderPass *render_pass
+);
+void gir_vulkan_rendering_ops(const GirVulkanContext *context, GirDriver *driver);
+void gir_vulkan_destroy_render_passes(GirVulkanContext *context);
 
 VkCommandBuffer gir_vulkan_command_buffer(GirDriverFrame *frame, GirCommandList list);
 void gir_vulkan_fail(GirDriverFrame *frame, GirResult result);

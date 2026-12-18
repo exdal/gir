@@ -369,7 +369,8 @@ static const GirVulkanStageMapping gir_vulkan_stage_mappings[] = {
 VkShaderStageFlags
 gir_vulkan_shader_stages(GirShaderStage stages) {
     VkShaderStageFlags flags = 0;
-    for (u32 i = 0; i < sizeof gir_vulkan_stage_mappings / sizeof *gir_vulkan_stage_mappings; ++i) {
+    for (u32 i = 0; i < sizeof(gir_vulkan_stage_mappings) / sizeof(*gir_vulkan_stage_mappings);
+         ++i) {
         if (stages & gir_vulkan_stage_mappings[i].stage) {
             flags |= gir_vulkan_stage_mappings[i].flag;
         }
@@ -419,4 +420,162 @@ gir_vulkan_view_type(GirImageViewType type, GirImageType image_type, u32 layer_c
     }
 
     return layer_count > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+}
+
+VkPrimitiveTopology
+gir_vulkan_topology(GirPrimitiveTopology topology) {
+    switch (topology) {
+    case GIR_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    case GIR_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    case GIR_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    case GIR_PRIMITIVE_TOPOLOGY_LINE_LIST: return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+    case GIR_PRIMITIVE_TOPOLOGY_LINE_STRIP: return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+    case GIR_PRIMITIVE_TOPOLOGY_POINT_LIST: return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+    case GIR_PRIMITIVE_TOPOLOGY_PATCH_LIST: return VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    }
+
+    return VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+}
+
+VkPolygonMode
+gir_vulkan_polygon_mode(GirPolygonMode mode) {
+    switch (mode) {
+    case GIR_POLYGON_MODE_FILL: return VK_POLYGON_MODE_FILL;
+    case GIR_POLYGON_MODE_LINE: return VK_POLYGON_MODE_LINE;
+    case GIR_POLYGON_MODE_POINT: return VK_POLYGON_MODE_POINT;
+    }
+
+    return VK_POLYGON_MODE_MAX_ENUM;
+}
+
+VkCullModeFlags
+gir_vulkan_cull_mode(GirCullMode mode) {
+    VkCullModeFlags flags = VK_CULL_MODE_NONE;
+    flags |= (mode & GIR_CULL_MODE_FRONT) ? VK_CULL_MODE_FRONT_BIT : 0;
+    flags |= (mode & GIR_CULL_MODE_BACK) ? VK_CULL_MODE_BACK_BIT : 0;
+
+    return flags;
+}
+
+VkFrontFace
+gir_vulkan_front_face(GirFrontFace face) {
+    switch (face) {
+    case GIR_FRONT_FACE_COUNTER_CLOCKWISE: return VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    case GIR_FRONT_FACE_CLOCKWISE: return VK_FRONT_FACE_CLOCKWISE;
+    }
+
+    return VK_FRONT_FACE_MAX_ENUM;
+}
+
+VkCompareOp
+gir_vulkan_compare_op(GirCompareOp op) {
+    switch (op) {
+    case GIR_COMPARE_OP_ALWAYS: return VK_COMPARE_OP_ALWAYS;
+    case GIR_COMPARE_OP_NEVER: return VK_COMPARE_OP_NEVER;
+    case GIR_COMPARE_OP_LESS: return VK_COMPARE_OP_LESS;
+    case GIR_COMPARE_OP_EQUAL: return VK_COMPARE_OP_EQUAL;
+    case GIR_COMPARE_OP_LESS_OR_EQUAL: return VK_COMPARE_OP_LESS_OR_EQUAL;
+    case GIR_COMPARE_OP_GREATER: return VK_COMPARE_OP_GREATER;
+    case GIR_COMPARE_OP_NOT_EQUAL: return VK_COMPARE_OP_NOT_EQUAL;
+    case GIR_COMPARE_OP_GREATER_OR_EQUAL: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+    }
+
+    return VK_COMPARE_OP_MAX_ENUM;
+}
+
+VkStencilOp
+gir_vulkan_stencil_op(GirStencilOp op) {
+    switch (op) {
+    case GIR_STENCIL_OP_KEEP: return VK_STENCIL_OP_KEEP;
+    case GIR_STENCIL_OP_ZERO: return VK_STENCIL_OP_ZERO;
+    case GIR_STENCIL_OP_REPLACE: return VK_STENCIL_OP_REPLACE;
+    case GIR_STENCIL_OP_INCREMENT_AND_CLAMP: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+    case GIR_STENCIL_OP_DECREMENT_AND_CLAMP: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+    case GIR_STENCIL_OP_INVERT: return VK_STENCIL_OP_INVERT;
+    case GIR_STENCIL_OP_INCREMENT_AND_WRAP: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+    case GIR_STENCIL_OP_DECREMENT_AND_WRAP: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+    }
+
+    return VK_STENCIL_OP_MAX_ENUM;
+}
+
+VkBlendFactor
+gir_vulkan_blend_factor(GirBlendFactor factor) {
+    switch (factor) {
+    case GIR_BLEND_FACTOR_ZERO: return VK_BLEND_FACTOR_ZERO;
+    case GIR_BLEND_FACTOR_ONE: return VK_BLEND_FACTOR_ONE;
+    case GIR_BLEND_FACTOR_SRC_COLOR: return VK_BLEND_FACTOR_SRC_COLOR;
+    case GIR_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case GIR_BLEND_FACTOR_DST_COLOR: return VK_BLEND_FACTOR_DST_COLOR;
+    case GIR_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case GIR_BLEND_FACTOR_SRC_ALPHA: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case GIR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case GIR_BLEND_FACTOR_DST_ALPHA: return VK_BLEND_FACTOR_DST_ALPHA;
+    case GIR_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    case GIR_BLEND_FACTOR_CONSTANT: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+    case GIR_BLEND_FACTOR_ONE_MINUS_CONSTANT: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    case GIR_BLEND_FACTOR_SRC_ALPHA_SATURATED: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+    }
+
+    return VK_BLEND_FACTOR_MAX_ENUM;
+}
+
+VkBlendOp
+gir_vulkan_blend_op(GirBlendOp op) {
+    switch (op) {
+    case GIR_BLEND_OP_ADD: return VK_BLEND_OP_ADD;
+    case GIR_BLEND_OP_SUBTRACT: return VK_BLEND_OP_SUBTRACT;
+    case GIR_BLEND_OP_REVERSE_SUBTRACT: return VK_BLEND_OP_REVERSE_SUBTRACT;
+    case GIR_BLEND_OP_MIN: return VK_BLEND_OP_MIN;
+    case GIR_BLEND_OP_MAX: return VK_BLEND_OP_MAX;
+    }
+
+    return VK_BLEND_OP_MAX_ENUM;
+}
+
+VkColorComponentFlags
+gir_vulkan_color_components(GirColorComponent components) {
+    VkColorComponentFlags flags = 0;
+    flags |= (components & GIR_COLOR_COMPONENT_R) ? VK_COLOR_COMPONENT_R_BIT : 0;
+    flags |= (components & GIR_COLOR_COMPONENT_G) ? VK_COLOR_COMPONENT_G_BIT : 0;
+    flags |= (components & GIR_COLOR_COMPONENT_B) ? VK_COLOR_COMPONENT_B_BIT : 0;
+    flags |= (components & GIR_COLOR_COMPONENT_A) ? VK_COLOR_COMPONENT_A_BIT : 0;
+
+    return flags;
+}
+
+VkIndexType
+gir_vulkan_index_type(GirIndexType type) {
+    switch (type) {
+    case GIR_INDEX_TYPE_U32: return VK_INDEX_TYPE_UINT32;
+    case GIR_INDEX_TYPE_U16: return VK_INDEX_TYPE_UINT16;
+    case GIR_INDEX_TYPE_U8: return VK_INDEX_TYPE_UINT8;
+    }
+
+    return VK_INDEX_TYPE_MAX_ENUM;
+}
+
+// zero means one sample
+VkSampleCountFlagBits
+gir_vulkan_samples(GirSamples samples) {
+    switch (samples) {
+    case GIR_SAMPLES_1: return VK_SAMPLE_COUNT_1_BIT;
+    case GIR_SAMPLES_2: return VK_SAMPLE_COUNT_2_BIT;
+    case GIR_SAMPLES_4: return VK_SAMPLE_COUNT_4_BIT;
+    case GIR_SAMPLES_8: return VK_SAMPLE_COUNT_8_BIT;
+    case GIR_SAMPLES_16: return VK_SAMPLE_COUNT_16_BIT;
+    }
+
+    return VK_SAMPLE_COUNT_1_BIT;
+}
+
+VkAttachmentLoadOp
+gir_vulkan_load_op(GirLoadOp op) {
+    switch (op) {
+    case GIR_LOAD_OP_LOAD: return VK_ATTACHMENT_LOAD_OP_LOAD;
+    case GIR_LOAD_OP_CLEAR: return VK_ATTACHMENT_LOAD_OP_CLEAR;
+    case GIR_LOAD_OP_DONT_CARE: return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    }
+
+    return VK_ATTACHMENT_LOAD_OP_MAX_ENUM;
 }

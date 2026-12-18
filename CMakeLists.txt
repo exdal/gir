@@ -47,6 +47,7 @@ add_library(gir_vulkan STATIC
     src/drivers/vulkan/gir_vulkan_driver.c
     src/drivers/vulkan/gir_vulkan_memory.c
     src/drivers/vulkan/gir_vulkan_pipeline.c
+    src/drivers/vulkan/gir_vulkan_rendering.c
     src/drivers/vulkan/gir_vulkan_translate.c
     )
 target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include PRIVATE src)
@@ -64,10 +65,10 @@ endforeach()
 
 find_package(Vulkan COMPONENTS glslc)
 if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
-    file(GLOB GIR_TEST_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.comp)
+    file(GLOB GIR_TEST_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.comp ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.vert ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.frag)
     set(GIR_TEST_SPIRV)
     foreach(shader ${GIR_TEST_SHADERS})
-        get_filename_component(shader_name ${shader} NAME_WE)
+        get_filename_component(shader_name ${shader} NAME)
         set(spirv ${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader_name}.spv)
         add_custom_command(
             OUTPUT ${spirv}

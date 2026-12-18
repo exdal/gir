@@ -9,6 +9,9 @@ typedef struct GirVulkanContext GirVulkanContext;
 
 // What the device was created with, beyond the required Vulkan 1.3 synchronization2 and
 // timelineSemaphore features, and dynamicRendering under GIR_EXECUTION_MODEL_DYNAMIC_RENDERING.
+// The driver does not check the optional core features a program or its shaders use, such as
+// wideLines, multiDrawIndirect, drawIndirectCount, indexTypeUint8, multiview, tessellationShader,
+// or maintenance4 for LocalSizeId: the device needs them enabled.
 enum GirVulkanFeature {
     GIR_VULKAN_FEATURE_NONE = 0,
     GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS = 1 << 0,

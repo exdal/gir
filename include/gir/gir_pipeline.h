@@ -155,6 +155,7 @@ enum GirCullMode {
 };
 typedef enum GirCullMode GirCullMode;
 
+// The winding of a triangle as it lands in the framebuffer, whose y points down.
 enum GirFrontFace {
     GIR_FRONT_FACE_COUNTER_CLOCKWISE,
     GIR_FRONT_FACE_CLOCKWISE,
@@ -230,6 +231,9 @@ enum GirDynamicState {
 };
 typedef enum GirDynamicState GirDynamicState;
 
+// Every driver uses Vulkan's orientation: the framebuffer's origin is its top-left corner and y
+// points down, so clip space y of -1 is the top of the viewport. A driver whose API differs flips
+// to match.
 typedef struct GirViewport GirViewport;
 struct GirViewport {
     GirRect2DSpec rect;

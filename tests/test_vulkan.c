@@ -88,7 +88,9 @@ has_instance_extension(const char *name) {
 
 // Picks a device with the required features and a graphics queue, preferring a discrete one.
 static GIR_BOOL
-pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
+pick_device(
+    Env *env, GIR_BOOL needs_dynamic_rendering, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4
+) {
     u32 len = 0;
     vkEnumeratePhysicalDevices(env->instance, &len, GIR_NULLPTR);
     if (len == 0) {
@@ -119,7 +121,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
         };
         vkGetPhysicalDeviceFeatures2(devices[i], &features);
         if (!features12.timelineSemaphore || !features13.synchronization2 ||
-            !features13.dynamicRendering) {
+            (needs_dynamic_rendering && !features13.dynamicRendering)) {
             continue;
         }
 
@@ -154,9 +156,11 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
     return found;
 }
 
+// Without dynamic rendering the device only runs the render pass model, which makes validation
+// catch any use of dynamic rendering under it.
 // 0: ready, 1: nothing to test with
 static int
-env_init(Env *env) {
+env_init(Env *env, GIR_BOOL has_dynamic_rendering) {
     *env = (Env){0};
     GIR_BOOL has_validation = has_instance_layer("VK_LAYER_KHRONOS_validation");
     const GIR_BOOL has_debug_utils = has_instance_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -206,7 +210,7 @@ env_init(Env *env) {
 
     GIR_BOOL has_bda = false;
     GIR_BOOL has_maintenance4 = false;
-    if (!pick_device(env, &has_bda, &has_maintenance4)) {
+    if (!pick_device(env, has_dynamic_rendering, &has_bda, &has_maintenance4)) {
         return 1;
     }
 
@@ -220,7 +224,7 @@ env_init(Env *env) {
     VkPhysicalDeviceVulkan13Features features13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
         .synchronization2 = VK_TRUE,
-        .dynamicRendering = VK_TRUE,
+        .dynamicRendering = has_dynamic_rendering ? VK_TRUE : VK_FALSE,
         // LocalSizeId, which specialized local sizes compile to
         .maintenance4 = has_maintenance4 ? VK_TRUE : VK_FALSE,
     };
@@ -496,7 +500,7 @@ test_pipeline_registry(const Env *env) {
         storage_binding(0, 0, GIR_DESCRIPTOR_USAGE_READ_WRITE),
     };
     Compute compute;
-    compute_load(&compute, "add", bindings, 1, sizeof(AddPush), LOCAL_64);
+    compute_load(&compute, "add.comp", bindings, 1, sizeof(AddPush), LOCAL_64);
 
     GirPipelineId id = GIR_INVALID_PIPELINE;
     CHECK(driver.create_pipeline(driver.user, &compute.info, &id) == GIR_SUCCESS);
@@ -597,7 +601,7 @@ run_add(const Env *env, GirExecutionModel model, DispatchKind kind, const char *
     Compute compute;
     compute_load(
         &compute,
-        is_specialized ? "add_spec" : "add",
+        is_specialized ? "add_spec.comp" : "add.comp",
         bindings,
         1,
         sizeof(AddPush),
@@ -692,10 +696,10 @@ run_add(const Env *env, GirExecutionModel model, DispatchKind kind, const char *
 }
 
 static void
-test_compute_dispatch(const Env *env) {
+test_compute_dispatch(const Env *env, const Env *render_pass_env) {
     run_add(env, GIR_EXECUTION_MODEL_NONE, DISPATCH_INVOCATIONS, "invocations, default model");
     run_add(
-        env,
+        render_pass_env,
         GIR_EXECUTION_MODEL_RENDER_PASS | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS,
         DISPATCH_INVOCATIONS,
         "invocations, render pass model"
@@ -732,7 +736,7 @@ test_storage_image(const Env *env) {
     };
     const u32 local_size[3] = {8, 8, 1};
     Compute compute;
-    compute_load(&compute, "image", bindings, 1, 0, local_size);
+    compute_load(&compute, "image.comp", bindings, 1, 0, local_size);
     GirPipelineId pipeline = GIR_INVALID_PIPELINE;
     CHECK(driver.create_pipeline(driver.user, &compute.info, &pipeline) == GIR_SUCCESS);
 
@@ -915,7 +919,7 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
             storage_binding(0, 0, GIR_DESCRIPTOR_USAGE_READ_WRITE),
             storage_binding(1, 0, GIR_DESCRIPTOR_USAGE_READ),
         };
-        compute_load(&compute, "bindless_mixed", bindings, 2, sizeof(u32), LOCAL_64);
+        compute_load(&compute, "bindless_mixed.comp", bindings, 2, sizeof(u32), LOCAL_64);
         compute.info.has_bindless_set = true;
         compute.info.bindless_set = 1;
         compute.info.bindless = external_set(&user);
@@ -988,7 +992,7 @@ bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver
             storage_binding(1, 0, GIR_DESCRIPTOR_USAGE_READ),
             storage_binding(1, 1, GIR_DESCRIPTOR_USAGE_READ_WRITE),
         };
-        compute_load(&compute, "bindless_only", bindings, 2, 0, LOCAL_64);
+        compute_load(&compute, "bindless_only.comp", bindings, 2, 0, LOCAL_64);
         compute.info.has_bindless_set = true;
         compute.info.bindless_set = 1;
         compute.info.bindless = external_set(&user);
@@ -1053,25 +1057,903 @@ test_bindless(const Env *env) {
     gir_vulkan_context_free(context);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Graphics
+
+#define TARGET_SIZE 64u
+
+typedef struct Rgba Rgba;
+struct Rgba {
+    u8 r;
+    u8 g;
+    u8 b;
+    u8 a;
+};
+
+typedef struct PixelCheck PixelCheck;
+struct PixelCheck {
+    u32 x;
+    u32 y;
+    Rgba color;
+};
+
+static const Rgba CLEAR_COLOR = {0, 0, 255, 255};
+static const Rgba RED = {255, 0, 0, 255};
+static const Rgba GREEN = {0, 255, 0, 255};
+static const f32 RED_F[4] = {1, 0, 0, 1};
+static const f32 GREEN_F[4] = {0, 1, 0, 1};
+
+static void
+verify_pixels(const u8 *pixels, const PixelCheck *checks, u32 len, const char *what) {
+    u32 wrong = 0;
+    for (u32 i = 0; i < len; ++i) {
+        const u8 *pixel = pixels + (checks[i].y * TARGET_SIZE + checks[i].x) * 4;
+        const Rgba color = checks[i].color;
+        if (pixel[0] != color.r || pixel[1] != color.g || pixel[2] != color.b ||
+            pixel[3] != color.a) {
+            ++wrong;
+            fprintf(
+                stderr,
+                "%s: pixel (%u, %u) is %u,%u,%u,%u, expected %u,%u,%u,%u\n",
+                what,
+                checks[i].x,
+                checks[i].y,
+                pixel[0],
+                pixel[1],
+                pixel[2],
+                pixel[3],
+                color.r,
+                color.g,
+                color.b,
+                color.a
+            );
+        }
+    }
+
+    CHECK(wrong == 0);
+}
+
+// What every vertex and fragment shader here reads: the fragment color, and an offset that the
+// vertex stage adds to its positions.
+typedef struct Push Push;
+struct Push {
+    f32 color[4];
+    f32 offset[4];
+};
+
+static Push
+make_push(const f32 color[4], f32 offset_x, f32 offset_y) {
+    return (Push){
+        .color = {color[0], color[1], color[2], color[3]},
+        .offset = {offset_x, offset_y, 0, 0},
+    };
+}
+
+typedef struct Gfx Gfx;
+struct Gfx {
+    GirVulkanContext *context;
+    GirDriver driver;
+    GirPipelineId pipeline;
+    Blob vertex;
+    Blob fragment;
+    GirBuffer readback;
+    u8 *pixels;
+};
+
+static void
+gfx_free(Gfx *gfx) {
+    if (gfx->pixels) {
+        gir_vulkan_destroy_buffer(gfx->context, &gfx->readback);
+    }
+
+    if (gfx->context && gfx->pipeline != GIR_INVALID_PIPELINE) {
+        gfx->driver.destroy_pipeline(gfx->driver.user, gfx->pipeline);
+    }
+
+    free(gfx->vertex.code);
+    free(gfx->fragment.code);
+    if (gfx->context) {
+        gir_vulkan_context_free(gfx->context);
+    }
+
+    *gfx = (Gfx){0};
+}
+
+// A pipeline of tri.vert and the given fragment shader, with one vec3 position per vertex.
+static GIR_BOOL
+gfx_new(
+    Gfx *gfx, const Env *env, GirExecutionModel model, const char *fragment,
+    const GirDescriptorBinding *bindings, u32 bindings_len
+) {
+    *gfx = (Gfx){.pipeline = GIR_INVALID_PIPELINE};
+    gfx->context = new_context(env, model);
+    if (!gfx->context) {
+        return false;
+    }
+
+    gfx->driver = gir_vulkan_driver(gfx->context);
+    gfx->vertex = load_shader("tri.vert");
+    gfx->fragment = load_shader(fragment);
+    const GirShaderInfo shaders[] = {
+        {.stage = GIR_SHADER_STAGE_VERTEX, .code = gfx->vertex.code, .code_size = gfx->vertex.size},
+        {.stage = GIR_SHADER_STAGE_FRAGMENT,
+         .code = gfx->fragment.code,
+         .code_size = gfx->fragment.size},
+    };
+    const GirVertexBinding vertex_bindings[] = {{.binding = 0, .stride = 3 * sizeof(f32)}};
+    const GirVertexAttribute vertex_attributes[] = {
+        {.location = 0, .binding = 0, .format = GIR_FORMAT_RGB32_FLOAT, .offset = 0},
+    };
+    const GirPipelineInfo info = {
+        .name = fragment,
+        .shaders_len = 2,
+        .shaders = shaders,
+        .bindings_len = bindings_len,
+        .bindings = bindings,
+        .push_constant_size = sizeof(Push),
+        .vertex_bindings_len = 1,
+        .vertex_bindings = vertex_bindings,
+        .vertex_attributes_len = 1,
+        .vertex_attributes = vertex_attributes,
+    };
+    const GirResult result = gfx->driver.create_pipeline(gfx->driver.user, &info, &gfx->pipeline);
+    CHECK(result == GIR_SUCCESS);
+    if (result != GIR_SUCCESS) {
+        fprintf(stderr, "%s: create_pipeline failed: GirResult %d\n", fragment, (int)result);
+        gfx->pipeline = GIR_INVALID_PIPELINE;
+
+        return false;
+    }
+
+    if (!make_buffer(
+            gfx->context,
+            TARGET_SIZE * TARGET_SIZE * 4,
+            GIR_BUFFER_USAGE_TRANSFER_DST,
+            GIR_MEMORY_LOCATION_GPU_TO_CPU,
+            &gfx->readback
+        )) {
+        return false;
+    }
+
+    gfx->pixels = gir_vulkan_buffer_mapped(&gfx->readback);
+
+    return true;
+}
+
+// Copies the rendered image to the readback buffer and returns the value that keeps it.
+static GirValueId
+gfx_copy(Gfx *gfx, GirModule *module, GirValueId image) {
+    memset(gfx->pixels, 0xCD, TARGET_SIZE * TARGET_SIZE * 4);
+    const GirValueId output = gir_import_buffer(module, &gfx->readback, GIR_ACCESS_NONE);
+
+    return gir_copy_image_to_buffer(module, image, output);
+}
+
+static GIR_BOOL
+gfx_run(Gfx *gfx, const GirModule *module, GirValueId root, const char *what) {
+    return run_module(gfx->context, &gfx->driver, module, root, what);
+}
+
+// A host-written buffer of `size` bytes of data after `lead` bytes of garbage. The view is the
+// part after the garbage, which makes its offset nonzero.
+static GIR_BOOL
+upload(
+    GirVulkanContext *context, GirBufferUsage usage, const void *data, usize size, usize lead,
+    GirBuffer *whole, GirBuffer *view
+) {
+    if (!make_buffer(context, lead + size, usage, GIR_MEMORY_LOCATION_CPU_TO_GPU, whole)) {
+        return false;
+    }
+
+    u8 *mapped = gir_vulkan_buffer_mapped(whole);
+    memset(mapped, 0xFF, lead);
+    memcpy(mapped + lead, data, size);
+    *view = *whole;
+    view->offset += lead;
+    view->size = size;
+
+    return true;
+}
+
+static void
+free_upload(GirVulkanContext *context, const GirBuffer *buffer) {
+    if (buffer->size) {
+        gir_vulkan_destroy_buffer(context, buffer);
+    }
+}
+
+static GirValueId
+transient_target(GirModule *module, GirFormat format, GirImageUsage usage) {
+    const GirImageInfo info = {
+        .extent = {TARGET_SIZE, TARGET_SIZE, 1},
+        .format = format,
+        .usage = usage,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .mip_levels = 1,
+        .array_layers = 1,
+        .samples = GIR_SAMPLES_1,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+    };
+
+    return gir_transient_image(module, &info);
+}
+
+static GirValueId
+color_target(GirModule *module) {
+    return transient_target(
+        module,
+        GIR_FORMAT_RGBA8_UNORM,
+        GIR_IMAGE_USAGE_COLOR_ATTACHMENT | GIR_IMAGE_USAGE_TRANSFER_SRC
+    );
+}
+
+static GirValueId
+cleared_color(GirModule *module, GirValueId image) {
+    const GirClearValue clear = {.color_f32 = {0, 0, 1, 1}};
+
+    return gir_clear(module, image, &clear);
+}
+
+static void
+set_cull_back(GirModule *module, GirFrontFace front_face) {
+    const GirRasterizationState rasterization = {
+        .cull_mode = GIR_CULL_MODE_BACK,
+        .front_face = front_face,
+    };
+    gir_set_rasterization(module, &rasterization);
+}
+
+static void
+push(GirModule *module, const Push *constants) {
+    gir_push_constant_bytes(module, 0, sizeof(*constants), constants);
+}
+
+// Opens a pass that renders into one color attachment and binds the pipeline with culling on.
+static void
+begin_color_pass(const Gfx *gfx, GirModule *module, GirValueId image, GirFrontFace front_face) {
+    const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_RW}};
+    gir_begin_rendering(module, attachments, 1);
+    gir_bind_graphics_pipeline(module, gfx->pipeline);
+    set_cull_back(module, front_face);
+}
+
+// An asymmetric triangle with its corners at pixels (8, 8), (56, 16) and (16, 56).
+static const f32 TRIANGLE[9] = {-0.75f, -0.75f, 0, 0.75f, -0.5f, 0, -0.5f, 0.75f, 0};
+
+static void
+triangle_pixels(const u8 *pixels, Rgba color, const char *what) {
+    const PixelCheck checks[] = {
+        {26, 26, color},
+        {40, 20, color},
+        {20, 40, color},
+        {10, 10, color},
+        {50, 50, CLEAR_COLOR},
+        {4, 4, CLEAR_COLOR},
+        {60, 60, CLEAR_COLOR},
+        {60, 8, CLEAR_COLOR},
+        {4, 60, CLEAR_COLOR},
+        {30, 60, CLEAR_COLOR},
+        {56, 40, CLEAR_COLOR},
+    };
+    verify_pixels(pixels, checks, ARRAY_LEN(checks), what);
+}
+
+// Triangle, with its vertex buffer view `lead` bytes into the buffer. Clockwise in clip space
+// numbers is the front face under Vulkan's conventions, so the other front face culls it.
+static void
+case_triangle(
+    const Env *env, GirExecutionModel model, const char *label, GirFrontFace front_face,
+    GIR_BOOL is_visible, usize lead
+) {
+    char what[128];
+    snprintf(
+        what,
+        sizeof(what),
+        "%s: triangle (%s, lead %u)",
+        label,
+        is_visible ? "drawn" : "culled",
+        (u32)lead
+    );
+    Gfx gfx;
+    GirBuffer whole = {0};
+    GirBuffer view = {0};
+    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) && upload(
+                                                                       gfx.context,
+                                                                       GIR_BUFFER_USAGE_VERTEX,
+                                                                       TRIANGLE,
+                                                                       sizeof(TRIANGLE),
+                                                                       lead,
+                                                                       &whole,
+                                                                       &view
+                                                                   )) {
+        GirModule *module = gir_module_new();
+        const GirValueId vertices = gir_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(&gfx, module, cleared_color(module, color_target(module)), front_face);
+        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        const Push constants = make_push(RED_F, 0, 0);
+        push(module, &constants);
+        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        GirValueId rendered;
+        gir_end_rendering(module, &rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
+            triangle_pixels(gfx.pixels, is_visible ? RED : CLEAR_COLOR, what);
+        }
+
+        gir_module_free(module);
+        free_upload(gfx.context, &whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+// A quad of two triangles with u16 indices, an index buffer offset, and a vertex offset.
+static void
+case_indexed(const Env *env, GirExecutionModel model, const char *label) {
+    char what[128];
+    snprintf(what, sizeof(what), "%s: indexed quad", label);
+    // two vertices that a wrong vertex offset would pick up, then the corners of the quad
+    const f32 vertices_data[18] = {
+        0,
+        0,
+        0,
+        0.9f,
+        0.9f,
+        0,
+        -0.625f,
+        -0.625f,
+        0,
+        0.625f,
+        -0.625f,
+        0,
+        0.625f,
+        0.625f,
+        0,
+        -0.625f,
+        0.625f,
+        0,
+    };
+    // four indices that a wrong index offset would pick up, then the quad
+    const u16 indices_data[10] = {3, 3, 3, 3, 0, 1, 2, 0, 2, 3};
+    Gfx gfx;
+    GirBuffer vertices_whole = {0};
+    GirBuffer vertices_view = {0};
+    GirBuffer indices_whole = {0};
+    GirBuffer indices_view = {0};
+    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_VERTEX,
+            vertices_data,
+            sizeof(vertices_data),
+            0,
+            &vertices_whole,
+            &vertices_view
+        ) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_INDEX,
+            indices_data,
+            sizeof(indices_data),
+            16,
+            &indices_whole,
+            &indices_view
+        )) {
+        GirModule *module = gir_module_new();
+        const GirValueId vertices =
+            gir_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId indices = gir_import_buffer(module, &indices_view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(
+            &gfx,
+            module,
+            cleared_color(module, color_target(module)),
+            GIR_FRONT_FACE_CLOCKWISE
+        );
+        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U16, 4 * sizeof(u16));
+        const Push constants = make_push(RED_F, 0, 0);
+        push(module, &constants);
+        gir_draw_indexed_range(module, GIR_COUNT(6), GIR_COUNT(1), GIR_COUNT(0), 2, GIR_COUNT(0));
+        GirValueId rendered;
+        gir_end_rendering(module, &rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
+            // the quad covers pixels 12 to 52, and its diagonal runs from (12, 12) to (52, 52)
+            const PixelCheck checks[] = {
+                {30, 30, RED},
+                {20, 44, RED},
+                {44, 20, RED},
+                {13, 13, RED},
+                {50, 50, RED},
+                {6, 6, CLEAR_COLOR},
+                {58, 58, CLEAR_COLOR},
+                {30, 6, CLEAR_COLOR},
+                {58, 30, CLEAR_COLOR},
+                {6, 58, CLEAR_COLOR},
+                {58, 6, CLEAR_COLOR},
+                {30, 58, CLEAR_COLOR},
+            };
+            verify_pixels(gfx.pixels, checks, ARRAY_LEN(checks), what);
+        }
+
+        gir_module_free(module);
+    }
+
+    if (gfx.context) {
+        free_upload(gfx.context, &vertices_whole);
+        free_upload(gfx.context, &indices_whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+// The triangle from an indirect command that sits behind an empty one.
+static void
+case_indirect(const Env *env, GirExecutionModel model, const char *label) {
+    char what[128];
+    snprintf(what, sizeof(what), "%s: indirect draw", label);
+    // VkDrawIndirectCommand: vertexCount, instanceCount, firstVertex, firstInstance
+    const u32 commands[8] = {0, 0, 0, 0, 3, 1, 0, 0};
+    Gfx gfx;
+    GirBuffer vertices_whole = {0};
+    GirBuffer vertices_view = {0};
+    GirBuffer commands_whole = {0};
+    GirBuffer commands_view = {0};
+    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_VERTEX,
+            TRIANGLE,
+            sizeof(TRIANGLE),
+            0,
+            &vertices_whole,
+            &vertices_view
+        ) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_INDIRECT,
+            commands,
+            sizeof(commands),
+            0,
+            &commands_whole,
+            &commands_view
+        )) {
+        GirModule *module = gir_module_new();
+        const GirValueId vertices =
+            gir_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId draws = gir_import_buffer(module, &commands_view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(
+            &gfx,
+            module,
+            cleared_color(module, color_target(module)),
+            GIR_FRONT_FACE_CLOCKWISE
+        );
+        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        const Push constants = make_push(RED_F, 0, 0);
+        push(module, &constants);
+        gir_draw_indirect(module, draws, GIR_COUNT(1), 16, 16);
+        GirValueId rendered;
+        gir_end_rendering(module, &rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
+            triangle_pixels(gfx.pixels, RED, what);
+        }
+
+        gir_module_free(module);
+    }
+
+    if (gfx.context) {
+        free_upload(gfx.context, &vertices_whole);
+        free_upload(gfx.context, &commands_whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+// Two overlapping triangles, near (red, z 0.2) and far (green, z 0.8), drawn in either order. Far
+// is the near one moved 8 pixels right and down, so they overlap around (26, 26).
+static void
+case_depth(
+    const Env *env, GirExecutionModel model, const char *label, GIR_BOOL is_near_first,
+    GirFormat format, VkFormat vk_format, GIR_BOOL has_stencil
+) {
+    char what[128];
+    snprintf(
+        what,
+        sizeof(what),
+        "%s: depth test (%s first, %s)",
+        label,
+        is_near_first ? "near" : "far",
+        has_stencil ? "depth and stencil" : "depth only"
+    );
+    const f32 vertices_data[18] = {
+        -0.75f,
+        -0.75f,
+        0.2f,
+        0.75f,
+        -0.5f,
+        0.2f,
+        -0.5f,
+        0.75f,
+        0.2f,
+        -0.5f,
+        -0.5f,
+        0.8f,
+        1.0f,
+        -0.25f,
+        0.8f,
+        -0.25f,
+        1.0f,
+        0.8f,
+    };
+    VkFormatProperties format_properties;
+    vkGetPhysicalDeviceFormatProperties(env->physical_device, vk_format, &format_properties);
+    if (!(format_properties.optimalTilingFeatures &
+          VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+        printf("note: no depth attachment support for the format, skipping %s\n", what);
+
+        return;
+    }
+
+    Gfx gfx;
+    GirBuffer whole = {0};
+    GirBuffer view = {0};
+    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) && upload(
+                                                                       gfx.context,
+                                                                       GIR_BUFFER_USAGE_VERTEX,
+                                                                       vertices_data,
+                                                                       sizeof(vertices_data),
+                                                                       0,
+                                                                       &whole,
+                                                                       &view
+                                                                   )) {
+        GirModule *module = gir_module_new();
+        const GirValueId vertices = gir_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
+        // a clear of an image with a stencil aspect never folds into a load op, so it is a transfer
+        const GirValueId depth_image = transient_target(
+            module,
+            format,
+            GIR_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT |
+                (has_stencil ? GIR_IMAGE_USAGE_TRANSFER_DST : GIR_IMAGE_USAGE_NONE)
+        );
+        const GirClearValue far_depth = {.depth_stencil = {.depth = 1.0f, .stencil = 0}};
+        const GirResourceAccess attachments[] = {
+            {cleared_color(module, color_target(module)), GIR_ACCESS_COLOR_RW},
+            {gir_clear(module, depth_image, &far_depth), GIR_ACCESS_DEPTH_STENCIL_RW},
+        };
+        gir_begin_rendering(module, attachments, 2);
+        gir_bind_graphics_pipeline(module, gfx.pipeline);
+        set_cull_back(module, GIR_FRONT_FACE_CLOCKWISE);
+        const GirDepthState depth = {
+            .is_test_enabled = true,
+            .is_write_enabled = true,
+            .compare_op = GIR_COMPARE_OP_LESS,
+        };
+        gir_set_depth(module, &depth);
+        if (has_stencil) {
+            // always passes and writes 1, so the pass covers the stencil aspect it clears
+            const GirStencilFaceState face = {
+                .pass_op = GIR_STENCIL_OP_REPLACE,
+                .compare_op = GIR_COMPARE_OP_ALWAYS,
+                .compare_mask = 0xFF,
+                .write_mask = 0xFF,
+                .reference = 1,
+            };
+            const GirStencilState stencil = {
+                .is_test_enabled = true,
+                .front = face,
+                .back = face,
+            };
+            gir_set_stencil(module, &stencil);
+        }
+
+        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        for (u32 i = 0; i < 2; ++i) {
+            const GIR_BOOL is_near = (i == 0) == is_near_first;
+            const Push constants = make_push(is_near ? RED_F : GREEN_F, 0, 0);
+            push(module, &constants);
+            gir_draw_range(
+                module,
+                GIR_COUNT(3),
+                GIR_COUNT(1),
+                GIR_COUNT(is_near ? 0 : 3),
+                GIR_COUNT(0)
+            );
+        }
+
+        GirValueId rendered[2];
+        gir_end_rendering(module, rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered[0]), what)) {
+            const PixelCheck checks[] = {
+                {26, 26, RED},
+                {30, 30, RED},
+                {10, 10, RED},
+                {50, 36, GREEN},
+                {36, 50, GREEN},
+                {60, 4, CLEAR_COLOR},
+                {4, 60, CLEAR_COLOR},
+                {60, 60, CLEAR_COLOR},
+            };
+            verify_pixels(gfx.pixels, checks, ARRAY_LEN(checks), what);
+        }
+
+        gir_module_free(module);
+        free_upload(gfx.context, &whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+// Pass 1 clears and draws triangle A, pass 2 loads the image and draws triangle B over its own
+// vertex offset.
+static void
+case_load_across_passes(const Env *env, GirExecutionModel model, const char *label) {
+    char what[128];
+    snprintf(what, sizeof(what), "%s: load across passes", label);
+    // pixels (36, 40), (52, 44), (40, 60), which the vertex push constant moves 8 pixels right
+    const f32 b_data[9] = {0.125f, 0.25f, 0, 0.625f, 0.375f, 0, 0.25f, 0.875f, 0};
+    Gfx gfx;
+    GirBuffer a_whole = {0};
+    GirBuffer a_view = {0};
+    GirBuffer b_whole = {0};
+    GirBuffer b_view = {0};
+    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_VERTEX,
+            TRIANGLE,
+            sizeof(TRIANGLE),
+            0,
+            &a_whole,
+            &a_view
+        ) &&
+        upload(gfx.context, GIR_BUFFER_USAGE_VERTEX, b_data, sizeof(b_data), 0, &b_whole, &b_view)) {
+        GirModule *module = gir_module_new();
+        const GirValueId a = gir_import_buffer(module, &a_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId b = gir_import_buffer(module, &b_view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(
+            &gfx,
+            module,
+            cleared_color(module, color_target(module)),
+            GIR_FRONT_FACE_CLOCKWISE
+        );
+        gir_bind_vertex_buffer(module, 0, a, 0);
+        const Push first = make_push(RED_F, 0, 0);
+        push(module, &first);
+        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        GirValueId after_first;
+        gir_end_rendering(module, &after_first);
+
+        begin_color_pass(&gfx, module, after_first, GIR_FRONT_FACE_CLOCKWISE);
+        gir_bind_vertex_buffer(module, 0, b, 0);
+        const Push second = make_push(GREEN_F, 0.25f, 0);
+        push(module, &second);
+        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        GirValueId after_second;
+        gir_end_rendering(module, &after_second);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, after_second), what)) {
+            const PixelCheck checks[] = {
+                {26, 26, RED},
+                {40, 20, RED},
+                {20, 40, RED},
+                {51, 48, GREEN},
+                {55, 45, GREEN},
+                {50, 50, GREEN},
+                {60, 8, CLEAR_COLOR},
+                {4, 60, CLEAR_COLOR},
+                {4, 4, CLEAR_COLOR},
+                {60, 30, CLEAR_COLOR},
+                {30, 60, CLEAR_COLOR},
+                {56, 62, CLEAR_COLOR},
+            };
+            verify_pixels(gfx.pixels, checks, ARRAY_LEN(checks), what);
+        }
+
+        gir_module_free(module);
+    }
+
+    if (gfx.context) {
+        free_upload(gfx.context, &a_whole);
+        free_upload(gfx.context, &b_whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+// The fragment shader reads its color from a uniform buffer set with gir_bind_buffer.
+static void
+case_uniform_descriptor(const Env *env, GirExecutionModel model, const char *label) {
+    char what[128];
+    snprintf(what, sizeof(what), "%s: uniform buffer in a graphics pass", label);
+    const GirDescriptorBinding bindings[] = {{
+        .set = 0,
+        .binding = 0,
+        .type = GIR_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        .count = 1,
+        .stages = GIR_SHADER_STAGE_FRAGMENT,
+        .usage = GIR_DESCRIPTOR_USAGE_UNIFORM,
+    }};
+    Gfx gfx;
+    GirBuffer vertices_whole = {0};
+    GirBuffer vertices_view = {0};
+    GirBuffer uniform_whole = {0};
+    GirBuffer uniform_view = {0};
+    if (gfx_new(&gfx, env, model, "uniform.frag", bindings, 1) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_VERTEX,
+            TRIANGLE,
+            sizeof(TRIANGLE),
+            0,
+            &vertices_whole,
+            &vertices_view
+        ) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_UNIFORM,
+            GREEN_F,
+            sizeof(GREEN_F),
+            256,
+            &uniform_whole,
+            &uniform_view
+        )) {
+        GirModule *module = gir_module_new();
+        const GirValueId vertices =
+            gir_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId uniform = gir_import_buffer(module, &uniform_view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(
+            &gfx,
+            module,
+            cleared_color(module, color_target(module)),
+            GIR_FRONT_FACE_CLOCKWISE
+        );
+        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_bind_buffer(module, 0, 0, uniform);
+        const Push constants = make_push(RED_F, 0, 0);
+        push(module, &constants);
+        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        GirValueId rendered;
+        gir_end_rendering(module, &rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
+            triangle_pixels(gfx.pixels, GREEN, what);
+        }
+
+        gir_module_free(module);
+    }
+
+    if (gfx.context) {
+        free_upload(gfx.context, &vertices_whole);
+        free_upload(gfx.context, &uniform_whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+// A full-screen triangle with a static viewport over the left half and a static scissor of
+// `scissor_height` rows, which together leave the left half or its top quarter-sized part.
+static void
+case_static_viewport(
+    const Env *env, GirExecutionModel model, const char *label, u32 scissor_height
+) {
+    char what[128];
+    snprintf(what, sizeof(what), "%s: static viewport, scissor height %u", label, scissor_height);
+    const f32 vertices_data[9] = {-1, -1, 0, 3, -1, 0, -1, 3, 0};
+    Gfx gfx;
+    GirBuffer whole = {0};
+    GirBuffer view = {0};
+    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) && upload(
+                                                                       gfx.context,
+                                                                       GIR_BUFFER_USAGE_VERTEX,
+                                                                       vertices_data,
+                                                                       sizeof(vertices_data),
+                                                                       0,
+                                                                       &whole,
+                                                                       &view
+                                                                   )) {
+        GirModule *module = gir_module_new();
+        const GirValueId vertices = gir_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(
+            &gfx,
+            module,
+            cleared_color(module, color_target(module)),
+            GIR_FRONT_FACE_CLOCKWISE
+        );
+        gir_set_dynamic_state(module, GIR_DYNAMIC_STATE_NONE);
+        const GirRect2DSpec left_half = gir_rect2d_absolute(0, 0, TARGET_SIZE / 2, TARGET_SIZE);
+        const GirRect2DSpec scissor = gir_rect2d_absolute(0, 0, TARGET_SIZE, scissor_height);
+        gir_set_viewport_rect(module, 0, &left_half);
+        gir_set_scissor(module, 0, &scissor);
+        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        const Push constants = make_push(RED_F, 0, 0);
+        push(module, &constants);
+        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        GirValueId rendered;
+        gir_end_rendering(module, &rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
+            const u32 bottom = scissor_height - 1;
+            const u32 below = scissor_height < TARGET_SIZE ? scissor_height : TARGET_SIZE - 1;
+            const PixelCheck checks[] = {
+                {0, 0, RED},
+                {31, 0, RED},
+                {15, bottom, RED},
+                {31, bottom, RED},
+                {32, 0, CLEAR_COLOR},
+                {32, bottom, CLEAR_COLOR},
+                {50, 10, CLEAR_COLOR},
+                {63, 0, CLEAR_COLOR},
+                {15, below, scissor_height < TARGET_SIZE ? CLEAR_COLOR : RED},
+            };
+            verify_pixels(gfx.pixels, checks, ARRAY_LEN(checks), what);
+        }
+
+        gir_module_free(module);
+        free_upload(gfx.context, &whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+static void
+test_graphics(const Env *env, GirExecutionModel model, const char *label) {
+    case_triangle(env, model, label, GIR_FRONT_FACE_CLOCKWISE, true, 0);
+    case_triangle(env, model, label, GIR_FRONT_FACE_COUNTER_CLOCKWISE, false, 0);
+    case_triangle(env, model, label, GIR_FRONT_FACE_CLOCKWISE, true, 256);
+    case_indexed(env, model, label);
+    case_indirect(env, model, label);
+    case_depth(env, model, label, true, GIR_FORMAT_D32_FLOAT, VK_FORMAT_D32_SFLOAT, false);
+    case_depth(env, model, label, false, GIR_FORMAT_D32_FLOAT, VK_FORMAT_D32_SFLOAT, false);
+    // whichever combined depth and stencil format the device renders to
+    GIR_BOOL has_stencil_format = false;
+    for (u32 i = 0; i < 2 && !has_stencil_format; ++i) {
+        const VkFormat vk_format =
+            i == 0 ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT;
+        const GirFormat format =
+            i == 0 ? GIR_FORMAT_D32_FLOAT_S8_UINT : GIR_FORMAT_D24_PLUS_S8_UINT;
+        VkFormatProperties properties;
+        vkGetPhysicalDeviceFormatProperties(env->physical_device, vk_format, &properties);
+        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+            has_stencil_format = true;
+            case_depth(env, model, label, true, format, vk_format, true);
+            case_depth(env, model, label, false, format, vk_format, true);
+        }
+    }
+
+    if (!has_stencil_format) {
+        printf("note: no depth and stencil attachment format, skipping those cases\n");
+    }
+
+    case_load_across_passes(env, model, label);
+    case_uniform_descriptor(env, model, label);
+    case_static_viewport(env, model, label, TARGET_SIZE);
+    case_static_viewport(env, model, label, TARGET_SIZE / 2);
+}
+
 int
 main(void) {
-    Env env;
-    if (env_init(&env) != 0) {
+    Env env = {0};
+    Env render_pass_env = {0};
+    if (env_init(&env, true) != 0 || env_init(&render_pass_env, false) != 0) {
         printf("SKIP: no usable Vulkan instance or device\n");
         env_free(&env);
+        env_free(&render_pass_env);
 
         return 0;
     }
 
     test_execution_model_bitmask(&env);
     test_pipeline_registry(&env);
-    test_compute_dispatch(&env);
+    test_compute_dispatch(&env, &render_pass_env);
     test_explicit_groups(&env);
     test_specialized_local_size(&env);
     test_indirect_dispatch(&env);
     test_storage_image(&env);
     test_bindless(&env);
+    test_graphics(&env, GIR_EXECUTION_MODEL_NONE, "dynamic rendering");
+    test_graphics(
+        &render_pass_env,
+        GIR_EXECUTION_MODEL_RENDER_PASS | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS,
+        "render pass"
+    );
     env_free(&env);
+    env_free(&render_pass_env);
     if (validation_errors) {
         fprintf(stderr, "%d validation errors\n", validation_errors);
     }

@@ -70,6 +70,26 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkCmdPushConstants);
     GIR_VK_DEVICE(fn, device, vkCmdDispatch);
     GIR_VK_DEVICE(fn, device, vkCmdDispatchIndirect);
+    GIR_VK_DEVICE(fn, device, vkCreateGraphicsPipelines);
+    GIR_VK_DEVICE(fn, device, vkCreateRenderPass2);
+    GIR_VK_DEVICE(fn, device, vkDestroyRenderPass);
+    GIR_VK_DEVICE(fn, device, vkCreateFramebuffer);
+    GIR_VK_DEVICE(fn, device, vkDestroyFramebuffer);
+    GIR_VK_DEVICE(fn, device, vkCmdBeginRenderPass2);
+    GIR_VK_DEVICE(fn, device, vkCmdEndRenderPass2);
+    GIR_VK_DEVICE(fn, device, vkCmdBeginRendering);
+    GIR_VK_DEVICE(fn, device, vkCmdEndRendering);
+    GIR_VK_DEVICE(fn, device, vkCmdSetViewport);
+    GIR_VK_DEVICE(fn, device, vkCmdSetScissor);
+    GIR_VK_DEVICE(fn, device, vkCmdSetDepthBias);
+    GIR_VK_DEVICE(fn, device, vkCmdBindVertexBuffers);
+    GIR_VK_DEVICE(fn, device, vkCmdBindIndexBuffer);
+    GIR_VK_DEVICE(fn, device, vkCmdDraw);
+    GIR_VK_DEVICE(fn, device, vkCmdDrawIndexed);
+    GIR_VK_DEVICE(fn, device, vkCmdDrawIndirect);
+    GIR_VK_DEVICE(fn, device, vkCmdDrawIndexedIndirect);
+    GIR_VK_DEVICE(fn, device, vkCmdDrawIndirectCount);
+    GIR_VK_DEVICE(fn, device, vkCmdDrawIndexedIndirectCount);
     const GIR_BOOL is_complete =
         fn->vkDeviceWaitIdle && fn->vkCreateSemaphore && fn->vkDestroySemaphore &&
         fn->vkWaitSemaphores && fn->vkQueueSubmit2 && fn->vkCreateCommandPool &&
@@ -95,7 +115,14 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
         fn->vkCreateDescriptorPool && fn->vkDestroyDescriptorPool && fn->vkResetDescriptorPool &&
         fn->vkAllocateDescriptorSets && fn->vkUpdateDescriptorSets && fn->vkCreateImageView &&
         fn->vkDestroyImageView && fn->vkCmdBindPipeline && fn->vkCmdBindDescriptorSets &&
-        fn->vkCmdPushConstants && fn->vkCmdDispatch && fn->vkCmdDispatchIndirect;
+        fn->vkCmdPushConstants && fn->vkCmdDispatch && fn->vkCmdDispatchIndirect &&
+        fn->vkCreateGraphicsPipelines && fn->vkCreateRenderPass2 && fn->vkDestroyRenderPass &&
+        fn->vkCreateFramebuffer && fn->vkDestroyFramebuffer && fn->vkCmdBeginRenderPass2 &&
+        fn->vkCmdEndRenderPass2 && fn->vkCmdBeginRendering && fn->vkCmdEndRendering &&
+        fn->vkCmdSetViewport && fn->vkCmdSetScissor && fn->vkCmdSetDepthBias &&
+        fn->vkCmdBindVertexBuffers && fn->vkCmdBindIndexBuffer && fn->vkCmdDraw &&
+        fn->vkCmdDrawIndexed && fn->vkCmdDrawIndirect && fn->vkCmdDrawIndexedIndirect &&
+        fn->vkCmdDrawIndirectCount && fn->vkCmdDrawIndexedIndirectCount;
     if (!has_pipelines) {
         return false;
     }
@@ -310,6 +337,7 @@ gir_vulkan_context_free(GirVulkanContext *context) {
     }
 
     gir_vulkan_destroy_pipelines(context);
+    gir_vulkan_destroy_render_passes(context);
 
     for (u32 i = 0; i < context->queues_len; ++i) {
         if (context->queues[i].timeline) {
@@ -330,6 +358,7 @@ gir_vulkan_driver(GirVulkanContext *context) {
     GirDriver driver = {.user = context, .execution_model = context->execution_model};
     gir_vulkan_driver_ops(&driver);
     gir_vulkan_pipeline_ops(context, &driver);
+    gir_vulkan_rendering_ops(context, &driver);
 
     return driver;
 }

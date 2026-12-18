@@ -16,7 +16,7 @@ static const VkDescriptorType gir_vulkan_pool_types[] = {
     VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
 };
 
-#define GIR_VULKAN_POOL_TYPES (sizeof gir_vulkan_pool_types / sizeof *gir_vulkan_pool_types)
+#define GIR_VULKAN_POOL_TYPES (sizeof(gir_vulkan_pool_types) / sizeof(*gir_vulkan_pool_types))
 
 static GirResult
 gir_vulkan_new_descriptor_pool(GirDriverFrame *frame) {
@@ -59,7 +59,7 @@ gir_vulkan_new_descriptor_pool(GirDriverFrame *frame) {
 static GirResult
 gir_vulkan_allocate_set(GirDriverFrame *frame, VkDescriptorSetLayout layout, VkDescriptorSet *set) {
     GirVulkanContext *context = frame->context;
-    for (;;) {
+    while (true) {
         const GIR_BOOL is_new = frame->descriptor_pool == frame->descriptor_pools.len;
         if (is_new) {
             const GirResult result = gir_vulkan_new_descriptor_pool(frame);

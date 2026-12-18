@@ -102,7 +102,7 @@ gir_vulkan_image_view(
         const GirVulkanView *cached = &frame->views.data[i];
         if (cached->image == made.image && cached->format == made.format &&
             cached->type == made.type &&
-            memcmp(&cached->range, &made.range, sizeof made.range) == 0) {
+            memcmp(&cached->range, &made.range, sizeof(made.range)) == 0) {
             *view = cached->view;
 
             return GIR_SUCCESS;
@@ -147,6 +147,17 @@ gir_vulkan_frame_init(GirVulkanContext *context, GirDriverFrame *frame) {
 static void
 gir_vulkan_destroy_frame_resources(GirDriverFrame *frame, GIR_BOOL is_everything) {
     GirVulkanContext *context = frame->context;
+    for (u32 i = 0; i < frame->framebuffers.len; ++i) {
+        context->fn.vkDestroyFramebuffer(
+            context->device,
+            frame->framebuffers.data[i].framebuffer,
+            GIR_NULLPTR
+        );
+    }
+
+    frame->framebuffers.data = GIR_NULLPTR;
+    frame->framebuffers.len = 0;
+    frame->framebuffers.cap = 0;
     for (u32 i = 0; i < frame->views.len; ++i) {
         context->fn.vkDestroyImageView(context->device, frame->views.data[i].view, GIR_NULLPTR);
     }
@@ -1212,118 +1223,6 @@ gir_vulkan_unsupported_query_pool(
 }
 
 static void
-gir_vulkan_unsupported_rendering(
-    GirDriverFrame *frame, GirCommandList list, const GirRenderingInfo *info
-) {
-    (void)list;
-    (void)info;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_list(GirDriverFrame *frame, GirCommandList list) {
-    (void)list;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static GirResult
-gir_vulkan_unsupported_graphics_pipeline(
-    GirDriverFrame *frame, GirCommandList list, const GirGraphicsPipelineState *state
-) {
-    (void)frame;
-    (void)list;
-    (void)state;
-
-    return GIR_ERROR_UNSUPPORTED;
-}
-
-static void
-gir_vulkan_unsupported_viewports(
-    GirDriverFrame *frame, GirCommandList list, u32 first, const GirResolvedViewport *viewports,
-    u32 viewports_len
-) {
-    (void)list;
-    (void)first;
-    (void)viewports;
-    (void)viewports_len;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_scissors(
-    GirDriverFrame *frame, GirCommandList list, u32 first, const GirRect2D *scissors,
-    u32 scissors_len
-) {
-    (void)list;
-    (void)first;
-    (void)scissors;
-    (void)scissors_len;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_vertex_buffers(
-    GirDriverFrame *frame, GirCommandList list, u32 first_binding, const GirBuffer *buffers,
-    const u64 *offsets, u32 buffers_len
-) {
-    (void)list;
-    (void)first_binding;
-    (void)buffers;
-    (void)offsets;
-    (void)buffers_len;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_index_buffer(
-    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset,
-    GirIndexType index_type
-) {
-    (void)list;
-    (void)buffer;
-    (void)offset;
-    (void)index_type;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_draw(
-    GirDriverFrame *frame, GirCommandList list, u32 vertex_count, u32 instance_count,
-    u32 first_vertex, u32 first_instance
-) {
-    (void)list;
-    (void)vertex_count;
-    (void)instance_count;
-    (void)first_vertex;
-    (void)first_instance;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_draw_indexed(
-    GirDriverFrame *frame, GirCommandList list, u32 index_count, u32 instance_count,
-    u32 first_index, i32 vertex_offset, u32 first_instance
-) {
-    (void)list;
-    (void)index_count;
-    (void)instance_count;
-    (void)first_index;
-    (void)vertex_offset;
-    (void)first_instance;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_draw_indirect(
-    GirDriverFrame *frame, GirCommandList list, GIR_BOOL is_indexed, const GirIndirectDraw *draw
-) {
-    (void)list;
-    (void)is_indexed;
-    (void)draw;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
 gir_vulkan_unsupported_groups(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z) {
     (void)list;
     (void)x;
@@ -1405,19 +1304,10 @@ gir_vulkan_driver_ops(GirDriver *driver) {
     driver->buffer_address = gir_vulkan_buffer_address;
     driver->cmd_begin_label = gir_vulkan_cmd_begin_label;
     driver->cmd_end_label = gir_vulkan_cmd_end_label;
-    driver->cmd_begin_rendering = gir_vulkan_unsupported_rendering;
-    driver->cmd_end_rendering = gir_vulkan_unsupported_list;
-    driver->cmd_bind_graphics_pipeline = gir_vulkan_unsupported_graphics_pipeline;
+    driver->cmd_bind_graphics_pipeline = gir_vulkan_cmd_bind_graphics_pipeline;
     driver->cmd_bind_pipeline = gir_vulkan_cmd_bind_pipeline;
     driver->cmd_set_descriptors = gir_vulkan_cmd_set_descriptors;
     driver->cmd_push_constants = gir_vulkan_cmd_push_constants;
-    driver->cmd_set_viewports = gir_vulkan_unsupported_viewports;
-    driver->cmd_set_scissors = gir_vulkan_unsupported_scissors;
-    driver->cmd_bind_vertex_buffers = gir_vulkan_unsupported_vertex_buffers;
-    driver->cmd_bind_index_buffer = gir_vulkan_unsupported_index_buffer;
-    driver->cmd_draw = gir_vulkan_unsupported_draw;
-    driver->cmd_draw_indexed = gir_vulkan_unsupported_draw_indexed;
-    driver->cmd_draw_indirect = gir_vulkan_unsupported_draw_indirect;
     driver->cmd_draw_mesh_tasks = gir_vulkan_unsupported_groups;
     driver->cmd_draw_mesh_tasks_indirect = gir_vulkan_unsupported_mesh_indirect;
     driver->cmd_dispatch = gir_vulkan_cmd_dispatch;
