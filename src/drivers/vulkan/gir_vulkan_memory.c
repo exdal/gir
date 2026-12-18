@@ -57,7 +57,7 @@ gir_vulkan_memory_types(
     return len;
 }
 
-static GirResult
+GirResult
 gir_vulkan_result(VkResult result) {
     switch (result) {
     case VK_SUCCESS: return GIR_SUCCESS;
@@ -252,7 +252,7 @@ gir_vulkan_release_resource(GirVulkanContext *context, GirVulkanResource *resour
     context->free_resources = resource;
 }
 
-static void
+void
 gir_vulkan_name(GirVulkanContext *context, VkObjectType type, u64 handle, const char *name) {
     if (!name || !context->fn.vkSetDebugUtilsObjectNameEXT) {
         return;

@@ -50,6 +50,12 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkCmdCopyImageToBuffer);
     GIR_VK_DEVICE(fn, device, vkCmdClearColorImage);
     GIR_VK_DEVICE(fn, device, vkCmdClearDepthStencilImage);
+    GIR_VK_DEVICE(fn, device, vkCreateShaderModule);
+    GIR_VK_DEVICE(fn, device, vkDestroyShaderModule);
+    GIR_VK_DEVICE(fn, device, vkCreateDescriptorSetLayout);
+    GIR_VK_DEVICE(fn, device, vkDestroyDescriptorSetLayout);
+    GIR_VK_DEVICE(fn, device, vkCreatePipelineLayout);
+    GIR_VK_DEVICE(fn, device, vkDestroyPipelineLayout);
     const GIR_BOOL is_complete =
         fn->vkDeviceWaitIdle && fn->vkCreateSemaphore && fn->vkDestroySemaphore &&
         fn->vkWaitSemaphores && fn->vkQueueSubmit2 && fn->vkCreateCommandPool &&
@@ -65,6 +71,14 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
         fn->vkCmdClearDepthStencilImage && fn->vkGetPhysicalDeviceProperties2 &&
         fn->vkGetPhysicalDeviceMemoryProperties && fn->vkGetPhysicalDeviceFormatProperties;
     if (!is_complete) {
+        return false;
+    }
+
+    const GIR_BOOL has_pipelines = fn->vkCreateShaderModule && fn->vkDestroyShaderModule &&
+                                   fn->vkCreateDescriptorSetLayout &&
+                                   fn->vkDestroyDescriptorSetLayout && fn->vkCreatePipelineLayout &&
+                                   fn->vkDestroyPipelineLayout;
+    if (!has_pipelines) {
         return false;
     }
 
@@ -224,6 +238,7 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
     context->device = info->device;
     context->features = info->features;
     context->execution_model = execution_model;
+    context->free_pipeline = GIR_INVALID_PIPELINE;
     if (!gir_vulkan_load(context, info->get_instance_proc_addr)) {
         arena_release(arena);
         return GIR_ERROR_DRIVER;
@@ -276,6 +291,8 @@ gir_vulkan_context_free(GirVulkanContext *context) {
         gir_vulkan_frame_destroy(&context->frames[i]);
     }
 
+    gir_vulkan_destroy_pipelines(context);
+
     for (u32 i = 0; i < context->queues_len; ++i) {
         if (context->queues[i].timeline) {
             context->fn.vkDestroySemaphore(
@@ -294,6 +311,7 @@ GirDriver
 gir_vulkan_driver(GirVulkanContext *context) {
     GirDriver driver = {.user = context, .execution_model = context->execution_model};
     gir_vulkan_driver_ops(&driver);
+    gir_vulkan_pipeline_ops(context, &driver);
 
     return driver;
 }

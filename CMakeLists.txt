@@ -45,6 +45,7 @@ add_library(gir_vulkan STATIC
     src/drivers/vulkan/gir_vulkan_context.c
     src/drivers/vulkan/gir_vulkan_driver.c
     src/drivers/vulkan/gir_vulkan_memory.c
+    src/drivers/vulkan/gir_vulkan_pipeline.c
     src/drivers/vulkan/gir_vulkan_translate.c
     )
 target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include PRIVATE src)

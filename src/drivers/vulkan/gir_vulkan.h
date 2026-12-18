@@ -55,6 +55,12 @@ struct GirVulkanFunctions {
     PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer;
     PFN_vkCmdClearColorImage vkCmdClearColorImage;
     PFN_vkCmdClearDepthStencilImage vkCmdClearDepthStencilImage;
+    PFN_vkCreateShaderModule vkCreateShaderModule;
+    PFN_vkDestroyShaderModule vkDestroyShaderModule;
+    PFN_vkCreateDescriptorSetLayout vkCreateDescriptorSetLayout;
+    PFN_vkDestroyDescriptorSetLayout vkDestroyDescriptorSetLayout;
+    PFN_vkCreatePipelineLayout vkCreatePipelineLayout;
+    PFN_vkDestroyPipelineLayout vkDestroyPipelineLayout;
 
     // null without GIR_VULKAN_FEATURE_DEBUG_UTILS
     PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
@@ -174,6 +180,44 @@ struct GirDriverFrame {
     GIR_BOOL is_recording;
 };
 
+typedef struct GirVulkanShader GirVulkanShader;
+struct GirVulkanShader {
+    VkShaderModule module;
+    VkShaderStageFlagBits stage;
+    const char *entry_point;
+};
+
+// A pipeline as create_pipeline made it. Its VkPipelines are made when a pass binds it.
+typedef struct GirVulkanPipeline GirVulkanPipeline;
+struct GirVulkanPipeline {
+    // holds what the pipeline points at, null while the slot is free
+    Arena *arena;
+    GirPipelineId next_free;
+    VkPipelineBindPoint bind_point;
+    GirShaderStage stages;
+    u32 shaders_len;
+    GirVulkanShader *shaders;
+    // with access filled in, never null so a pipeline with none still reads as known
+    u32 bindings_len;
+    GirDescriptorBinding *bindings;
+    GIR_BOOL has_bindless_set;
+    u32 bindless_set;
+    VkDescriptorSet bindless;
+    // one per set up to the highest one used, the bindless set's belongs to the user
+    u32 set_layouts_len;
+    VkDescriptorSetLayout *set_layouts;
+    VkPipelineLayout layout;
+    VkShaderStageFlags push_constant_stages;
+    u32 push_constant_size;
+    u32 vertex_bindings_len;
+    GirVertexBinding *vertex_bindings;
+    u32 vertex_attributes_len;
+    GirVertexAttribute *vertex_attributes;
+    u32 local_size[3];
+    u32 local_size_spec_mask;
+    u32 local_size_spec_ids[3];
+};
+
 struct GirVulkanContext {
     Arena *arena;
     VkInstance instance;
@@ -196,6 +240,9 @@ struct GirVulkanContext {
     u32 frames_len;
     GirDriverFrame *frames;
     u64 frame_counter;
+    // indexed by GirPipelineId, a pointer into it lasts until the next pipeline is created
+    GIR_ARRAY(GirVulkanPipeline) pipelines;
+    GirPipelineId free_pipeline;
 };
 
 u32 gir_vulkan_domain_index(GirDomainFlag domain);
@@ -214,6 +261,16 @@ VkImageAspectFlags gir_vulkan_aspect(GirFormat format);
 VkImageLayout gir_vulkan_layout(GirAccess access);
 VkPipelineStageFlags2 gir_vulkan_stages(GirAccess access);
 VkAccessFlags2 gir_vulkan_access(GirAccess access);
+VkShaderStageFlags gir_vulkan_shader_stages(GirShaderStage stages);
+VkDescriptorType gir_vulkan_descriptor_type(GirDescriptorType type);
+
+GirResult gir_vulkan_result(VkResult result);
+void gir_vulkan_name(GirVulkanContext *context, VkObjectType type, u64 handle, const char *name);
+
+// GIR_NULLPTR for a pipeline that does not exist.
+GirVulkanPipeline *gir_vulkan_pipeline(const GirVulkanContext *context, GirPipelineId id);
+void gir_vulkan_pipeline_ops(GirVulkanContext *context, GirDriver *driver);
+void gir_vulkan_destroy_pipelines(GirVulkanContext *context);
 
 GirVulkanResource *gir_vulkan_new_resource(GirVulkanContext *context);
 void gir_vulkan_release_resource(GirVulkanContext *context, GirVulkanResource *resource);
