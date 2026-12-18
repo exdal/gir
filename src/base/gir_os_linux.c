@@ -10,12 +10,14 @@ GirSystemInfo *
 gir_get_system_info(void) {
     if (gir_system_info.page_size == 0) {
         u64 page_size = (u64)sysconf(_SC_PAGESIZE);
-        if (page_size == 0)
+        if (page_size == 0) {
             page_size = 4096;
+        }
 
         u32 logical_processor_count = (u32)sysconf(_SC_NPROCESSORS_ONLN);
-        if (logical_processor_count == 0)
+        if (logical_processor_count == 0) {
             logical_processor_count = 1;
+        }
 
         u64 physical_pages = (u64)sysconf(_SC_PHYS_PAGES);
 
@@ -31,8 +33,10 @@ gir_get_system_info(void) {
 void *
 gir_reserve_memory(u64 size) {
     void *result = mmap(0, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (result == MAP_FAILED)
+    if (result == MAP_FAILED) {
         result = 0;
+    }
+
     return result;
 }
 

@@ -26,8 +26,10 @@ gir_get_system_info(void) {
 void *
 gir_reserve_memory(u64 size) {
     void *result = VirtualAlloc(0, (SIZE_T)size, MEM_RESERVE, PAGE_NOACCESS);
-    if (result == 0)
+    if (result == 0) {
         return 0;
+    }
+
     return result;
 }
 

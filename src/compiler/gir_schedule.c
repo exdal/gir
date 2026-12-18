@@ -87,7 +87,6 @@ gir_schedule_is_global(const GirIR *ir) {
     switch (ir->kind) {
     case GIR_IR_TYPE:
     case GIR_IR_CONST:
-    case GIR_IR_VARIABLE:
     case GIR_IR_ARRAY:
     case GIR_IR_CONSTRUCT_BUFFER:
     case GIR_IR_CONSTRUCT_IMAGE:
@@ -342,7 +341,7 @@ gir_schedule_insert_ready(Arena *arena, GirIndexArray *ready, u32 unit_index) {
     memmove(
         &ready->data[at + 1],
         &ready->data[at],
-        (usize)(ready->len - 1 - at) * sizeof *ready->data
+        (usize)(ready->len - 1 - at) * sizeof(*ready->data)
     );
     ready->data[at] = unit_index;
 }
@@ -470,6 +469,7 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
     if (!gir_schedule_build_units(schedule, run, run_len, &position, &units_array)) {
         fprintf(stderr, "gir: a pass is not contiguous in its block, keeping the order recorded\n");
         gir_schedule_skip_run(schedule, run, run_len);
+
         return;
     }
 
@@ -526,7 +526,7 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
             memmove(
                 &ready.data[pick],
                 &ready.data[pick + 1],
-                (usize)(ready.len - 1 - pick) * sizeof *ready.data
+                (usize)(ready.len - 1 - pick) * sizeof(*ready.data)
             );
             ready.len--;
 

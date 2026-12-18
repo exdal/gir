@@ -6,12 +6,12 @@
 #include "base/gir_virtual_block.h"
 #include "gir/gir_vulkan.h"
 
-#define GIR_VULKAN_QUEUES        3
-#define GIR_VULKAN_BLOCK_SIZE    GIR_MB(64)
-#define GIR_VULKAN_SEGMENT_SIZE  GIR_MB(16)
-#define GIR_VULKAN_IDLE_FRAMES   16
-#define GIR_VULKAN_VIEW_FORMATS  8
-#define GIR_VULKAN_LOCATIONS     3
+#define GIR_VULKAN_QUEUES       3
+#define GIR_VULKAN_BLOCK_SIZE   GIR_MB(64)
+#define GIR_VULKAN_SEGMENT_SIZE GIR_MB(16)
+#define GIR_VULKAN_IDLE_FRAMES  16
+#define GIR_VULKAN_VIEW_FORMATS 8
+#define GIR_VULKAN_LOCATIONS    3
 
 typedef struct GirVulkanFunctions GirVulkanFunctions;
 struct GirVulkanFunctions {
@@ -434,8 +434,8 @@ u32 gir_vulkan_domain_index(GirDomainFlag domain);
 GirVulkanQueueState *gir_vulkan_domain_queue(GirVulkanContext *context, GirDomainFlag domain);
 
 GirResult gir_vulkan_allocate(
-    GirVulkanContext *context, const VkMemoryRequirements *requirements,
-    GirMemoryLocation location, GIR_BOOL is_image, GirVulkanMemory *memory
+    GirVulkanContext *context, const VkMemoryRequirements *requirements, GirMemoryLocation location,
+    GIR_BOOL is_image, GirVulkanMemory *memory
 );
 void gir_vulkan_free(GirVulkanContext *context, const GirVulkanMemory *memory);
 void gir_vulkan_free_blocks(GirVulkanContext *context);

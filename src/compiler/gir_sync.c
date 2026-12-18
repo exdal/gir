@@ -17,7 +17,7 @@ typedef struct GirImageState GirImageState;
 struct GirImageState {
     GirAccess access;
     GirValueId opened_by;
-    // the queues whose accesses later work waits on, more than one only where branches joined
+    // the queues whose accesses later work waits on
     GirDomainFlag owner;
     // reads on other queues that waited on the owner instead of taking the contents over, by queue
     // index. a write or layout change waits on them, the owner's own reads do not
@@ -49,31 +49,6 @@ typedef GIR_ARRAY(GirImageSegment) GirImageSegmentArray;
 typedef GIR_ARRAY(GirImageSegmentArray) GirImageTable;
 typedef GIR_ARRAY(GirBufferState) GirBufferTable;
 typedef GIR_ARRAY(GirSyncUse) GirSyncUseArray;
-typedef GIR_ARRAY(GirValueArray) GirValueArrayTable;
-
-typedef struct GirSyncSnapshot GirSyncSnapshot;
-struct GirSyncSnapshot {
-    GirImageTable images;
-    GirBufferTable buffers;
-};
-
-typedef struct GirSyncArm GirSyncArm;
-struct GirSyncArm {
-    usize at;
-    GirLabelId block;
-    GirSyncSnapshot state;
-};
-
-typedef GIR_ARRAY(GirSyncArm) GirSyncArmArray;
-
-typedef struct GirSyncConstruct GirSyncConstruct;
-struct GirSyncConstruct {
-    GirLabelId merge;
-    GirSyncSnapshot entry;
-    GirSyncArmArray arms;
-};
-
-typedef GIR_ARRAY(GirSyncConstruct) GirSyncConstructArray;
 
 typedef struct GirSyncState GirSyncState;
 struct GirSyncState {
@@ -82,7 +57,6 @@ struct GirSyncState {
     GirModule *module;
     const GirMap *batches;
     GirValueArray order;
-    GirValueId cause;
     GirDomainFlag queue;
     GirMap image_index;
     GirValueArray image_roots;
@@ -90,15 +64,6 @@ struct GirSyncState {
     GirMap buffer_index;
     GirValueArray buffer_roots;
     GirBufferTable buffers;
-    GirSyncConstructArray constructs;
-    GirMap predecessors;
-    // a root is live after a label when its position is below the count kept for the label
-    GirMap live_counts;
-    GirMap live_positions;
-    GirValueArray live_roots;
-    // what each selection touches, whose readers on other queues are settled before it opens
-    GirMap construct_of;
-    GirValueArrayTable construct_roots;
     // a batch opens with ownership releases on the queues it takes resources from, then the wait
     // on those queues, then its own barriers, so a release is always recorded before the signal
     // that hands it over
@@ -112,9 +77,6 @@ struct GirSyncState {
     // an export sits at the end of the frame, widening an early barrier with it would make
     // everything after that barrier wait
     GIR_BOOL is_exporting;
-    // a join cannot tell which arm's readers waited on the owner, so reads share a state only
-    // outside selections
-    GIR_BOOL is_sharing;
 };
 
 // a state resting at MemoryRead made earlier writes visible to every kind of read
@@ -201,6 +163,7 @@ gir_sync_split(
     const GirImageState state = segment->state;
     if (!gir_subresource_overlaps(range, cut) || gir_subresource_contains(cut, range)) {
         gir_sync_push_piece(arena, out, range, state);
+
         return;
     }
 
@@ -243,7 +206,7 @@ gir_sync_split(
 static GIR_BOOL
 gir_sync_is_same_state(const GirImageState *a, const GirImageState *b) {
     return a->access == b->access && a->is_undefined == b->is_undefined && a->owner == b->owner &&
-           memcmp(a->shared, b->shared, sizeof a->shared) == 0;
+           memcmp(a->shared, b->shared, sizeof(a->shared)) == 0;
 }
 
 // joins touching segments that are in the same state, so a later access to the whole image
@@ -294,7 +257,7 @@ gir_sync_merge_segments(GirImageSegmentArray *segments) {
                 memmove(
                     &segments->data[j],
                     &segments->data[j + 1],
-                    (usize)(segments->len - j - 1) * sizeof *segments->data
+                    (usize)(segments->len - j - 1) * sizeof(*segments->data)
                 );
                 segments->len--;
                 is_merged = true;
@@ -313,9 +276,9 @@ gir_sync_insert_order(GirSyncState *sync, usize at, const GirValueId *ids, u32 l
     memmove(
         &sync->order.data[at + len],
         &sync->order.data[at],
-        (sync->order.len - at) * sizeof *sync->order.data
+        (sync->order.len - at) * sizeof(*sync->order.data)
     );
-    memcpy(&sync->order.data[at], ids, len * sizeof *ids);
+    memcpy(&sync->order.data[at], ids, len * sizeof(*ids));
     sync->order.len += len;
 }
 
@@ -349,22 +312,13 @@ gir_sync_place_sync(GirSyncState *sync, GirValueId id) {
 }
 
 static GirValueId
-gir_sync_make(GirSyncState *sync, GirIR ir, GirLabelId block) {
-    GirModule *module = sync->module;
-    const GirValueId id = gir_module_emit(module, ir);
-    module->instruction_block.data[id] = block;
-
-    return id;
+gir_sync_make(GirSyncState *sync, GirIR ir) {
+    return gir_module_emit(sync->module, ir);
 }
 
 static GirValueId
-gir_sync_make_barrier(GirSyncState *sync, GirBarrier barrier, GirLabelId block) {
-    return gir_sync_make(sync, (GirIR){.kind = GIR_IR_BARRIER, .barrier = barrier}, block);
-}
-
-static GirLabelId
-gir_sync_cause_block(const GirSyncState *sync) {
-    return gir_module_block_of(sync->module, sync->cause);
+gir_sync_make_barrier(GirSyncState *sync, GirBarrier barrier) {
+    return gir_sync_make(sync, (GirIR){.kind = GIR_IR_BARRIER, .barrier = barrier});
 }
 
 static GirValueId
@@ -381,8 +335,7 @@ gir_sync_emit_barrier(
             .dst_access = dst,
             .is_discard = is_discard,
             .domain = sync->queue,
-        },
-        gir_sync_cause_block(sync)
+        }
     );
     gir_sync_place(sync, id);
 
@@ -404,9 +357,8 @@ gir_sync_widen(GirSyncState *sync, GirValueId barrier, GirAccess access) {
     return true;
 }
 
-// swapchain images are undefined until first used, and a table that was copied before a root
-// showed up holds it in that state too. they arrive through the graphics queue, which holds the
-// acquire wait
+// swapchain images are undefined until first used. they arrive through the graphics queue, which
+// holds the acquire wait
 static GirImageSegmentArray *
 gir_sync_table_segments(GirSyncState *sync, GirImageTable *table, u64 index) {
     while (table->len <= index) {
@@ -435,11 +387,8 @@ gir_sync_segments_of(GirSyncState *sync, GirValueId root) {
 }
 
 static u32
-gir_sync_extent(const GirModule *module, GirValueId count) {
-    const GirIR *ir = gir_module_get(module, count);
-    const GIR_BOOL is_known = ir->kind == GIR_IR_CONST && ir->constant.kind == GIR_CONST_U32;
-
-    return is_known && ir->constant.u32 != 0 ? ir->constant.u32 : GIR_REMAINING;
+gir_sync_extent(u32 count) {
+    return count != 0 ? count : GIR_REMAINING;
 }
 
 // images the graph does not create keep their sharing mode, so moving their contents between
@@ -447,17 +396,8 @@ gir_sync_extent(const GirModule *module, GirValueId count) {
 static GIR_BOOL
 gir_sync_is_exclusive(const GirSyncState *sync, GirValueId root) {
     const GirIR *ir = gir_module_get(sync->module, root);
-    if (ir->kind != GIR_IR_CONSTRUCT_IMAGE || ir->construct_image.is_imported) {
-        return true;
-    }
 
-    for (u32 i = 0; i < sync->module->variables.len; i++) {
-        if (sync->module->variables.data[i].resource == root) {
-            return true;
-        }
-    }
-
-    return false;
+    return ir->kind != GIR_IR_CONSTRUCT_IMAGE || ir->construct_image.is_imported;
 }
 
 static void
@@ -465,9 +405,9 @@ gir_sync_construct_image(GirSyncState *sync, GirValueId root, GirAccess access) 
     const GirConstructImage *image = &gir_module_get(sync->module, root)->construct_image;
     const GirSubresource extent = {
         .base_level = 0,
-        .level_count = gir_sync_extent(sync->module, image->level_count),
+        .level_count = gir_sync_extent(image->level_count),
         .base_layer = 0,
-        .layer_count = gir_sync_extent(sync->module, image->layer_count),
+        .layer_count = gir_sync_extent(image->layer_count),
     };
     const GIR_BOOL is_exclusive = gir_sync_is_exclusive(sync, root);
     GirImageSegmentArray *segments = gir_sync_segments_of(sync, root);
@@ -537,11 +477,11 @@ gir_sync_domain_text(GirDomainFlag domains) {
 
     GirDomainText text = {0};
     usize len = 0;
-    for (usize i = 0; i < sizeof names / sizeof names[0]; i++) {
+    for (usize i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if ((domains & names[i].domain) != 0) {
             len += (usize)snprintf(
                 text.data + len,
-                sizeof text.data - len,
+                sizeof(text.data) - len,
                 "%s%s",
                 len != 0 ? "|" : "",
                 names[i].name
@@ -562,7 +502,7 @@ gir_sync_crosses_family(const GirSyncState *sync, GirDomainFlag others) {
 // takes an ownership transfer
 static GIR_BOOL
 gir_sync_is_shareable(const GirSyncState *sync, GirValueId root, GirDomainFlag owner) {
-    return sync->is_sharing && gir_sync_is_single(owner) &&
+    return gir_sync_is_single(owner) &&
            (!gir_sync_is_exclusive(sync, root) || !gir_sync_crosses_family(sync, owner));
 }
 
@@ -584,6 +524,7 @@ gir_sync_queue_sync(GirSyncState *sync, GirDomainFlag others, GirAccess access) 
         GirQueueSync *held = &sync->module->instructions.data[sync->pending_sync].queue_sync;
         held->src |= others;
         held->dst_access |= access;
+
         return;
     }
 
@@ -592,8 +533,7 @@ gir_sync_queue_sync(GirSyncState *sync, GirDomainFlag others, GirAccess access) 
         (GirIR){
             .kind = GIR_IR_QUEUE_SYNC,
             .queue_sync = {.src = others, .dst = sync->queue, .dst_access = access},
-        },
-        gir_sync_cause_block(sync)
+        }
     );
     gir_sync_place_sync(sync, id);
     sync->pending_sync = id;
@@ -628,14 +568,13 @@ gir_sync_cross(
 
     gir_sync_queue_sync(sync, others, access);
 
-    // a join or a shared read can leave this queue's own accesses in the state too, which the
-    // queue wait does not order
+    // a shared read can leave this queue's own accesses in the state too, which the queue wait
+    // does not order
     const GirAccess held = state.shared[gir_sync_queue_index(sync->queue)];
     const GIR_BOOL is_owner = (state.owner & sync->queue) != 0;
     const GIR_BOOL is_own = is_owner || held != GIR_ACCESS_EMPTY;
     // the image still has the layout state.access left it in, which the driver reads off src_access
     const GirAccess src = state.access | held;
-    const GirLabelId block = gir_sync_cause_block(sync);
     GirValueId opened_by = GIR_INVALID_VALUE;
     if (is_transfer) {
         const GirValueId release = gir_sync_make_barrier(
@@ -648,8 +587,7 @@ gir_sync_cross(
                 .domain = others,
                 .src_owner = others,
                 .dst_owner = sync->queue,
-            },
-            block
+            }
         );
         gir_sync_place_release(sync, release);
         opened_by = gir_sync_make_barrier(
@@ -662,19 +600,11 @@ gir_sync_cross(
                 .domain = sync->queue,
                 .src_owner = others,
                 .dst_owner = sync->queue,
-            },
-            block
+            }
         );
         gir_sync_place(sync, opened_by);
     } else if (gir_sync_is_layout_change(&state, access) || is_own) {
-        opened_by = gir_sync_emit_barrier(
-            sync,
-            root,
-            range,
-            src,
-            access,
-            state.is_undefined
-        );
+        opened_by = gir_sync_emit_barrier(sync, root, range, src, access, state.is_undefined);
     }
 
     return (GirImageState){
@@ -720,8 +650,7 @@ gir_sync_share(
                 .src_access = state->access,
                 .dst_access = merged,
                 .domain = state->owner,
-            },
-            gir_sync_cause_block(sync)
+            }
         );
         gir_sync_place_release(sync, opened_by);
         gir_sync_queue_sync(sync, state->owner, access);
@@ -738,60 +667,6 @@ gir_sync_share(
     return true;
 }
 
-static void
-gir_sync_take_readers(GirDomainFlag owner, GirAccess *shared, GirDomainFlag *pending) {
-    const GirDomainFlag readers = gir_sync_difference(gir_sync_sharers_of(shared), owner);
-    if (readers != GIR_DOMAIN_NONE && gir_sync_is_single(owner)) {
-        pending[gir_sync_queue_index(owner)] |= readers;
-    }
-
-    memset(shared, 0, GIR_SYNC_QUEUES * sizeof *shared);
-}
-
-// a branch's arms are reconciled on one queue each, so the owner waits on the other queues' reads
-// of what a selection touches before it opens
-static void
-gir_sync_settle(GirSyncState *sync, GirValueId selection) {
-    const u64 *found = gir_map_get(&sync->construct_of, selection);
-    if (!found) {
-        return;
-    }
-
-    GirDomainFlag pending[GIR_SYNC_QUEUES] = {0};
-    const GirValueArray *roots = &sync->construct_roots.data[*found];
-    for (u32 i = 0; i < roots->len; i++) {
-        const GirValueId root = roots->data[i];
-        const u64 *image = gir_map_get(&sync->image_index, root);
-        if (image && *image < sync->images.len) {
-            GirImageSegmentArray *segments = &sync->images.data[*image];
-            for (u32 j = 0; j < segments->len; j++) {
-                GirImageState *state = &segments->data[j].state;
-                gir_sync_take_readers(state->owner, state->shared, pending);
-            }
-        }
-
-        const u64 *buffer = gir_map_get(&sync->buffer_index, root);
-        if (buffer && *buffer < sync->buffers.len) {
-            GirBufferState *state = &sync->buffers.data[*buffer];
-            gir_sync_take_readers(state->owner, state->shared, pending);
-        }
-    }
-
-    const GirDomainFlag queue = sync->queue;
-    for (u32 i = 0; i < GIR_SYNC_QUEUES; i++) {
-        if (pending[i] == GIR_DOMAIN_NONE) {
-            continue;
-        }
-
-        sync->queue = gir_sync_queues[i];
-        gir_sync_open_at(sync, sync->order.len);
-        gir_sync_queue_sync(sync, pending[i], GIR_ACCESS_MEMORY_READ);
-    }
-
-    sync->queue = queue;
-    gir_sync_open_at(sync, sync->order.len);
-}
-
 // a buffer the host filled is visible to the GPU only after a barrier, and stays visible until
 // something writes it again
 static void
@@ -802,8 +677,7 @@ gir_sync_buffer_barrier(GirSyncState *sync, GirValueId root, GirAccess access) {
     const GirSubresource whole = gir_subresource_whole();
 
     // a read on another queue waits on the owner and leaves the buffer with it
-    if (others != GIR_DOMAIN_NONE && !gir_access_writes(access) && sync->is_sharing &&
-        gir_sync_is_single(last.owner)) {
+    if (others != GIR_DOMAIN_NONE && !gir_access_writes(access) && gir_sync_is_single(last.owner)) {
         const GirAccess held = last.shared[reader];
         if (held == GIR_ACCESS_EMPTY) {
             gir_sync_queue_sync(sync, last.owner, access);
@@ -813,6 +687,7 @@ gir_sync_buffer_barrier(GirSyncState *sync, GirValueId root, GirAccess access) {
 
         last.shared[reader] |= access;
         *gir_sync_buffer_of(sync, root) = last;
+
         return;
     }
 
@@ -835,6 +710,7 @@ gir_sync_buffer_barrier(GirSyncState *sync, GirValueId root, GirAccess access) {
         }
 
         *gir_sync_buffer_of(sync, root) = next;
+
         return;
     }
 
@@ -857,7 +733,7 @@ gir_sync_buffer_barrier(GirSyncState *sync, GirValueId root, GirAccess access) {
 
         next.access = last.access | access;
         next.opened_by = last.opened_by;
-        memcpy(next.shared, last.shared, sizeof next.shared);
+        memcpy(next.shared, last.shared, sizeof(next.shared));
         const GIR_BOOL is_widened = next.opened_by != GIR_INVALID_VALUE && !sync->is_exporting &&
                                     gir_sync_widen(sync, next.opened_by, access);
         if (!is_widened) {
@@ -865,7 +741,7 @@ gir_sync_buffer_barrier(GirSyncState *sync, GirValueId root, GirAccess access) {
         }
     } else {
         if (!gir_access_writes(access)) {
-            memcpy(next.shared, last.shared, sizeof next.shared);
+            memcpy(next.shared, last.shared, sizeof(next.shared));
         }
 
         if (last.access != GIR_ACCESS_NONE) {
@@ -961,7 +837,7 @@ gir_sync_transition(
         state->owner = sync->queue;
         state->is_undefined = false;
         if (gir_access_writes(access)) {
-            memset(state->shared, 0, sizeof state->shared);
+            memset(state->shared, 0, sizeof(state->shared));
         }
     }
 
@@ -1005,6 +881,7 @@ gir_sync_merge_use(
         const GirSubresource used = gir_module_resource_range(module, use->resource);
         if (is_same_root && (!is_image || gir_subresource_equal(used, range))) {
             use->access |= access;
+
             return;
         }
     }
@@ -1186,561 +1063,10 @@ gir_sync_copy_range(GIR_BOOL has_region, u32 mip, u32 base_layer, u32 layer_coun
     };
 }
 
-static GirImageTable
-gir_sync_copy_images(GirSyncState *sync, const GirImageTable *table) {
-    GirImageTable copy = {0};
-    gir_array_copy(sync->arena, &copy, table);
-    for (u32 i = 0; i < copy.len; i++) {
-        gir_array_copy(sync->arena, &copy.data[i], &table->data[i]);
-    }
-
-    return copy;
-}
-
-static GirSyncSnapshot
-gir_sync_copy_state(GirSyncState *sync, const GirSyncSnapshot *state) {
-    GirSyncSnapshot copy = {.images = gir_sync_copy_images(sync, &state->images)};
-    gir_array_copy(sync->arena, &copy.buffers, &state->buffers);
-
-    return copy;
-}
-
-// reads made visible by one barrier ahead of the selection already cover each other
-static GIR_BOOL
-gir_sync_is_shared_read(
-    GirAccess current, GirValueId current_opener, GirAccess target, GirValueId target_opener
-) {
-    return !gir_access_writes(current) && !gir_access_writes(target) &&
-           current_opener != GIR_INVALID_VALUE && current_opener == target_opener;
-}
-
-// a root only counts when something past the merge names it, ascending so the output is stable
-static GirValueArray
-gir_sync_live_order(GirSyncState *sync, const GirValueArray *roots, GirLabelId merge) {
-    const u64 *count = gir_map_get(&sync->live_counts, merge);
-    GirValueArray order = {0};
-    for (u32 i = 0; i < roots->len; i++) {
-        const u64 *position = gir_map_get(&sync->live_positions, roots->data[i]);
-        if (!count || !position || *position >= *count) {
-            continue;
-        }
-
-        u32 at = order.len;
-        gir_array_push(sync->arena, &order, i);
-        while (at > 0 && roots->data[order.data[at - 1]] > roots->data[i]) {
-            order.data[at] = order.data[at - 1];
-            at--;
-        }
-
-        order.data[at] = i;
-    }
-
-    return order;
-}
-
-// unlike taking the first arm wholesale, a range it left undefined takes a later arm's write
-static void
-gir_sync_fill_undefined(
-    GirSyncState *sync, GirImageSegmentArray *target, GirSyncArmArray *arms, u32 index
-) {
-    for (u32 n = 1; n < arms->len; n++) {
-        const GirImageSegmentArray *written =
-            gir_sync_table_segments(sync, &arms->data[n].state.images, index);
-        for (u32 i = 0; i < written->len; i++) {
-            const GirImageSegment *segment = &written->data[i];
-            if (segment->state.is_undefined) {
-                continue;
-            }
-
-            GirImageSegmentArray pieces = {0};
-            for (u32 j = 0; j < target->len; j++) {
-                gir_sync_split(sync->arena, &pieces, &target->data[j], segment->range);
-            }
-
-            for (u32 j = 0; j < pieces.len; j++) {
-                const GIR_BOOL is_inside =
-                    gir_subresource_contains(segment->range, pieces.data[j].range);
-                if (is_inside && pieces.data[j].state.is_undefined) {
-                    pieces.data[j].state = segment->state;
-                }
-            }
-
-            *target = pieces;
-        }
-    }
-
-    gir_sync_merge_segments(target);
-}
-
-// an arm's state is brought into agreement on the queue that left it there
-static GirDomainFlag
-gir_sync_patch_queue(GirSyncState *sync, GirValueId root, GirDomainFlag owner) {
-    if (owner == GIR_DOMAIN_NONE) {
-        return GIR_DOMAIN_GRAPHICS;
-    }
-
-    if (!gir_sync_is_single(owner)) {
-        fprintf(
-            stderr,
-            "gir: %%%u leaves a branch with work from %s pending, which no single queue can "
-            "reconcile\n",
-            root,
-            gir_sync_domain_text(owner).data
-        );
-        sync->is_failed = true;
-
-        return GIR_DOMAIN_GRAPHICS;
-    }
-
-    return owner;
-}
-
-static void
-gir_sync_patch_image(
-    GirSyncState *sync, GirSyncArm *arm, GirSyncSnapshot *target, u32 index, GirValueArray *patches
-) {
-    const GirValueId root = sync->image_roots.data[index];
-    GirImageSegmentArray *targets = gir_sync_table_segments(sync, &target->images, index);
-    const GirImageSegmentArray *held = gir_sync_table_segments(sync, &arm->state.images, index);
-    for (u32 i = 0; i < targets->len; i++) {
-        GirImageSegment *joined = &targets->data[i];
-        for (u32 j = 0; j < held->len; j++) {
-            const GirImageSegment *current = &held->data[j];
-            if (!gir_subresource_overlaps(current->range, joined->range)) {
-                continue;
-            }
-
-            if (current->state.access == joined->state.access &&
-                current->state.is_undefined == joined->state.is_undefined) {
-                continue;
-            }
-
-            if (gir_subresource_equal(current->range, joined->range) &&
-                gir_sync_is_shared_read(
-                    current->state.access,
-                    current->state.opened_by,
-                    joined->state.access,
-                    joined->state.opened_by
-                )) {
-                joined->state.access |= current->state.access;
-                continue;
-            }
-
-            const GirValueId barrier = gir_sync_make_barrier(
-                sync,
-                (GirBarrier){
-                    .resource = root,
-                    .range = gir_subresource_intersect(current->range, joined->range),
-                    .src_access = current->state.access,
-                    .dst_access = joined->state.access,
-                    .is_discard = current->state.is_undefined,
-                    .domain = gir_sync_patch_queue(sync, root, current->state.owner),
-                },
-                arm->block
-            );
-            gir_array_push(sync->arena, patches, barrier);
-        }
-    }
-}
-
-static void
-gir_sync_patch_buffer(
-    GirSyncState *sync, GirSyncArm *arm, GirSyncSnapshot *target, u32 index, GirValueArray *patches
-) {
-    const GirValueId root = sync->buffer_roots.data[index];
-    GirBufferState *joined = gir_sync_table_buffer(sync, &target->buffers, index);
-    const GirBufferState current = *gir_sync_table_buffer(sync, &arm->state.buffers, index);
-    if (current.access == joined->access || current.access == GIR_ACCESS_NONE) {
-        return;
-    }
-
-    if (gir_sync_is_shared_read(
-            current.access,
-            current.opened_by,
-            joined->access,
-            joined->opened_by
-        )) {
-        joined->access |= current.access;
-        return;
-    }
-
-    const GirValueId barrier = gir_sync_make_barrier(
-        sync,
-        (GirBarrier){
-            .resource = root,
-            .range = gir_subresource_whole(),
-            .src_access = current.access,
-            .dst_access = joined->access,
-            .domain = gir_sync_patch_queue(sync, root, current.owner),
-        },
-        arm->block
-    );
-    gir_array_push(sync->arena, patches, barrier);
-}
-
-// a barrier from the header runs on every way in, one from an arm does not
-static void
-gir_sync_forget_arm_openers(
-    GirSyncState *sync, GirSyncConstruct *construct, GirSyncSnapshot *joined
-) {
-    for (u32 i = 0; i < sync->image_roots.len; i++) {
-        GirImageSegmentArray *segments = gir_sync_table_segments(sync, &joined->images, i);
-        const GirImageSegmentArray *entry =
-            gir_sync_table_segments(sync, &construct->entry.images, i);
-        for (u32 j = 0; j < segments->len; j++) {
-            GirImageSegment *segment = &segments->data[j];
-            GIR_BOOL is_from_entry = false;
-            for (u32 k = 0; k < entry->len && !is_from_entry; k++) {
-                is_from_entry = gir_subresource_equal(entry->data[k].range, segment->range) &&
-                                entry->data[k].state.opened_by == segment->state.opened_by;
-            }
-
-            if (!is_from_entry) {
-                segment->state.opened_by = GIR_INVALID_VALUE;
-            }
-        }
-    }
-
-    for (u32 i = 0; i < sync->buffer_roots.len; i++) {
-        GirBufferState *state = gir_sync_table_buffer(sync, &joined->buffers, i);
-        const GirBufferState *entry = gir_sync_table_buffer(sync, &construct->entry.buffers, i);
-        if (entry->opened_by != state->opened_by) {
-            state->opened_by = GIR_INVALID_VALUE;
-        }
-    }
-}
-
-// the arm's own state of an image, or the one it started from where it never touched it
-static const GirImageSegmentArray *
-gir_sync_held_segments(const GirImageTable *arm, const GirImageTable *entry, u32 index) {
-    if (index < arm->len) {
-        return &arm->data[index];
-    }
-
-    return index < entry->len ? &entry->data[index] : GIR_NULLPTR;
-}
-
-static void
-gir_sync_take_owners(GirImageSegment *segment, const GirImageSegmentArray *held) {
-    if (!held) {
-        return;
-    }
-
-    for (u32 i = 0; i < held->len; i++) {
-        if (gir_subresource_overlaps(held->data[i].range, segment->range)) {
-            segment->state.owner |= held->data[i].state.owner;
-        }
-    }
-}
-
-// which way in was taken is only known when the program runs, so later work waits on every queue
-// one used
-static void
-gir_sync_merge_owners(
-    GirSyncState *sync, const GirSyncConstruct *construct, GirSyncSnapshot *joined,
-    GIR_BOOL is_join_from_arm
-) {
-    for (u32 i = 0; i < joined->images.len; i++) {
-        const GirValueId root = sync->image_roots.data[i];
-        const GirImageTable *entry = &construct->entry.images;
-        GirImageSegmentArray *segments = &joined->images.data[i];
-        for (u32 j = 0; j < segments->len; j++) {
-            GirImageSegment *segment = &segments->data[j];
-            for (u32 n = 0; n < construct->arms.len; n++) {
-                const GirImageTable *arm = &construct->arms.data[n].state.images;
-                gir_sync_take_owners(segment, gir_sync_held_segments(arm, entry, i));
-            }
-
-            if (!is_join_from_arm) {
-                gir_sync_take_owners(segment, gir_sync_held_segments(entry, entry, i));
-            }
-
-            const GirDomainFlag owner = segment->state.owner;
-            if (gir_sync_is_single(owner) || owner == GIR_DOMAIN_NONE ||
-                gir_sync_difference(owner, GIR_DOMAIN_GRAPHICS) == GIR_DOMAIN_NONE) {
-                continue;
-            }
-
-            if (!gir_sync_is_exclusive(sync, root)) {
-                gir_sync_mark_concurrent(sync, root);
-            } else if (!segment->state.is_undefined) {
-                fprintf(
-                    stderr,
-                    "gir: %%%u is owned by %s depending on the branch taken, an imported image "
-                    "cannot move between families there\n",
-                    root,
-                    gir_sync_domain_text(owner).data
-                );
-                sync->is_failed = true;
-            }
-        }
-    }
-
-    for (u32 i = 0; i < joined->buffers.len; i++) {
-        GirBufferState *state = &joined->buffers.data[i];
-        for (u32 n = 0; n < construct->arms.len; n++) {
-            const GirBufferTable *arm = &construct->arms.data[n].state.buffers;
-            const GirBufferTable *entry = &construct->entry.buffers;
-            if (i < arm->len) {
-                state->owner |= arm->data[i].owner;
-            } else if (i < entry->len) {
-                state->owner |= entry->data[i].owner;
-            }
-        }
-
-        if (!is_join_from_arm && i < construct->entry.buffers.len) {
-            state->owner |= construct->entry.buffers.data[i].owner;
-        }
-    }
-}
-
-// a selection leaves a resource in one of two states, so every arm is brought into agreement with
-// the joined state before control meets again
-static void
-gir_sync_join(GirSyncState *sync, GirSyncConstruct *construct) {
-    const u64 *found = gir_map_get(&sync->predecessors, construct->merge);
-    const u64 predecessors = found ? *found : 0;
-    const GIR_BOOL is_join_from_arm =
-        construct->arms.len != 0 && construct->arms.len == predecessors;
-    GirSyncSnapshot target = gir_sync_copy_state(
-        sync,
-        is_join_from_arm ? &construct->arms.data[0].state : &construct->entry
-    );
-    if (is_join_from_arm) {
-        for (u32 i = 0; i < sync->image_roots.len; i++) {
-            GirImageSegmentArray *segments = gir_sync_table_segments(sync, &target.images, i);
-            gir_sync_fill_undefined(sync, segments, &construct->arms, i);
-        }
-    }
-
-    const GirValueArray images = gir_sync_live_order(sync, &sync->image_roots, construct->merge);
-    const GirValueArray buffers = gir_sync_live_order(sync, &sync->buffer_roots, construct->merge);
-    for (u32 n = construct->arms.len; n > 0; n--) {
-        GirSyncArm *arm = &construct->arms.data[n - 1];
-        GirValueArray patches = {0};
-        for (u32 i = 0; i < images.len; i++) {
-            gir_sync_patch_image(sync, arm, &target, images.data[i], &patches);
-        }
-
-        for (u32 i = 0; i < buffers.len; i++) {
-            gir_sync_patch_buffer(sync, arm, &target, buffers.data[i], &patches);
-        }
-
-        gir_sync_insert_order(sync, arm->at, patches.data, patches.len);
-    }
-
-    gir_sync_merge_owners(sync, construct, &target, is_join_from_arm);
-    gir_sync_forget_arm_openers(sync, construct, &target);
-    sync->images = target.images;
-    sync->buffers = target.buffers;
-}
-
-// a barrier in an earlier block does not cover every way into the next one
-static void
-gir_sync_forget_openers(GirSyncState *sync) {
-    for (u32 i = 0; i < sync->images.len; i++) {
-        GirImageSegmentArray *segments = &sync->images.data[i];
-        for (u32 j = 0; j < segments->len; j++) {
-            segments->data[j].state.opened_by = GIR_INVALID_VALUE;
-        }
-    }
-
-    for (u32 i = 0; i < sync->buffers.len; i++) {
-        sync->buffers.data[i].opened_by = GIR_INVALID_VALUE;
-    }
-}
-
-static void
-gir_sync_control(GirSyncState *sync, GirValueId id, const GirIR *ir) {
-    GirSyncConstructArray *constructs = &sync->constructs;
-    switch (ir->kind) {
-    case GIR_IR_SELECTION_MERGE: {
-        gir_sync_settle(sync, id);
-        const GirSyncSnapshot current = {.images = sync->images, .buffers = sync->buffers};
-        const GirSyncConstruct construct = {
-            .merge = ir->selection_merge.merge,
-            .entry = gir_sync_copy_state(sync, &current),
-        };
-        gir_array_push(sync->arena, constructs, construct);
-    } break;
-    case GIR_IR_BRANCH: {
-        if (constructs->len == 0) {
-            break;
-        }
-
-        GirSyncConstruct *construct = &constructs->data[constructs->len - 1];
-        if (construct->merge != ir->branch.target) {
-            break;
-        }
-
-        const GirSyncArm arm = {
-            .at = sync->order.len,
-            .block = gir_module_block_of(sync->module, id),
-            .state = {.images = sync->images, .buffers = sync->buffers},
-        };
-        gir_array_push(sync->arena, &construct->arms, arm);
-
-        const GirSyncSnapshot entry = gir_sync_copy_state(sync, &construct->entry);
-        sync->images = entry.images;
-        sync->buffers = entry.buffers;
-    } break;
-    case GIR_IR_LABEL: {
-        const GirLabelId label = ir->label.label;
-        if (constructs->len != 0 && constructs->data[constructs->len - 1].merge == label) {
-            constructs->len--;
-            GirSyncConstruct construct = constructs->data[constructs->len];
-            gir_sync_join(sync, &construct);
-            break;
-        }
-
-        const u64 *found = gir_map_get(&sync->predecessors, label);
-        if (found && *found > 1) {
-            gir_sync_forget_openers(sync);
-        }
-    } break;
-    default:;
-    }
-}
-
-static void
-gir_sync_count_predecessors(GirSyncState *sync) {
-    const GirProgram *program = sync->program;
-    for (usize i = 0; i < program->instructions_len; i++) {
-        const GirIR *ir = &sync->module->instructions.data[program->instructions[i]];
-        GirLabelId targets[2] = {GIR_INVALID_LABEL, GIR_INVALID_LABEL};
-        if (ir->kind == GIR_IR_BRANCH) {
-            targets[0] = ir->branch.target;
-        } else if (ir->kind == GIR_IR_BRANCH_CONDITIONAL) {
-            targets[0] = ir->branch_conditional.true_label;
-            targets[1] = ir->branch_conditional.false_label;
-        }
-
-        for (u32 j = 0; j < 2; j++) {
-            if (targets[j] == GIR_INVALID_LABEL) {
-                continue;
-            }
-
-            const u64 *found = gir_map_get(&sync->predecessors, targets[j]);
-            gir_map_set(sync->arena, &sync->predecessors, targets[j], found ? *found + 1 : 1);
-        }
-    }
-}
-
-// walks backwards so each label sees only what comes after it
-static void
-gir_sync_collect_live(GirSyncState *sync) {
-    const GirProgram *program = sync->program;
-    GirModule *module = sync->module;
-    for (usize i = program->instructions_len; i > 0; i--) {
-        const GirIR *ir = &module->instructions.data[program->instructions[i - 1]];
-        if (ir->kind == GIR_IR_LABEL) {
-            gir_map_set(sync->arena, &sync->live_counts, ir->label.label, sync->live_roots.len);
-        }
-
-        u32 cursor = 0;
-        GirResourceEffect effect;
-        while (gir_ir_next_resource_effect(ir, &cursor, &effect)) {
-            GirValueArray elements = {0};
-            gir_module_resource_elements(module, effect.resource, &elements);
-            for (u32 j = 0; j < elements.len; j++) {
-                const GirValueId root = gir_module_resource_root(module, elements.data[j]);
-                if (gir_map_get(&sync->live_positions, root)) {
-                    continue;
-                }
-
-                gir_map_set(sync->arena, &sync->live_positions, root, sync->live_roots.len);
-                gir_array_push(sync->arena, &sync->live_roots, root);
-            }
-        }
-    }
-}
-
-typedef struct GirOpenSelection GirOpenSelection;
-struct GirOpenSelection {
-    u32 index;
-    GirLabelId merge;
-};
-
-typedef GIR_ARRAY(GirOpenSelection) GirOpenSelectionArray;
-
-static void
-gir_sync_add_construct_root(
-    GirSyncState *sync, GirMap *seen, const GirOpenSelectionArray *open, GirValueId root
-) {
-    for (u32 i = 0; i < open->len; i++) {
-        const u32 index = open->data[i].index;
-        const u64 key = ((u64)index << 32) | root;
-        if (gir_map_get(seen, key)) {
-            continue;
-        }
-
-        gir_map_set(sync->arena, seen, key, 1);
-        gir_array_push(sync->arena, &sync->construct_roots.data[index], root);
-    }
-}
-
-// the resources and operands of everything inside each selection
-static void
-gir_sync_collect_constructs(GirSyncState *sync) {
-    const GirProgram *program = sync->program;
-    GirModule *module = sync->module;
-    GirMap seen = {0};
-    GirOpenSelectionArray open = {0};
-    GirValueArray elements = {0};
-    for (usize i = 0; i < program->instructions_len; i++) {
-        const GirValueId id = program->instructions[i];
-        const GirIR *ir = &module->instructions.data[id];
-        if (ir->kind == GIR_IR_SELECTION_MERGE) {
-            const u32 index = sync->construct_roots.len;
-            gir_map_set(sync->arena, &sync->construct_of, id, index);
-            gir_array_push(sync->arena, &sync->construct_roots, ((GirValueArray){0}));
-            gir_array_push(
-                sync->arena,
-                &open,
-                ((GirOpenSelection){.index = index, .merge = ir->selection_merge.merge})
-            );
-            continue;
-        }
-
-        if (ir->kind == GIR_IR_LABEL && open.len != 0 &&
-            open.data[open.len - 1].merge == ir->label.label) {
-            open.len--;
-            continue;
-        }
-
-        if (open.len == 0) {
-            continue;
-        }
-
-        u32 cursor = 0;
-        GirResourceEffect effect;
-        while (gir_ir_next_resource_effect(ir, &cursor, &effect)) {
-            elements.len = 0;
-            gir_module_resource_elements(module, effect.resource, &elements);
-            for (u32 j = 0; j < elements.len; j++) {
-                const GirValueId root = gir_module_resource_root(module, elements.data[j]);
-                gir_sync_add_construct_root(sync, &seen, &open, root);
-            }
-        }
-
-        cursor = 0;
-        GirValueId operand;
-        while (gir_ir_next_operand(ir, &cursor, &operand)) {
-            gir_sync_add_construct_root(
-                sync,
-                &seen,
-                &open,
-                gir_module_resource_root(module, operand)
-            );
-        }
-    }
-}
-
 static void
 gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize index) {
     const GirModule *module = sync->module;
     const GirSubresource whole = gir_subresource_whole();
-    sync->cause = id;
     switch (ir->kind) {
     case GIR_IR_CONSTRUCT_IMAGE: {
         const GirAccess access =
@@ -1905,11 +1231,6 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
             }
         }
     } break;
-    case GIR_IR_SELECTION_MERGE:
-    case GIR_IR_BRANCH:
-    case GIR_IR_LABEL: {
-        gir_sync_control(sync, id, ir);
-    } break;
     default:;
     }
 }
@@ -1923,11 +1244,7 @@ gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches) 
         .batches = batches,
         .queue = GIR_DOMAIN_GRAPHICS,
         .pending_sync = GIR_INVALID_VALUE,
-        .is_sharing = true,
     };
-    gir_sync_count_predecessors(&sync);
-    gir_sync_collect_live(&sync);
-    gir_sync_collect_constructs(&sync);
     gir_array_reserve(sync.arena, &sync.order, (u32)program->instructions_len * 2);
 
     GIR_BOOL has_batch = false;
@@ -1935,8 +1252,7 @@ gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches) 
     for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR ir = module->instructions.data[id];
-        sync.is_sharing = sync.constructs.len == 0;
-        if (ir.kind == GIR_IR_LABEL || ir.kind == GIR_IR_RETURN) {
+        if (ir.kind == GIR_IR_RETURN) {
             has_batch = false;
             sync.queue = GIR_DOMAIN_GRAPHICS;
         } else {

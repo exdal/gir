@@ -97,19 +97,7 @@ gir_compile_roots(
 
     for (usize i = 0; i < walk->instructions_len; i++) {
         const GirIR *ir = &walk->instructions[i];
-
-        GirValueId root;
-        switch (ir->kind) {
-        case GIR_IR_TYPE: {
-            root = (GirValueId)i;
-        } break;
-        case GIR_IR_BRANCH_CONDITIONAL: {
-            root = ir->branch_conditional.condition;
-        } break;
-        default: continue;
-        }
-
-        if (!gir_compile_visit(walk, root)) {
+        if (ir->kind == GIR_IR_TYPE && !gir_compile_visit(walk, (GirValueId)i)) {
             return false;
         }
     }
@@ -192,25 +180,10 @@ gir_compile_order_exports(Arena *arena, GirCompileWalk *walk) {
 }
 
 static GIR_BOOL
-gir_compile_is_block_marker(GirIRKind kind) {
-    switch (kind) {
-    case GIR_IR_LABEL:
-    case GIR_IR_SELECTION_MERGE:
-    case GIR_IR_BRANCH:
-    case GIR_IR_BRANCH_CONDITIONAL:
-    case GIR_IR_RETURN: return true;
-    default:;
-    }
-
-    return false;
-}
-
-static GIR_BOOL
-gir_compile_is_global(const GirIR *ir, const usize *span_of) {
+gir_compile_is_global(const GirIR *ir, const u8 *is_global) {
     switch (ir->kind) {
     case GIR_IR_TYPE:
-    case GIR_IR_CONST:
-    case GIR_IR_VARIABLE: return true;
+    case GIR_IR_CONST: return true;
     case GIR_IR_ARRAY:
     case GIR_IR_CONSTRUCT_BUFFER:
     case GIR_IR_CONSTRUCT_IMAGE:
@@ -218,7 +191,7 @@ gir_compile_is_global(const GirIR *ir, const usize *span_of) {
         u32 cursor = 0;
         GirValueId operand;
         while (gir_ir_next_operand(ir, &cursor, &operand)) {
-            if (span_of[operand] != 0) {
+            if (!is_global[operand]) {
                 return false;
             }
         }
@@ -231,125 +204,35 @@ gir_compile_is_global(const GirIR *ir, const usize *span_of) {
     return false;
 }
 
-typedef struct GirLayoutSpan GirLayoutSpan;
-struct GirLayoutSpan {
-    usize count;
-    usize next;
-    GirValueId marker;
-};
-
+// globals lead so the schedule sees the rest as one run, and a return ends the program. the walk
+// visits operands first, so a global's operands are known to be global by the time it is reached
 static usize
-gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *instructions) {
-    usize markers_len = 0;
-    for (usize i = 0; i < walk->instructions_len; i++) {
-        markers_len += gir_compile_is_block_marker(walk->instructions[i].kind);
-    }
-
-    const usize spans_len = markers_len + 2;
-    GirLayoutSpan *spans = push_array(arena, GirLayoutSpan, spans_len);
-    usize *span_of = push_array_no_zero(arena, usize, walk->instructions_len);
-    usize span = 1;
-    for (usize i = 0; i < walk->instructions_len; i++) {
-        span_of[i] = span;
-        if (gir_compile_is_block_marker(walk->instructions[i].kind)) {
-            spans[span++].marker = (GirValueId)i;
+gir_compile_layout(Arena *arena, const GirCompileWalk *walk, GirValueId *instructions) {
+    u8 *is_global = push_array(arena, u8, GIR_MAX(walk->instructions_len, 1));
+    usize len = 0;
+    for (usize i = 0; i < walk->order_len; i++) {
+        const GirValueId id = walk->order[i];
+        if (gir_compile_is_global(&walk->instructions[id], is_global)) {
+            is_global[id] = 1;
+            instructions[len++] = id;
         }
     }
 
     for (usize i = 0; i < walk->order_len; i++) {
         const GirValueId id = walk->order[i];
-        const GirIR *ir = &walk->instructions[id];
-        if (gir_compile_is_block_marker(ir->kind)) {
-            continue;
-        }
-
-        if (gir_compile_is_global(ir, span_of)) {
-            span_of[id] = 0;
-        }
-
-        spans[span_of[id]].count++;
-    }
-
-    usize length = spans[0].count;
-    for (usize i = 1; i < spans_len; i++) {
-        const GIR_BOOL has_marker = i <= markers_len;
-        spans[i].next = length;
-        length += spans[i].count;
-        if (has_marker) {
-            instructions[length++] = spans[i].marker;
+        if (!is_global[id] && walk->instructions[id].kind != GIR_IR_RETURN) {
+            instructions[len++] = id;
         }
     }
 
     for (usize i = 0; i < walk->order_len; i++) {
         const GirValueId id = walk->order[i];
-        if (!gir_compile_is_block_marker(walk->instructions[id].kind)) {
-            instructions[spans[span_of[id]].next++] = id;
-        }
-    }
-    return length;
-}
-
-GIR_BOOL
-gir_program_label_index(const GirProgram *program, GirLabelId label, u32 *index) {
-    const u64 *found = gir_map_get(&program->labels, label);
-    if (!found) {
-        return false;
-    }
-
-    if (index) {
-        *index = (u32)*found;
-    }
-
-    return true;
-}
-
-static GIR_BOOL
-gir_compile_targets_exist(const GirProgram *program, const GirIR *ir) {
-    switch (ir->kind) {
-    case GIR_IR_BRANCH: return gir_program_label_index(program, ir->branch.target, GIR_NULLPTR);
-    case GIR_IR_BRANCH_CONDITIONAL:
-        return gir_program_label_index(program, ir->branch_conditional.true_label, GIR_NULLPTR) &&
-               gir_program_label_index(program, ir->branch_conditional.false_label, GIR_NULLPTR);
-    case GIR_IR_SELECTION_MERGE:
-        return gir_program_label_index(program, ir->selection_merge.merge, GIR_NULLPTR);
-    case GIR_IR_PHI: {
-        for (u32 i = 0; i < ir->phi.incoming_len; i++) {
-            const GirLabelId label = ir->phi.incoming[i].label;
-            if (label != GIR_ENTRY_LABEL && !gir_program_label_index(program, label, GIR_NULLPTR)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-    default:;
-    }
-
-    return true;
-}
-
-static GIR_BOOL
-gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
-    for (usize i = 0; i < program->instructions_len; i++) {
-        const GirIR *ir = &instructions[program->instructions[i]];
-        if (ir->kind != GIR_IR_LABEL) {
-            continue;
-        }
-
-        if (gir_program_label_index(program, ir->label.label, GIR_NULLPTR)) {
-            return false;
-        }
-
-        gir_map_set(program->arena, &program->labels, ir->label.label, i);
-    }
-
-    for (usize i = 0; i < program->instructions_len; i++) {
-        if (!gir_compile_targets_exist(program, &instructions[program->instructions[i]])) {
-            return false;
+        if (walk->instructions[id].kind == GIR_IR_RETURN) {
+            instructions[len++] = id;
         }
     }
 
-    return true;
+    return len;
 }
 
 GirProgram *
@@ -378,6 +261,7 @@ gir_module_compile(
     };
     if (!gir_compile_roots(&walk, roots_len, roots, &module->kept)) {
         arena_release(arena);
+
         return GIR_NULLPTR;
     }
 
@@ -396,7 +280,7 @@ gir_module_compile(
     *program = (GirProgram){
         .arena = arena,
         .instructions = instructions,
-        .instructions_len = gir_compile_layout_blocks(arena, &walk, instructions),
+        .instructions_len = gir_compile_layout(arena, &walk, instructions),
     };
     if (pipelines) {
         program->pipelines = *pipelines;
@@ -410,8 +294,6 @@ gir_module_compile(
     ir->arena = arena;
     gir_array_copy(arena, &ir->instructions, &module->instructions);
     gir_array_copy(arena, &ir->resolutions, &module->resolutions);
-    gir_array_copy(arena, &ir->instruction_block, &module->instruction_block);
-    gir_array_copy(arena, &ir->variables, &module->variables);
 
     Arena *schedule_arena = ARENA_ALLOC();
     GirMap batches = {0};
@@ -425,18 +307,13 @@ gir_module_compile(
     arena_release(schedule_arena);
     if (!is_ready) {
         gir_program_free(program);
+
         return GIR_NULLPTR;
     }
 
-    gir_program_simplify_cfg(program, ir);
     gir_program_schedule_barriers(program, ir);
     gir_program_fold_barriers(program, ir);
     gir_program_normalize_barriers(program, ir);
-
-    if (!gir_compile_resolve_labels(program, ir->instructions.data)) {
-        gir_program_free(program);
-        return GIR_NULLPTR;
-    }
 
     return program;
 }
@@ -471,202 +348,6 @@ gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorTy
     }
 
     *type = (GirDescriptorType)*found;
-
-    return true;
-}
-
-static GirVariableDecl *
-gir_program_variable(GirProgram *program, GirValueId variable, GirVariableTag tag) {
-    GirVariableArray *variables = &program->ir->variables;
-    for (u32 i = 0; i < variables->len; i++) {
-        GirVariableDecl *decl = &variables->data[i];
-        if (decl->id == variable) {
-            return decl->kind.tag == tag ? decl : GIR_NULLPTR;
-        }
-    }
-
-    return GIR_NULLPTR;
-}
-
-GIR_BOOL
-gir_program_set_bool(GirProgram *program, GirValueId variable, GIR_BOOL value) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_BOOL);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.flag = value;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_i32(GirProgram *program, GirValueId variable, i32 value) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_I32);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.i32 = value;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_u32(GirProgram *program, GirValueId variable, u32 value) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_U32);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.u32 = value;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_extent_2d(GirProgram *program, GirValueId variable, const GirExtent2D *value) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_EXTENT_2D);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.extent2d = *value;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_extent_3d(GirProgram *program, GirValueId variable, const GirExtent3D *value) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_EXTENT_3D);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.extent3d = *value;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_clear(GirProgram *program, GirValueId variable, const GirClearValue *value) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_CLEAR_VALUE);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.clear = *value;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_bytes(GirProgram *program, GirValueId variable, const void *data, u32 size) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_BYTES);
-    if (!decl || decl->kind.size != size) {
-        return false;
-    }
-
-    // most runs rewrite the same block, so the storage it already has is reused
-    if (!decl->is_bound) {
-        decl->value.bytes = push_array_no_zero(program->arena, u8, GIR_MAX(size, 1));
-        decl->is_bound = true;
-    }
-
-    memcpy(decl->value.bytes, data, size);
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_callback(GirProgram *program, GirValueId variable, GirCallbackFn fn, void *user) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_CALLBACK);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.callback.fn = fn;
-    decl->value.callback.user = user;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_buffer(GirProgram *program, GirValueId variable, const GirBuffer *buffer) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_BUFFER);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.buffer = *buffer;
-    decl->is_bound = true;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_image(GirProgram *program, GirValueId variable, const GirImage *image) {
-    GirVariableDecl *decl =
-        gir_program_variable(program, variable, GIR_VARIABLE_TAG_IMAGE_ATTACHMENT);
-    if (!decl) {
-        return false;
-    }
-
-    const GirConstructImage *construct =
-        &program->ir->instructions.data[decl->resource].construct_image;
-    if (image->format != construct->format || image->samples != construct->samples) {
-        return false;
-    }
-
-    decl->value.image = *image;
-    decl->is_bound = true;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_swapchain(
-    GirProgram *program, GirValueId variable, const GirExternalSwapchain *swapchain,
-    const GirExtent2D *extent
-) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_SWAPCHAIN);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.swapchain.external = *swapchain;
-    decl->value.swapchain.extent = *extent;
-    decl->is_bound = true;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_query_pool(GirProgram *program, GirValueId variable, const GirQueryPool *pool) {
-    GirVariableDecl *decl = gir_program_variable(program, variable, GIR_VARIABLE_TAG_QUERY_POOL);
-    if (!decl) {
-        return false;
-    }
-
-    decl->value.query_pool = *pool;
-    decl->is_bound = true;
-
-    return true;
-}
-
-GIR_BOOL
-gir_program_set_acceleration_structure_builds(
-    GirProgram *program, GirValueId variable, const void *builds, u32 builds_len
-) {
-    GirVariableDecl *decl =
-        gir_program_variable(program, variable, GIR_VARIABLE_TAG_ACCELERATION_STRUCTURE_BUILDS);
-    if (!decl || (!builds && builds_len != 0)) {
-        return false;
-    }
-
-    decl->value.builds.data = builds;
-    decl->value.builds.len = builds_len;
-    decl->is_bound = true;
 
     return true;
 }

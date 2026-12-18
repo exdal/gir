@@ -140,7 +140,8 @@ gir_vulkan_aspect(GirFormat format) {
     case GIR_FORMAT_D24_PLUS:
     case GIR_FORMAT_D32_FLOAT: return VK_IMAGE_ASPECT_DEPTH_BIT;
     case GIR_FORMAT_D24_PLUS_S8_UINT:
-    case GIR_FORMAT_D32_FLOAT_S8_UINT: return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    case GIR_FORMAT_D32_FLOAT_S8_UINT:
+        return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     case GIR_FORMAT_S8_UINT: return VK_IMAGE_ASPECT_STENCIL_BIT;
     default:;
     }
@@ -155,8 +156,10 @@ gir_vulkan_buffer_usage(const GirVulkanContext *context, GirBufferUsage usage) {
     flags |= (usage & GIR_BUFFER_USAGE_TRANSFER_DST) ? VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0;
     flags |= (usage & GIR_BUFFER_USAGE_UNIFORM) ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0;
     flags |= (usage & GIR_BUFFER_USAGE_STORAGE) ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0;
-    flags |= (usage & GIR_BUFFER_USAGE_UNIFORM_TEXEL) ? VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT : 0;
-    flags |= (usage & GIR_BUFFER_USAGE_STORAGE_TEXEL) ? VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT : 0;
+    flags |=
+        (usage & GIR_BUFFER_USAGE_UNIFORM_TEXEL) ? VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT : 0;
+    flags |=
+        (usage & GIR_BUFFER_USAGE_STORAGE_TEXEL) ? VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT : 0;
     flags |= (usage & GIR_BUFFER_USAGE_INDEX) ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : 0;
     flags |= (usage & GIR_BUFFER_USAGE_VERTEX) ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT : 0;
     flags |= (usage & GIR_BUFFER_USAGE_INDIRECT) ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT : 0;
@@ -348,7 +351,7 @@ static const GirVulkanAccessMapping gir_vulkan_access_mappings[] = {
 };
 
 #define GIR_VULKAN_ACCESS_MAPPINGS_LEN                                                             \
-    (sizeof gir_vulkan_access_mappings / sizeof gir_vulkan_access_mappings[0])
+    (sizeof(gir_vulkan_access_mappings) / sizeof(gir_vulkan_access_mappings[0]))
 
 VkPipelineStageFlags2
 gir_vulkan_stages(GirAccess access) {

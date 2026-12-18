@@ -21,6 +21,7 @@ gir_write_is_sound(
             write->set,
             write->binding
         );
+
         return false;
     }
 
@@ -33,6 +34,7 @@ gir_write_is_sound(
             write->set,
             write->binding
         );
+
         return false;
     }
 
@@ -45,6 +47,7 @@ gir_write_is_sound(
                 write->set,
                 write->binding
             );
+
             return false;
         }
     }
@@ -58,6 +61,7 @@ gir_write_is_sound(
             write->set,
             write->binding
         );
+
         return false;
     }
 
@@ -68,6 +72,7 @@ gir_write_is_sound(
             write->set,
             write->binding
         );
+
         return false;
     }
 
@@ -80,6 +85,7 @@ gir_write_is_sound(
             write->set,
             write->binding
         );
+
         return false;
     }
 
@@ -92,6 +98,7 @@ gir_write_is_sound(
             write->set,
             write->binding
         );
+
         return false;
     }
 
@@ -259,15 +266,8 @@ gir_program_analyze(
         }
 
         const GIR_BOOL is_opaque = ir->kind == GIR_IR_CALL_OPAQUE;
-        const GIR_BOOL is_consumed = gir_consume_descriptors(
-            program,
-            module,
-            id,
-            &written,
-            *pipeline,
-            is_opaque,
-            pipelines
-        );
+        const GIR_BOOL is_consumed =
+            gir_consume_descriptors(program, module, id, &written, *pipeline, is_opaque, pipelines);
         if (!is_consumed) {
             is_failed = true;
         }

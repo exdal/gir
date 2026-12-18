@@ -27,25 +27,27 @@
 #define GIR_ALIGNOF(T)                     _Alignof(T)
 #endif
 
-#if defined(__SIZE_TYPE__)
-#define GIR_SIZE_TYPE __SIZE_TYPE__
-#elif defined(_WIN64)
-#define GIR_SIZE_TYPE unsigned long long
-#elif defined(__LP64__) || defined(_LP64)
-#define GIR_SIZE_TYPE unsigned long
+#if defined(__cplusplus)
+#define GIR_EXTERN_C_BEGIN extern "C" {
+#define GIR_EXTERN_C_END   }
 #else
-#define GIR_SIZE_TYPE unsigned int
+#define GIR_EXTERN_C_BEGIN
+#define GIR_EXTERN_C_END
 #endif
 
-typedef signed char i8;
-typedef signed short i16;
-typedef signed int i32;
-typedef signed long long i64;
-typedef unsigned char u8;
-typedef unsigned short u16;
-typedef unsigned int u32;
-typedef unsigned long long u64;
-typedef GIR_SIZE_TYPE usize;
+#include <stddef.h>
+#include <stdint.h>
+
+// the fixed width types, so a C++ includer's own aliases of them name the same types
+typedef int8_t i8;
+typedef int16_t i16;
+typedef int32_t i32;
+typedef int64_t i64;
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef size_t usize;
 typedef float f32;
 typedef double f64;
 
@@ -56,7 +58,9 @@ typedef double f64;
 #define GIR_MB(n) (((u64)(n)) << 20)
 #define GIR_GB(n) (((u64)(n)) << 30)
 
+GIR_EXTERN_C_BEGIN
 void gir_assert_fail(const char *condition, const char *file, i32 line);
+GIR_EXTERN_C_END
 
 #if defined(NDEBUG)
 #define GIR_ASSERT(condition) ((void)0)

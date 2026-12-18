@@ -28,7 +28,7 @@ void *gir_array_clone(Arena *arena, const void *data, u32 len, usize elem_size);
                                            (array)->len,                                           \
                                            &(array)->cap,                                          \
                                            (min_cap),                                              \
-                                           sizeof *(array)->data                                   \
+                                           sizeof(*(array)->data)                                  \
                                        ))                                                          \
                               : (void)0)
 
@@ -36,7 +36,7 @@ void *gir_array_clone(Arena *arena, const void *data, u32 len, usize elem_size);
     (gir_array_reserve((arena), (array), (array)->len + 1), (array)->data[(array)->len++] = (value))
 
 #define gir_array_copy(arena, dst, src)                                                            \
-    ((dst)->data = gir_array_clone((arena), (src)->data, (src)->len, sizeof *(src)->data),         \
+    ((dst)->data = gir_array_clone((arena), (src)->data, (src)->len, sizeof(*(src)->data)),        \
      (dst)->len = (src)->len,                                                                      \
      (dst)->cap = (src)->len)
 

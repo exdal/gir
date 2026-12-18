@@ -152,21 +152,13 @@ position_of(const GirProgram *program, GirValueId id) {
     return ~(usize)0;
 }
 
-static u32
-constant_u32(const GirModule *module, GirValueId id) {
-    const GirIR *ir = gir_module_get(module, id);
-    CHECK(ir->kind == GIR_IR_CONST && ir->constant.kind == GIR_CONST_U32);
-
-    return ir->constant.u32;
-}
-
 static GirValueId
 render_one(GirModule *module, GirValueId target, GirPipelineId pipeline) {
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, pipeline);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     return end;
@@ -182,7 +174,7 @@ test_rendering_pass_chain(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_with_name(module, "main");
     gir_bind_graphics_pipeline(module, 3);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -205,7 +197,7 @@ test_rendering_pass_chain(void) {
     const GirBeginRendering *rendering = &gir_module_get(module, begin)->begin_rendering;
     CHECK(rendering->attachments_len == 1 && rendering->attachments[0].resource == target);
     CHECK(rendering->layer_count == 1 && rendering->view_mask == 0);
-    CHECK(rendering->render_area == GIR_INVALID_VALUE && rendering->name != GIR_INVALID_VALUE);
+    CHECK(!rendering->has_render_area && strcmp(rendering->name, "main") == 0);
     CHECK(
         gir_module_resolve_access(module, rendering->attachments[0].access) == GIR_ACCESS_COLOR_RW
     );
@@ -224,10 +216,10 @@ test_rendering_pass_chain(void) {
     CHECK(recorded->context.state.blend.len == 1);
     CHECK(recorded->context.state.blend.data[0].is_blend_enabled == false);
     CHECK(recorded->context.state.blend.data[0].write_mask == GIR_COLOR_COMPONENT_ALL);
-    CHECK(constant_u32(module, recorded->vertex_count) == 3);
-    CHECK(constant_u32(module, recorded->instance_count) == 1);
-    CHECK(constant_u32(module, recorded->first_vertex) == 0);
-    CHECK(constant_u32(module, recorded->first_instance) == 0);
+    CHECK(recorded->vertex_count == 3);
+    CHECK(recorded->instance_count == 1);
+    CHECK(recorded->first_vertex == 0);
+    CHECK(recorded->first_instance == 0);
 
     gir_program_free(program);
     gir_module_free(module);
@@ -242,21 +234,20 @@ test_compute_pass_chain(void) {
     GirValueId end;
     gir_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 1);
-    gir_dispatch(module, GIR_COUNT(4), GIR_COUNT(2), GIR_COUNT(1));
+    gir_dispatch(module, 4, 2, 1);
     gir_end_compute(module, &end);
 
     GirProgram *program = compile(module, end);
     const GirIR *begin = nth(module, program, GIR_IR_BEGIN_COMPUTE, 0);
     const GirIR *dispatch = nth(module, program, GIR_IR_DISPATCH, 0);
     CHECK(begin->begin_compute.domain == GIR_DOMAIN_GRAPHICS);
-    CHECK(begin->begin_compute.name == GIR_INVALID_VALUE);
+    CHECK(begin->begin_compute.name == GIR_NULLPTR);
     CHECK(dispatch->dispatch.pipeline == 1);
     CHECK(dispatch->dispatch.size.kind == GIR_DISPATCH_SIZE_GROUPS);
-    CHECK(constant_u32(module, dispatch->dispatch.size.x) == 4);
-    CHECK(constant_u32(module, dispatch->dispatch.size.y) == 2);
-    CHECK(constant_u32(module, dispatch->dispatch.size.z) == 1);
+    CHECK(dispatch->dispatch.size.x == 4);
+    CHECK(dispatch->dispatch.size.y == 2);
+    CHECK(dispatch->dispatch.size.z == 1);
     CHECK(dispatch->dispatch.size.resource == GIR_INVALID_VALUE);
-    CHECK(dispatch->dispatch.size.scale[0] == 1.0f && dispatch->dispatch.size.scale[2] == 1.0f);
     CHECK(count_kind(module, program, GIR_IR_END_COMPUTE) == 1);
     CHECK(count_kind(module, program, GIR_IR_PASS_RESULT) == 1);
 
@@ -313,7 +304,7 @@ test_pass_domain(void) {
         GIR_DOMAIN_COMPUTE | GIR_DOMAIN_TRANSFER,
         GIR_DOMAIN_GRAPHICS | GIR_DOMAIN_COMPUTE,
     };
-    for (usize i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+    for (usize i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         CHECK(compute_pass_on(invalid[i]) == GIR_DOMAIN_GRAPHICS);
     }
 
@@ -330,7 +321,7 @@ test_pass_domain(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_with_domain(module, GIR_DOMAIN_COMPUTE);
     gir_bind_graphics_pipeline(module, 3);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
     GirProgram *program = compile(module, end);
     CHECK(count_kind(module, program, GIR_IR_BEGIN_RENDERING) == 1);
@@ -341,8 +332,8 @@ test_pass_domain(void) {
 static void
 test_misuse_drops_operations(void) {
     GirModule *module = gir_module_new();
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
+    gir_dispatch(module, 1, 1, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_set_primitive_topology(module, GIR_PRIMITIVE_TOPOLOGY_LINE_LIST);
     gir_push_constant_bytes(module, 0, 4, &(u32){1});
@@ -360,8 +351,8 @@ test_misuse_drops_operations(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -384,7 +375,7 @@ test_opening_over_a_pass_closes_it(void) {
 
     const GirValueId update = gir_update_buffer(module, buffer, 4, &(u32){1}, 0);
     CHECK(!module->pass.is_open);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
 
     GirProgram *program = compile(module, update);
     CHECK(count_kind(module, program, GIR_IR_DRAW) == 0);
@@ -410,7 +401,7 @@ test_indexed_draw_range(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 4);
     gir_set_primitive_topology(module, GIR_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
-    gir_draw_indexed_range(module, GIR_COUNT(12), GIR_COUNT(2), GIR_COUNT(3), -7, GIR_COUNT(5));
+    gir_draw_indexed_range(module, 12, 2, 3, -7, 5);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -418,11 +409,11 @@ test_indexed_draw_range(void) {
     const GirDrawIndexed *draw = &nth(module, program, GIR_IR_DRAW_INDEXED, 0)->draw_indexed;
     CHECK(draw->context.pipeline == 4);
     CHECK(draw->context.state.topology == GIR_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
-    CHECK(constant_u32(module, draw->index_count) == 12);
-    CHECK(constant_u32(module, draw->instance_count) == 2);
-    CHECK(constant_u32(module, draw->first_index) == 3);
-    CHECK(gir_module_get(module, draw->vertex_offset)->constant.i32 == -7);
-    CHECK(constant_u32(module, draw->first_instance) == 5);
+    CHECK(draw->index_count == 12);
+    CHECK(draw->instance_count == 2);
+    CHECK(draw->first_index == 3);
+    CHECK(draw->vertex_offset == -7);
+    CHECK(draw->first_instance == 5);
     gir_program_free(program);
     gir_module_free(module);
 }
@@ -437,15 +428,15 @@ test_state_is_kept_between_pipelines_and_reset_by_a_pass(void) {
     gir_begin_rendering(module, first_attachments, 1);
     gir_set_primitive_topology(module, GIR_PRIMITIVE_TOPOLOGY_LINE_LIST);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_bind_graphics_pipeline(module, 1);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &first);
 
     const GirResourceAccess second_attachments[] = {{first, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
     gir_begin_rendering(module, second_attachments, 1);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -482,10 +473,10 @@ test_viewport_values(void) {
         gir_bind_graphics_pipeline(module, 0);
         gir_set_dynamic_state(module, cases[i]);
         gir_set_viewport_rect(module, 0, &half);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         const GirRect2DSpec framebuffer = gir_rect2d_framebuffer();
         gir_set_viewport_rect(module, 0, &framebuffer);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         gir_end_rendering(module, &end);
 
         GirProgram *program = compile(module, end);
@@ -493,7 +484,9 @@ test_viewport_values(void) {
         const GirDraw *first = &nth(module, program, GIR_IR_DRAW, 0)->draw;
         const GirDraw *second = &nth(module, program, GIR_IR_DRAW, 1)->draw;
         const GirIR *begin = nth(module, program, GIR_IR_BEGIN_RENDERING, 0);
-        CHECK(begin->begin_rendering.render_area != GIR_INVALID_VALUE);
+        CHECK(begin->begin_rendering.has_render_area);
+        CHECK(begin->begin_rendering.render_area.width == 40);
+        CHECK(begin->begin_rendering.render_area.height == 20);
         if (cases[i] == GIR_DYNAMIC_STATE_NONE) {
             CHECK(!gir_pipeline_state_equal(&first->context.state, &second->context.state));
             CHECK(first->context.state.viewports.len == 1);
@@ -523,24 +516,24 @@ test_push_constants(void) {
     GirModule *module = gir_module_new();
     const GirImageInfo info = untyped_info();
     const GirValueId target = gir_transient_image(module, &info);
-    const GirValueId block = gir_declare_bytes_var(module, "uniform", 16);
+    const u8 block[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
     GirValueId first;
     gir_begin_rendering(module, attachments, 1);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_push_constant_bytes(module, 0, sizeof(u32), &(u32){17});
     gir_bind_graphics_pipeline(module, 2);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &first);
 
     const GirResourceAccess next_attachments[] = {{first, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
     gir_begin_rendering(module, next_attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_push_constants_from(module, block);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_push_constant_bytes(module, 0, sizeof(block), block);
+    gir_draw(module, 3, 1);
     gir_push_constant_bytes(module, 0, sizeof(u32), &(u32){11});
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -551,41 +544,24 @@ test_push_constants(void) {
     }
 
     CHECK(draws[0]->context.dynamic.push_constants.data.len == 0);
-    CHECK(draws[0]->context.dynamic.push_constants.variables.len == 0);
     CHECK(draws[1]->context.dynamic.push_constants.data.len == sizeof(u32));
     u32 pushed = 0;
-    memcpy(&pushed, draws[1]->context.dynamic.push_constants.data.data, sizeof pushed);
+    memcpy(&pushed, draws[1]->context.dynamic.push_constants.data.data, sizeof(pushed));
     CHECK(pushed == 17);
 
-    CHECK(draws[2]->context.dynamic.push_constants.variables.len == 1);
-    const GirPushVariable variable = draws[2]->context.dynamic.push_constants.variables.data[0];
-    CHECK(variable.offset == 0 && variable.size == 16 && variable.source == block);
-    CHECK(draws[3]->context.dynamic.push_constants.variables.len == 0);
-    CHECK(draws[3]->context.dynamic.push_constants.data.len == sizeof(u32));
+    CHECK(draws[2]->context.dynamic.push_constants.data.len == sizeof(block));
+    CHECK(memcmp(draws[2]->context.dynamic.push_constants.data.data, block, sizeof(block)) == 0);
+    CHECK(draws[3]->context.dynamic.push_constants.data.len == sizeof(block));
+    memcpy(&pushed, draws[3]->context.dynamic.push_constants.data.data, sizeof(pushed));
+    CHECK(pushed == 11);
+    CHECK(
+        memcmp(
+            draws[3]->context.dynamic.push_constants.data.data + sizeof(u32),
+            block + sizeof(u32),
+            sizeof(block) - sizeof(u32)
+        ) == 0
+    );
 
-    gir_program_free(program);
-    gir_module_free(module);
-}
-
-static void
-test_push_constants_from_a_wrong_variable_is_dropped(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId extent =
-        gir_declare_extent_3d_var(module, "extent", &(GirExtent3D){64, 32, 1});
-    const GirImageInfo info = untyped_info();
-    const GirValueId target = gir_transient_image(module, &info);
-    const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
-    gir_begin_rendering(module, attachments, 1);
-    gir_push_constants_from(module, extent);
-    gir_push_constants_from(module, 9999);
-    gir_push_constant_address(module, 0, target);
-    GirValueId end;
-    gir_end_rendering(module, &end);
-
-    GirProgram *program = compile(module, end);
-    CHECK(count_kind(module, program, GIR_IR_SET_STATE) == 1);
-    const GirIR *state = nth(module, program, GIR_IR_SET_STATE, 0);
-    CHECK(state->set_state.change.kind == GIR_STATE_PUSH_ADDRESS);
     gir_program_free(program);
     gir_module_free(module);
 }
@@ -622,23 +598,21 @@ test_scaled_dispatch_sizes(void) {
     const GirDispatchSize *pixels = &nth(module, program, GIR_IR_DISPATCH, 0)->dispatch.size;
     const GirDispatchSize *elements = &nth(module, program, GIR_IR_DISPATCH, 1)->dispatch.size;
     CHECK(pixels->kind == GIR_DISPATCH_SIZE_INVOCATIONS);
-    CHECK(constant_u32(module, pixels->x) == 33);
-    CHECK(constant_u32(module, pixels->y) == 66);
-    CHECK(constant_u32(module, pixels->z) == 1);
+    CHECK(pixels->x == 33);
+    CHECK(pixels->y == 66);
+    CHECK(pixels->z == 1);
     CHECK(elements->kind == GIR_DISPATCH_SIZE_INVOCATIONS);
-    CHECK(constant_u32(module, elements->x) == 120);
-    CHECK(constant_u32(module, elements->y) == 1);
+    CHECK(elements->x == 120);
+    CHECK(elements->y == 1);
     gir_program_free(program);
     gir_module_free(module);
 }
 
 static void
-test_runtime_sized_image(void) {
+test_per_pixel_dispatch_of_a_sized_image(void) {
     GirModule *module = gir_module_new();
-    const GirValueId extent =
-        gir_declare_extent_3d_var(module, "extent", &(GirExtent3D){64, 32, 1});
     const GirImageInfo info = untyped_info();
-    const GirValueId target = gir_transient_image_sized(module, &info, extent);
+    const GirValueId target = gir_transient_image(module, &info);
     const GirResourceAccess compute_attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
     GirValueId written;
     gir_begin_compute(module, compute_attachments, 1);
@@ -651,7 +625,7 @@ test_runtime_sized_image(void) {
     gir_begin_rendering(module, rendering_attachments, 1);
     gir_bind_graphics_pipeline(module, 1);
     gir_set_dynamic_state(module, GIR_DYNAMIC_STATE_NONE);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -659,12 +633,48 @@ test_runtime_sized_image(void) {
     const GirDispatch *dispatch = &nth(module, program, GIR_IR_DISPATCH, 0)->dispatch;
     CHECK(draw->context.state.rendering.color_formats.len == 1);
     CHECK(draw->context.state.rendering.color_formats.data[0] == FORMAT);
-    CHECK(
-        (draw->context.state.dynamic & (GIR_DYNAMIC_STATE_VIEWPORT | GIR_DYNAMIC_STATE_SCISSOR)) ==
-        (GIR_DYNAMIC_STATE_VIEWPORT | GIR_DYNAMIC_STATE_SCISSOR)
-    );
-    CHECK(dispatch->size.kind == GIR_DISPATCH_SIZE_INVOCATIONS_PER_PIXEL);
-    CHECK(dispatch->size.resource == target);
+    CHECK(draw->context.state.viewports.len == 1);
+    CHECK(draw->context.state.viewports.data[0].width == 64.0f);
+    CHECK(draw->context.state.viewports.data[0].height == 32.0f);
+    CHECK(dispatch->size.kind == GIR_DISPATCH_SIZE_INVOCATIONS);
+    CHECK(dispatch->size.x == 64);
+    CHECK(dispatch->size.y == 32);
+    CHECK(dispatch->size.z == 1);
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_per_pixel_dispatch_of_a_mip_and_a_swapchain_image(void) {
+    GirModule *module = gir_module_new();
+    GirImageInfo info = untyped_info();
+    info.mip_levels = 3;
+    const GirValueId image = gir_transient_image(module, &info);
+    const GirValueId mip = gir_mip(module, image, 2);
+    const GirExternalSwapchain swapchain = {.handle = 7};
+    const GirValueId backbuffer =
+        gir_acquire_next_image(module, &swapchain, FORMAT, GIR_SAMPLES_1, &(GirExtent2D){800, 600});
+    const GirResourceAccess attachments[] = {
+        {mip, GIR_ACCESS_COMPUTE_WRITE},
+        {backbuffer, GIR_ACCESS_COMPUTE_WRITE},
+    };
+    GirValueId roots[2];
+    gir_begin_compute(module, attachments, 2);
+    gir_bind_compute_pipeline(module, 0);
+    gir_dispatch_invocations_per_pixel(module, mip, (f32[3]){1.0f, 1.0f, 1.0f});
+    gir_dispatch_invocations_per_pixel(module, backbuffer, (f32[3]){0.5f, 0.5f, 1.0f});
+    gir_end_compute(module, roots);
+
+    GirProgram *program = compile_with(module, GIR_NULLPTR, 2, roots);
+    CHECK(count_kind(module, program, GIR_IR_DISPATCH) == 2);
+    const GirDispatchSize *of_mip = &nth(module, program, GIR_IR_DISPATCH, 0)->dispatch.size;
+    const GirDispatchSize *of_backbuffer = &nth(module, program, GIR_IR_DISPATCH, 1)->dispatch.size;
+    CHECK(of_mip->x == 16);
+    CHECK(of_mip->y == 8);
+    CHECK(of_mip->z == 1);
+    CHECK(of_backbuffer->x == 400);
+    CHECK(of_backbuffer->y == 300);
+    CHECK(of_backbuffer->z == 1);
     gir_program_free(program);
     gir_module_free(module);
 }
@@ -682,12 +692,12 @@ test_indirect_draws(void) {
         gir_begin_rendering(module, attachments, 1);
         gir_bind_graphics_pipeline(module, 3);
         if (is_indexed) {
-            gir_draw_indexed_indirect_count(module, commands, 32, counts, 4, GIR_COUNT(8), 20);
+            gir_draw_indexed_indirect_count(module, commands, 32, counts, 4, 8, 20);
         } else {
-            gir_draw_indirect_count(module, commands, 32, counts, 4, GIR_COUNT(8), 16);
+            gir_draw_indirect_count(module, commands, 32, counts, 4, 8, 16);
         }
 
-        gir_draw_indirect(module, commands, GIR_COUNT(1), 0, GIR_DRAW_INDIRECT_STRIDE);
+        gir_draw_indirect(module, commands, 1, 0, GIR_DRAW_INDIRECT_STRIDE);
         gir_end_rendering(module, &end);
 
         GirProgram *program = compile(module, end);
@@ -698,14 +708,14 @@ test_indirect_draws(void) {
         CHECK(counted->is_indexed == (GIR_BOOL)is_indexed);
         CHECK(counted->buffer == commands && counted->offset == 32);
         CHECK(counted->stride == (is_indexed ? 20u : 16u));
-        CHECK(counted->count.fixed == GIR_INVALID_VALUE);
+        CHECK(counted->count.fixed == 0);
         CHECK(counted->count.buffer == counts && counted->count.offset == 4);
-        CHECK(constant_u32(module, counted->count.max) == 8);
+        CHECK(counted->count.max == 8);
 
         const GirIR *fixed_ir = nth(module, program, GIR_IR_DRAW_INDIRECT, 1);
         const GirDrawIndirect *fixed = &fixed_ir->draw_indirect;
-        CHECK(constant_u32(module, fixed->count.fixed) == 1);
-        CHECK(fixed->count.buffer == GIR_INVALID_VALUE && fixed->count.max == GIR_INVALID_VALUE);
+        CHECK(fixed->count.fixed == 1);
+        CHECK(fixed->count.buffer == GIR_INVALID_VALUE && fixed->count.max == 0);
 
         GirResourceEffect effect;
         u32 cursor = 0;
@@ -732,11 +742,11 @@ test_indirect_with_wrong_resource_is_dropped(void) {
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
-    gir_draw_indirect(module, target, GIR_COUNT(1), 0, 16);
-    gir_draw_indexed_indirect(module, target, GIR_COUNT(1), 0, 20);
-    gir_draw_indirect_count(module, buffer, 0, target, 0, GIR_COUNT(1), 16);
-    gir_draw_mesh_tasks_indirect(module, target, GIR_COUNT(1), 0, 12);
-    gir_draw_mesh_tasks_indirect_count(module, buffer, 0, target, 0, GIR_COUNT(1), 12);
+    gir_draw_indirect(module, target, 1, 0, 16);
+    gir_draw_indexed_indirect(module, target, 1, 0, 20);
+    gir_draw_indirect_count(module, buffer, 0, target, 0, 1, 16);
+    gir_draw_mesh_tasks_indirect(module, target, 1, 0, 12);
+    gir_draw_mesh_tasks_indirect_count(module, buffer, 0, target, 0, 1, 12);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -757,34 +767,28 @@ test_mesh_task_draws(void) {
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 5);
-    gir_draw_mesh_tasks(module, GIR_COUNT(4), GIR_COUNT(2), GIR_COUNT(1));
-    gir_draw_mesh_tasks_indirect(
-        module,
-        buffer,
-        GIR_COUNT(2),
-        8,
-        GIR_DRAW_MESH_TASKS_INDIRECT_STRIDE
-    );
-    gir_draw_mesh_tasks_indirect_count(module, buffer, 0, counts, 16, GIR_COUNT(3), 12);
+    gir_draw_mesh_tasks(module, 4, 2, 1);
+    gir_draw_mesh_tasks_indirect(module, buffer, 2, 8, GIR_DRAW_MESH_TASKS_INDIRECT_STRIDE);
+    gir_draw_mesh_tasks_indirect_count(module, buffer, 0, counts, 16, 3, 12);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
     const GirDrawMeshTasks *direct =
         &nth(module, program, GIR_IR_DRAW_MESH_TASKS, 0)->draw_mesh_tasks;
     CHECK(direct->context.pipeline == 5);
-    CHECK(constant_u32(module, direct->x) == 4);
-    CHECK(constant_u32(module, direct->y) == 2);
-    CHECK(constant_u32(module, direct->z) == 1);
+    CHECK(direct->x == 4);
+    CHECK(direct->y == 2);
+    CHECK(direct->z == 1);
 
     CHECK(count_kind(module, program, GIR_IR_DRAW_MESH_TASKS_INDIRECT) == 2);
     const GirDrawMeshTasksIndirect *fixed =
         &nth(module, program, GIR_IR_DRAW_MESH_TASKS_INDIRECT, 0)->draw_mesh_tasks_indirect;
     CHECK(fixed->buffer == buffer && fixed->offset == 8 && fixed->stride == 12);
-    CHECK(constant_u32(module, fixed->count.fixed) == 2);
+    CHECK(fixed->count.fixed == 2);
     const GirDrawMeshTasksIndirect *counted =
         &nth(module, program, GIR_IR_DRAW_MESH_TASKS_INDIRECT, 1)->draw_mesh_tasks_indirect;
     CHECK(counted->count.buffer == counts && counted->count.offset == 16);
-    CHECK(constant_u32(module, counted->count.max) == 3);
+    CHECK(counted->count.max == 3);
     gir_program_free(program);
     gir_module_free(module);
 }
@@ -800,9 +804,9 @@ test_specialization(void) {
     gir_begin_compute(module, attachments, 1);
     gir_specialize(module, 3, &eight);
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_specialize(module, 3, &sixteen);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -859,7 +863,7 @@ test_attachments_merge_and_arrays(void) {
     GirValueId results[3];
     gir_begin_rendering(module, merged, 3);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, results);
 
     GirProgram *program = compile_with(module, GIR_NULLPTR, 3, results);
@@ -892,7 +896,7 @@ test_attachments_merge_and_arrays(void) {
     GirValueId end[2];
     gir_begin_rendering(arrays, attachments, 2);
     gir_bind_graphics_pipeline(arrays, 0);
-    gir_draw(arrays, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(arrays, 3, 1);
     gir_end_rendering(arrays, end);
 
     program = compile_with(arrays, GIR_NULLPTR, 2, end);
@@ -918,7 +922,7 @@ test_attachments_merge_and_arrays(void) {
     const GirResourceAccess color_attachments[] = {{targets, GIR_ACCESS_COLOR_RW}};
     GirValueId color_end;
     gir_begin_rendering(colors, color_attachments, 1);
-    gir_draw(colors, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(colors, 3, 1);
     gir_end_rendering(colors, &color_end);
     program = compile(colors, color_end);
     const GirDraw *both = &nth(colors, program, GIR_IR_DRAW, 0)->draw;
@@ -950,7 +954,7 @@ test_depth_attachment(void) {
             GirDepthState
         ){.is_test_enabled = true, .is_write_enabled = true, .compare_op = GIR_COMPARE_OP_LESS}
     );
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, end);
 
     GirProgram *program = compile_with(module, GIR_NULLPTR, 2, end);
@@ -970,7 +974,7 @@ test_depth_attachment(void) {
     gir_begin_rendering(module, color_only, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_set_depth(module, &(GirDepthState){.is_test_enabled = true, .is_write_enabled = true});
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &only_end);
     program = compile(module, only_end);
     const GirDraw *without_depth = &nth(module, program, GIR_IR_DRAW, 0)->draw;
@@ -1000,9 +1004,9 @@ test_state_setters(void) {
     gir_set_rasterization(module, &(GirRasterizationState){.cull_mode = GIR_CULL_MODE_BACK});
     const GirRect2DSpec framebuffer = gir_rect2d_framebuffer();
     gir_set_scissor(module, 0, &framebuffer);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_broadcast_color_blend_preset(module, GIR_BLEND_PRESET_ADDITIVE);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, end);
 
     GirProgram *program = compile_with(module, GIR_NULLPTR, 2, end);
@@ -1041,7 +1045,7 @@ test_vertex_and_index_buffers(void) {
     gir_bind_vertex_buffers(module, 1, 2, buffers, offsets);
     gir_bind_vertex_buffer(module, 0, vertices, 8);
     gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U16, 4);
-    gir_draw_indexed(module, GIR_COUNT(6), GIR_COUNT(1));
+    gir_draw_indexed(module, 6, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -1050,7 +1054,7 @@ test_vertex_and_index_buffers(void) {
     const GirBindVertexBuffers *bound = &vertex_ir->bind_vertex_buffers;
     CHECK(bound->first_binding == 1);
     CHECK(gir_module_get(module, bound->buffers)->array.elements_len == 2);
-    CHECK(gir_module_get(module, bound->offsets)->array.elements_len == 2);
+    CHECK(bound->offsets[0] == 0 && bound->offsets[1] == 16);
     CHECK(gir_module_get(module, bound->buffers)->array.elements[1] == uvs);
 
     const GirResourceEffect expected_vertex = {
@@ -1160,7 +1164,7 @@ descriptor_scene_end(GirModule *module, GirValueId image_or_buffer, GIR_BOOL is_
         gir_bind_image(module, 0, 0, image_or_buffer);
     }
 
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     return end;
@@ -1178,7 +1182,7 @@ test_descriptor_kinds_must_match_the_reflected_type(void) {
         {GIR_DESCRIPTOR_TYPE_UNIFORM_BUFFER, false},
         {GIR_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, false},
     };
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    for (usize i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId image = gir_transient_image(module, &info);
@@ -1259,7 +1263,7 @@ test_descriptor_naming_the_wrong_resource_fails_analysis(void) {
         }
     );
     GirValueId end;
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     const Declared declared = declared_one(
@@ -1300,7 +1304,7 @@ test_null_samplers_and_invalid_ranges_are_rejected(void) {
         }
 
         GirValueId end;
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         gir_end_rendering(module, &end);
         const GirDescriptorType type = scenario == 0   ? GIR_DESCRIPTOR_TYPE_SAMPLER
                                        : scenario == 3 ? GIR_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
@@ -1321,7 +1325,7 @@ test_null_samplers_and_invalid_ranges_are_rejected(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_bind_buffer_range(module, 0, 0, buffer, ~(u64)0 - 4, GIR_WHOLE_SIZE);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
     const Declared declared = declared_one(
         0,
@@ -1363,7 +1367,7 @@ test_descriptor_writes_do_not_carry_into_the_next_region(void) {
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     const Declared declared = declared_fragment(0, 0, GIR_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
@@ -1430,7 +1434,7 @@ test_bindless_sets(void) {
         }
 
         GirValueId end;
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         gir_end_rendering(module, &end);
         Declared declared = declared_fragment(1, 0, GIR_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
         declared.has_bindless = true;
@@ -1477,14 +1481,14 @@ test_changing_descriptor_types_requires_a_rebind(void) {
         gir_begin_compute(module, attachments, 1);
         gir_bind_compute_pipeline(module, 0);
         gir_bind_buffer(module, 0, 0, buffer);
-        gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+        gir_dispatch(module, 1, 1, 1);
         gir_bind_compute_pipeline(module, 1);
         if (is_rebound) {
             gir_bind_buffer(module, 0, 0, buffer);
         }
 
         GirValueId end;
-        gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+        gir_dispatch(module, 1, 1, 1);
         gir_end_compute(module, &end);
 
         ChangingBindings changing = {
@@ -1562,44 +1566,58 @@ count_calls(void *user, GirRecorder *recorder) {
 }
 
 static void
-test_callback_is_declared_with_its_body(void) {
+noop_callback(void *user, GirRecorder *recorder) {
+    (void)user;
+    (void)recorder;
+}
+
+static void
+test_callback_records_its_function_and_user(void) {
     GirModule *module = gir_module_new();
     u32 calls = 0;
-    const GirValueId body = gir_declare_callback_var_with(module, "body", count_calls, &calls);
-    const GirValueId unset = gir_declare_callback_var(module, "unset");
     const GirValueId target = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
     GirValueId end;
     gir_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 3);
-    gir_record_from(module, body);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_record(module, count_calls, &calls, 0);
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, &end);
 
     GirProgram *program = compile(module, end);
     CHECK(count_kind(module, program, GIR_IR_CALL_OPAQUE) == 1);
-    CHECK(count_kind(module, program, GIR_IR_VARIABLE) == 1);
     const GirValueId call = nth_id(module, program, GIR_IR_CALL_OPAQUE, 0);
     const GirCallOpaque *opaque = &gir_module_get(module, call)->call_opaque;
-    CHECK(opaque->body == body);
+    CHECK(opaque->fn == count_calls && opaque->user == &calls);
     CHECK(opaque->context.pipeline == 3);
-    CHECK(position_of(program, body) < position_of(program, call));
-    CHECK(position_of(program, unset) == ~(usize)0);
     CHECK(
         gir_module_get(module, nth_id(module, program, GIR_IR_DISPATCH, 0))->dispatch.pass == call
     );
 
-    const GirVariableDecl *declared =
-        &module->variables.data[gir_module_get(module, body)->variable.slot];
-    CHECK(declared->kind.tag == GIR_VARIABLE_TAG_CALLBACK);
-    CHECK(declared->value.callback.fn == count_calls && declared->value.callback.user == &calls);
-    declared->value.callback.fn(declared->value.callback.user, GIR_NULLPTR);
+    opaque->fn(opaque->user, GIR_NULLPTR);
     CHECK(calls == 1);
-    CHECK(
-        module->variables.data[gir_module_get(module, unset)->variable.slot].value.callback.fn ==
-        GIR_NULLPTR
-    );
 
+    gir_program_free(program);
+    gir_module_free(module);
+}
+
+static void
+test_callback_copies_its_user_data(void) {
+    GirModule *module = gir_module_new();
+    u32 payload = 41;
+    const GirValueId target = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
+    GirValueId end;
+    gir_begin_compute(module, attachments, 1);
+    gir_record(module, noop_callback, &payload, sizeof(payload));
+    gir_end_compute(module, &end);
+    payload = 0;
+
+    GirProgram *program = compile(module, end);
+    const GirCallOpaque *opaque = &nth(module, program, GIR_IR_CALL_OPAQUE, 0)->call_opaque;
+    CHECK(opaque->fn == noop_callback);
+    CHECK(opaque->user != GIR_NULLPTR && opaque->user != &payload);
+    CHECK(*(const u32 *)opaque->user == 41);
     gir_program_free(program);
     gir_module_free(module);
 }
@@ -1607,7 +1625,6 @@ test_callback_is_declared_with_its_body(void) {
 static void
 test_callback_in_a_rendering_pass_sees_the_draw_state(void) {
     GirModule *module = gir_module_new();
-    const GirValueId body = gir_declare_callback_var(module, "body");
     const GirImageInfo info = untyped_info();
     const GirValueId target = gir_transient_image(module, &info);
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
@@ -1615,7 +1632,7 @@ test_callback_in_a_rendering_pass_sees_the_draw_state(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 2);
     gir_set_primitive_topology(module, GIR_PRIMITIVE_TOPOLOGY_LINE_LIST);
-    gir_record_from(module, body);
+    gir_record(module, noop_callback, GIR_NULLPTR, 0);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -1633,9 +1650,8 @@ test_callback_in_a_rendering_pass_sees_the_draw_state(void) {
 static void
 test_callback_outside_a_pass_is_dropped(void) {
     GirModule *module = gir_module_new();
-    const GirValueId body = gir_declare_callback_var(module, "body");
     const usize before = module->instructions.len;
-    gir_record_from(module, body);
+    gir_record(module, noop_callback, GIR_NULLPTR, 0);
     CHECK(module->instructions.len == before);
     gir_module_free(module);
 }
@@ -1643,14 +1659,13 @@ test_callback_outside_a_pass_is_dropped(void) {
 static void
 test_callbacks_do_not_need_a_descriptor_layout(void) {
     GirModule *module = gir_module_new();
-    const GirValueId body = gir_declare_callback_var(module, "body");
     const GirImageInfo info = untyped_info();
     const GirValueId target = gir_transient_image(module, &info);
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_record_from(module, body);
+    gir_record(module, noop_callback, GIR_NULLPTR, 0);
     gir_end_rendering(module, &end);
 
     const Declared declared = {0};
@@ -1664,17 +1679,16 @@ test_callbacks_do_not_need_a_descriptor_layout(void) {
 static void
 test_trace_rays(void) {
     GirModule *module = gir_module_new();
-    const GirValueId width = gir_declare_u32_var(module, "width", 640);
     const GirValueId target = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
     const GirSpecValue eight = {.kind = GIR_SPEC_VALUE_U32, .u32 = 8};
     GirValueId end;
     gir_begin_compute(module, attachments, 1);
-    gir_trace_rays(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_trace_rays(module, 1, 1, 1);
     gir_specialize(module, 1, &eight);
     gir_push_constant_bytes(module, 0, sizeof(u32), &(u32){5});
     gir_bind_ray_tracing_pipeline(module, 6);
-    gir_trace_rays(module, GIR_COUNT_VALUE(width), GIR_COUNT(480), GIR_COUNT(1));
+    gir_trace_rays(module, 640, 480, 1);
     gir_end_compute(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -1689,19 +1703,15 @@ test_trace_rays(void) {
     const GirTraceRays *late = &nth(module, program, GIR_IR_TRACE_RAYS, 1)->trace_rays;
     CHECK(early->pipeline == GIR_INVALID_PIPELINE);
     CHECK(early->push_constants.data.len == 0);
-    CHECK(constant_u32(module, early->width) == 1);
+    CHECK(early->width == 1);
     CHECK(late->pipeline == 6);
-    CHECK(late->width == width);
-    CHECK(constant_u32(module, late->height) == 480);
-    CHECK(constant_u32(module, late->depth) == 1);
+    CHECK(late->width == 640);
+    CHECK(late->height == 480);
+    CHECK(late->depth == 1);
     CHECK(late->push_constants.data.len == sizeof(u32));
     GirSpecValue value;
     CHECK(gir_specialization_get(&late->specialization, 1, &value) && value.u32 == 8);
     CHECK(!gir_specialization_get(&early->specialization, 1, &value));
-    CHECK(
-        position_of(program, width) <
-        position_of(program, nth_id(module, program, GIR_IR_TRACE_RAYS, 1))
-    );
     gir_program_free(program);
     gir_module_free(module);
 }
@@ -1709,7 +1719,7 @@ test_trace_rays(void) {
 static void
 test_trace_rays_belongs_to_compute_passes(void) {
     GirModule *module = gir_module_new();
-    gir_trace_rays(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_trace_rays(module, 1, 1, 1);
     gir_bind_ray_tracing_pipeline(module, 0);
     for (u32 i = 0; i < module->instructions.len; i++) {
         const GirIRKind kind = module->instructions.data[i].kind;
@@ -1722,8 +1732,8 @@ test_trace_rays_belongs_to_compute_passes(void) {
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_ray_tracing_pipeline(module, 0);
-    gir_trace_rays(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_trace_rays(module, 1, 1, 1);
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -1736,8 +1746,8 @@ test_trace_rays_belongs_to_compute_passes(void) {
     const GirResourceAccess compute_attachments[] = {{buffer, GIR_ACCESS_COMPUTE_WRITE}};
     gir_begin_compute(module, compute_attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
-    gir_trace_rays(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
+    gir_trace_rays(module, 1, 1, 1);
     gir_end_compute(module, &end);
     program = compile(module, end);
     CHECK(count_kind(module, program, GIR_IR_TRACE_RAYS) == 1);
@@ -1756,7 +1766,7 @@ acceleration_structure_scene(
     gir_begin_compute(module, attachments, 1);
     gir_bind_ray_tracing_pipeline(module, 0);
     gir_bind_acceleration_structure(module, 0, 0, backing, structure);
-    gir_trace_rays(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_trace_rays(module, 1, 1, 1);
     gir_end_compute(module, &end);
 
     return end;
@@ -1772,7 +1782,7 @@ test_acceleration_structure_descriptors(void) {
         {GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER, false},
         {GIR_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false},
     };
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    for (usize i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         GirModule *module = gir_module_new();
         const GirValueId backing = gir_transient_buffer(module, &(GirBufferInfo){.size = 256});
         const GirExternalAccelerationStructure structure = {.handle = 3};
@@ -1845,9 +1855,9 @@ main(void) {
     test_state_is_kept_between_pipelines_and_reset_by_a_pass();
     test_viewport_values();
     test_push_constants();
-    test_push_constants_from_a_wrong_variable_is_dropped();
     test_scaled_dispatch_sizes();
-    test_runtime_sized_image();
+    test_per_pixel_dispatch_of_a_sized_image();
+    test_per_pixel_dispatch_of_a_mip_and_a_swapchain_image();
     test_indirect_draws();
     test_indirect_with_wrong_resource_is_dropped();
     test_mesh_task_draws();
@@ -1870,7 +1880,8 @@ main(void) {
     test_changing_descriptor_types_requires_a_rebind();
     test_descriptors_outside_a_pass_fail();
     test_compile_requires_every_pass_closed();
-    test_callback_is_declared_with_its_body();
+    test_callback_records_its_function_and_user();
+    test_callback_copies_its_user_data();
     test_callback_in_a_rendering_pass_sees_the_draw_state();
     test_callback_outside_a_pass_is_dropped();
     test_callbacks_do_not_need_a_descriptor_layout();

@@ -6,6 +6,8 @@
 #include "gir/gir_geom.h"
 #include "gir/gir_types.h"
 
+GIR_EXTERN_C_BEGIN
+
 typedef u32 GirPipelineId;
 
 #define GIR_INVALID_PIPELINE (~(GirPipelineId)0)
@@ -374,13 +376,6 @@ struct GirSpecEntry {
     GirSpecValue value;
 };
 
-// A draw or dispatch count that is either known now or held by a value when the program runs.
-typedef struct GirCount GirCount;
-struct GirCount {
-    GirValueId value;
-    u32 literal;
-};
-
 #define GIR_COLOR_BLEND_OFF                                                                        \
     ((GirColorBlendState){                                                                         \
         .src_color_factor = GIR_BLEND_FACTOR_ONE,                                                  \
@@ -388,7 +383,6 @@ struct GirCount {
         .write_mask = GIR_COLOR_COMPONENT_ALL,                                                     \
     })
 
-#define GIR_COUNT(n)        ((GirCount){GIR_INVALID_VALUE, (n)})
-#define GIR_COUNT_VALUE(id) ((GirCount){(id), 0})
+GIR_EXTERN_C_END
 
 #endif

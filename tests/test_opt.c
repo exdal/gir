@@ -163,7 +163,7 @@ draw_into(GirModule *module, GirValueId target) {
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     return end;
@@ -176,7 +176,7 @@ write_pass(GirModule *module, GirValueId target, GirValueId *begin) {
     gir_begin_compute(module, attachments, 1);
     *begin = module->pass.begin;
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, results);
 
     return results[0];
@@ -192,7 +192,7 @@ chain_pass(GirModule *module, GirValueId source, GirValueId target, GirValueId *
     gir_begin_compute(module, attachments, 2);
     *begin = module->pass.begin;
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, results);
 
     return results[1];
@@ -206,18 +206,6 @@ min_of(usize a, usize b) {
 static usize
 max_of(usize a, usize b) {
     return a > b ? a : b;
-}
-
-static GirValueId
-rendering_begin(const GirProgram *program, usize nth) {
-    for (usize i = 0; i < program->instructions_len; i++) {
-        const GirValueId id = program->instructions[i];
-        if (gir_program_get(program, id)->kind == GIR_IR_BEGIN_RENDERING && nth-- == 0) {
-            return id;
-        }
-    }
-
-    return GIR_INVALID_VALUE;
 }
 
 static void
@@ -238,7 +226,7 @@ test_clears_gather_their_barriers(void) {
     GirValueId results[4];
     gir_begin_rendering(module, attachments, 4);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, results);
 
     GirProgram *program = compile(module, results[0]);
@@ -280,7 +268,7 @@ test_barrier_does_not_climb_above_a_pass(void) {
     GirValueId results[2];
     gir_begin_rendering(module, attachments, 2);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, results);
 
     GirProgram *program = compile(module, results[1]);
@@ -310,7 +298,7 @@ test_buffer_barrier_does_not_climb_above_its_own_use(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_bind_vertex_buffer(module, 0, copied, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -345,7 +333,7 @@ test_unrelated_buffer_barriers_fold_into_one_memory_barrier(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_bind_vertex_buffer(module, 0, vertices, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
@@ -386,7 +374,7 @@ test_barriers_sharing_a_source_merge_their_destinations(void) {
         gir_bind_graphics_pipeline(module, 0);
         gir_bind_vertex_buffer(module, 0, vertices, 0);
         gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U32, 0);
-        gir_draw_indexed(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw_indexed(module, 3, 1);
         gir_end_rendering(module, &end);
 
         GirProgram *program = compile(module, end);
@@ -420,7 +408,7 @@ test_a_pass_between_barriers_keeps_them_separate(void) {
     GirValueId written[2];
     gir_begin_compute(module, both, 2);
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, written);
 
     GirValueId rewritten_begin;
@@ -432,7 +420,7 @@ test_a_pass_between_barriers_keeps_them_separate(void) {
     GirValueId end[2];
     gir_begin_compute(module, reads, 2);
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, end);
 
     GirProgram *program = compile(module, end[0]);
@@ -463,7 +451,7 @@ test_folded_color_clear_becomes_a_load_op(void) {
         CHECK(begin->attachments_len == 1 && begin->attachments[0].resource == target);
         if (begin->clears_len == 1) {
             CHECK(begin->clears[0].attachment == target);
-            CHECK(begin->clears[0].color != GIR_INVALID_VALUE);
+            CHECK(begin->clears[0].color.color_f32[3] == 1.0f);
         }
 
         const Barriers all = barriers_of(program, GIR_INVALID_VALUE);
@@ -507,7 +495,7 @@ test_folded_depth_clear_still_waits_on_the_previous_writer(void) {
     GirValueId results[2];
     gir_begin_rendering(module, attachments, 2);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, results);
 
     GirProgram *program = compile(module, results[0]);
@@ -522,66 +510,6 @@ test_folded_depth_clear_still_waits_on_the_previous_writer(void) {
             CHECK(barrier->is_discard);
         }
 
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_clear_before_both_selection_arms_folds_into_both_load_ops(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId target = transient_image(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-    const GirValueId cleared = clear(module, target);
-
-    gir_if(module, condition);
-    const GirValueId taken = draw_into(module, cleared);
-    gir_else(module, &taken, 1);
-    const GirValueId skipped = draw_into(module, cleared);
-    GirValueId merged;
-    gir_end_if(module, &skipped, 1, &merged);
-
-    GirProgram *program = compile(module, merged);
-    if (program) {
-        CHECK(count_kind(program, GIR_IR_CLEAR) == 0);
-        CHECK(count_kind(program, GIR_IR_BEGIN_RENDERING) == 2);
-        for (usize i = 0; i < 2; i++) {
-            const GirValueId begin = rendering_begin(program, i);
-            if (begin == GIR_INVALID_VALUE) {
-                continue;
-            }
-
-            const GirBeginRendering *rendering = &gir_program_get(program, begin)->begin_rendering;
-            CHECK(rendering->clears_len == 1);
-            CHECK(rendering->clears_len == 1 && rendering->clears[0].attachment == target);
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_clear_chosen_by_a_selection_stays_a_transfer_command(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId target = transient_image(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId cleared = clear(module, target);
-    gir_else(module, &cleared, 1);
-    GirValueId merged;
-    gir_end_if(module, &target, 1, &merged);
-    const GirValueId end = draw_into(module, merged);
-
-    GirProgram *program = compile(module, end);
-    if (program) {
-        CHECK(count_kind(program, GIR_IR_CLEAR) == 1);
-        const GirBeginRendering *begin =
-            &gir_program_get(program, first_of(program, GIR_IR_BEGIN_RENDERING))->begin_rendering;
-        CHECK(begin->clears_len == 0);
         gir_program_free(program);
     }
 
@@ -626,7 +554,7 @@ test_clears_covering_more_than_the_pass_keep_their_transfer(void) {
         COVERAGE_MIPS,
         COVERAGE_LAYERS,
     };
-    for (usize i = 0; i < sizeof scenarios / sizeof scenarios[0]; i++) {
+    for (usize i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
         const Coverage scenario = scenarios[i];
         GirModule *module = gir_module_new();
         const GirFormat format =
@@ -655,7 +583,7 @@ test_clears_covering_more_than_the_pass_keep_their_transfer(void) {
             0
         );
         gir_bind_graphics_pipeline(module, 0);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         GirValueId end;
         gir_end_rendering(module, &end);
 
@@ -673,132 +601,6 @@ test_clears_covering_more_than_the_pass_keep_their_transfer(void) {
     }
 }
 
-static void
-test_empty_arm_is_threaded_to_the_merge_and_its_phi_is_rewired(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId target = transient_image(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-    const GirValueId drawn = draw_into(module, target);
-
-    gir_if(module, condition);
-    const GirValueId redrawn = draw_into(module, drawn);
-    gir_else(module, &redrawn, 1);
-    GirValueId merged;
-    gir_end_if(module, &drawn, 1, &merged);
-
-    GirProgram *program = compile(module, merged);
-    if (program) {
-        const GirValueId branch = first_of(program, GIR_IR_BRANCH_CONDITIONAL);
-        const GirValueId selection = first_of(program, GIR_IR_SELECTION_MERGE);
-        CHECK(count_kind(program, GIR_IR_BRANCH_CONDITIONAL) == 1);
-        CHECK(count_kind(program, GIR_IR_SELECTION_MERGE) == 1);
-        CHECK(count_kind(program, GIR_IR_LABEL) == 2);
-        if (branch != GIR_INVALID_VALUE && selection != GIR_INVALID_VALUE) {
-            const GirBranchConditional *conditional =
-                &gir_program_get(program, branch)->branch_conditional;
-            const GirLabelId merge = gir_program_get(program, selection)->selection_merge.merge;
-            CHECK(conditional->false_label == merge);
-            CHECK(conditional->true_label != merge);
-        }
-
-        const GirPhi *phi = &gir_program_get(program, merged)->phi;
-        CHECK(phi->incoming_len == 2);
-        CHECK(phi->incoming[0].value == redrawn);
-        CHECK(phi->incoming[1].value == drawn && phi->incoming[1].label == GIR_ENTRY_LABEL);
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_arm_holding_a_barrier_keeps_its_block(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId target = transient_image(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId drawn = draw_into(module, target);
-    gir_else(module, &drawn, 1);
-    GirValueId merged;
-    gir_end_if(module, &target, 1, &merged);
-    const GirValueId end = draw_into(module, merged);
-
-    GirProgram *program = compile(module, end);
-    if (program) {
-        const GirValueId branch = first_of(program, GIR_IR_BRANCH_CONDITIONAL);
-        const GirValueId selection = first_of(program, GIR_IR_SELECTION_MERGE);
-        CHECK(count_kind(program, GIR_IR_LABEL) == 3);
-        if (branch != GIR_INVALID_VALUE && selection != GIR_INVALID_VALUE) {
-            const GirBranchConditional *conditional =
-                &gir_program_get(program, branch)->branch_conditional;
-            const GirLabelId merge = gir_program_get(program, selection)->selection_merge.merge;
-            CHECK(conditional->true_label != conditional->false_label);
-            CHECK(conditional->false_label != merge);
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_selection_with_two_empty_agreeing_arms_folds_away(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId target = transient_image(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-    const GirValueId drawn = draw_into(module, target);
-
-    gir_if(module, condition);
-    gir_else(module, &drawn, 1);
-    GirValueId merged;
-    gir_end_if(module, &drawn, 1, &merged);
-
-    GirProgram *program = compile(module, merged);
-    if (program) {
-        CHECK(count_kind(program, GIR_IR_BRANCH_CONDITIONAL) == 0);
-        CHECK(count_kind(program, GIR_IR_SELECTION_MERGE) == 0);
-        CHECK(count_kind(program, GIR_IR_LABEL) == 1);
-        CHECK(count_kind(program, GIR_IR_BRANCH) == 1);
-        const GirPhi *phi = &gir_program_get(program, merged)->phi;
-        CHECK(phi->incoming_len == 1);
-        CHECK(phi->incoming_len == 1 && phi->incoming[0].value == drawn);
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_empty_arms_carrying_different_values_keep_separate_edges(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId first = transient_buffer(module);
-    const GirValueId second = transient_buffer(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    gir_else(module, &first, 1);
-    GirValueId merged;
-    gir_end_if(module, &second, 1, &merged);
-
-    GirProgram *program = compile(module, merged);
-    if (program) {
-        const GirValueId branch = first_of(program, GIR_IR_BRANCH_CONDITIONAL);
-        CHECK(branch != GIR_INVALID_VALUE);
-        if (branch != GIR_INVALID_VALUE) {
-            const GirBranchConditional *conditional =
-                &gir_program_get(program, branch)->branch_conditional;
-            CHECK(conditional->true_label != conditional->false_label);
-        }
-
-        CHECK(gir_program_get(program, merged)->phi.incoming_len == 2);
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
 typedef struct Manual Manual;
 struct Manual {
     Arena *arena;
@@ -809,7 +611,7 @@ static Manual
 manual_program(const GirValueId *ids, usize len) {
     Manual manual = {.arena = ARENA_ALLOC()};
     GirValueId *copied = push_array_no_zero(manual.arena, GirValueId, len);
-    memcpy(copied, ids, len * sizeof *ids);
+    memcpy(copied, ids, len * sizeof(*ids));
     manual.program = (GirProgram){
         .arena = manual.arena,
         .instructions = copied,
@@ -1132,7 +934,7 @@ test_neighbouring_ranges_and_duplicates_fold_inside_the_run(void) {
     GirValueId ids[MAX_IDS] = {image};
     usize len = 1;
     const u32 levels[] = {0, 0, 2, 1, 1, 0};
-    for (usize i = 0; i < sizeof levels / sizeof levels[0]; i++) {
+    for (usize i = 0; i < sizeof(levels) / sizeof(levels[0]); i++) {
         ids[len++] = emit_barrier(
             module,
             image,
@@ -1414,7 +1216,7 @@ test_a_write_stays_behind_the_pass_that_read_the_image(void) {
         gir_begin_compute(module, reads, 1);
         read_begin = module->pass.begin;
         gir_bind_compute_pipeline(module, 0);
-        gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+        gir_dispatch(module, 1, 1, 1);
         gir_end_compute(module, read);
         const GirValueId unrelated = write_pass(module, transient_image(module), &other);
         GirValueId written;
@@ -1423,7 +1225,7 @@ test_a_write_stays_behind_the_pass_that_read_the_image(void) {
             gir_begin_rendering(module, writes, 1);
             write_begin = module->pass.begin;
             gir_bind_graphics_pipeline(module, 0);
-            gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+            gir_draw(module, 3, 1);
             gir_end_rendering(module, &written);
         } else {
             written = write_pass(module, read[0], &write_begin);
@@ -1458,7 +1260,7 @@ test_buffer_and_image_barriers_of_one_batch_share_a_run(void) {
     gir_begin_compute(module, attachments, 2);
     b2 = module->pass.begin;
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, results);
 
     const GirValueId roots[] = {a_end, results[1]};
@@ -1481,9 +1283,14 @@ test_buffer_and_image_barriers_of_one_batch_share_a_run(void) {
 }
 
 static void
+host_callback(void *user, GirRecorder *recorder) {
+    (void)user;
+    (void)recorder;
+}
+
+static void
 test_host_callback_passes_keep_their_relative_order(void) {
     GirModule *module = gir_module_new();
-    const GirValueId callback = gir_declare_callback_var(module, "host");
     GirValueId begins[4];
     GirValueId results[2];
     GirValueId previous = GIR_INVALID_VALUE;
@@ -1499,7 +1306,7 @@ test_host_callback_passes_keep_their_relative_order(void) {
         const GIR_BOOL is_first = i == 0 || i == 3;
         gir_begin_compute(module, is_first ? first : next, is_first ? 1 : 2);
         begins[i] = module->pass.begin;
-        gir_record_from(module, callback);
+        gir_record(module, host_callback, GIR_NULLPTR, 0);
         gir_end_compute(module, results);
         previous = results[is_first ? 0 : 1];
         if (i == 2) {
@@ -1529,54 +1336,6 @@ test_host_callback_passes_keep_their_relative_order(void) {
 }
 
 static void
-test_a_pass_in_a_selection_arm_stays_in_its_block(void) {
-    GirModule *module = gir_module_new();
-    GirValueId base_begin, before_begin, t1, t2, e1, after_begin;
-    const GirValueId base = write_pass(module, transient_image(module), &base_begin);
-    const GirValueId before = write_pass(module, transient_image(module), &before_begin);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId first = chain_pass(module, base, transient_image(module), &t1);
-    const GirValueId taken = chain_pass(module, first, transient_image(module), &t2);
-    gir_else(module, &taken, 1);
-    const GirValueId skipped = write_pass(module, transient_image(module), &e1);
-    GirValueId chosen;
-    gir_end_if(module, &skipped, 1, &chosen);
-    const GirValueId after = chain_pass(module, chosen, transient_image(module), &after_begin);
-
-    const GirValueId roots[] = {after, before};
-    GirProgram *program = compile_all(module, 2, roots);
-    if (program) {
-        const GirValueId branch = first_of(program, GIR_IR_BRANCH_CONDITIONAL);
-        const GirValueId selection = first_of(program, GIR_IR_SELECTION_MERGE);
-        CHECK(count_kind(program, GIR_IR_BRANCH_CONDITIONAL) == 1);
-        u32 true_at = 0;
-        u32 false_at = 0;
-        u32 merge_at = 0;
-        if (branch != GIR_INVALID_VALUE && selection != GIR_INVALID_VALUE) {
-            const GirBranchConditional *conditional =
-                &gir_program_get(program, branch)->branch_conditional;
-            const GirLabelId merge = gir_program_get(program, selection)->selection_merge.merge;
-            CHECK(gir_program_label_index(program, conditional->true_label, &true_at));
-            CHECK(gir_program_label_index(program, conditional->false_label, &false_at));
-            CHECK(gir_program_label_index(program, merge, &merge_at));
-            CHECK(position_of(program, before_begin) < position_of(program, branch));
-        }
-
-        CHECK(position_of(program, t1) > true_at);
-        CHECK(position_of(program, t2) < false_at);
-        CHECK(position_of(program, t2) > position_of(program, t1));
-        CHECK(position_of(program, e1) > false_at);
-        CHECK(position_of(program, e1) < merge_at);
-        CHECK(position_of(program, after_begin) > merge_at);
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
 test_a_per_mip_chain_keeps_its_order(void) {
     GirModule *module = gir_module_new();
     const GirImageInfo info = image_info(4, 1, FORMAT);
@@ -1592,7 +1351,7 @@ test_a_per_mip_chain_keeps_its_order(void) {
         gir_begin_compute(module, attachments, 2);
         begins[level - 1] = module->pass.begin;
         gir_bind_compute_pipeline(module, 0);
-        gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+        gir_dispatch(module, 1, 1, 1);
         gir_end_compute(module, results);
         current = results[1];
     }
@@ -1644,7 +1403,7 @@ test_barriers_on_an_acquired_image_follow_the_acquire(void) {
     GirValueId results[2];
     gir_begin_rendering(module, attachments, 2);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, results);
 
     GirProgram *program = compile(module, gir_present(module, results[0]));
@@ -1665,7 +1424,7 @@ test_barriers_on_an_acquired_image_follow_the_acquire(void) {
 
 typedef struct Built Built;
 struct Built {
-    GirValueId merged;
+    GirValueId redrawn;
     GirValueId copied;
 };
 
@@ -1675,7 +1434,6 @@ build_module(GirModule *module) {
     const GirValueId sink = transient_image(module);
     const GirValueId vertices = imported_buffer(module, GIR_ACCESS_HOST_WRITE);
     const GirValueId indices = imported_buffer(module, GIR_ACCESS_COPY_WRITE);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
     const GirValueId cleared = clear(module, target);
 
     const GirResourceAccess attachments[] = {{cleared, GIR_ACCESS_COLOR_RW}};
@@ -1684,20 +1442,17 @@ build_module(GirModule *module) {
     gir_bind_graphics_pipeline(module, 0);
     gir_bind_vertex_buffer(module, 0, vertices, 0);
     gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U32, 0);
-    gir_draw_indexed(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw_indexed(module, 3, 1);
     gir_end_rendering(module, &drawn);
 
-    gir_if(module, condition);
     const GirValueId redrawn = draw_into(module, drawn);
-    gir_else(module, &redrawn, 1);
-    GirValueId merged;
-    gir_end_if(module, &drawn, 1, &merged);
 
-    return (Built){.merged = merged, .copied = gir_copy_image(module, cleared, sink)};
+    return (Built){.redrawn = redrawn, .copied = gir_copy_image(module, cleared, sink)};
 }
 
+// program resolves the values a and b refer to, which the caller has found equal in both
 static GIR_BOOL
-is_same_ir(const GirIR *a, const GirIR *b) {
+is_same_ir(const GirProgram *program, const GirIR *a, const GirIR *b) {
     if (a->kind != b->kind) {
         return false;
     }
@@ -1715,25 +1470,13 @@ is_same_ir(const GirIR *a, const GirIR *b) {
     case GIR_IR_QUEUE_SYNC:
         return a->queue_sync.src == b->queue_sync.src && a->queue_sync.dst == b->queue_sync.dst &&
                a->queue_sync.dst_access == b->queue_sync.dst_access;
-    case GIR_IR_PHI: {
-        if (a->phi.incoming_len != b->phi.incoming_len) {
-            return false;
-        }
-
-        for (u32 i = 0; i < a->phi.incoming_len; i++) {
-            if (a->phi.incoming[i].value != b->phi.incoming[i].value ||
-                a->phi.incoming[i].label != b->phi.incoming[i].label) {
-                return false;
-            }
-        }
-
-        return true;
-    }
     case GIR_IR_BEGIN_RENDERING: {
         const GirBeginRendering *x = &a->begin_rendering;
         const GirBeginRendering *y = &b->begin_rendering;
         if (x->attachments_len != y->attachments_len || x->clears_len != y->clears_len ||
-            x->render_area != y->render_area || x->layer_count != y->layer_count) {
+            x->has_render_area != y->has_render_area ||
+            x->render_area.width != y->render_area.width ||
+            x->render_area.height != y->render_area.height || x->layer_count != y->layer_count) {
             return false;
         }
 
@@ -1746,7 +1489,7 @@ is_same_ir(const GirIR *a, const GirIR *b) {
 
         for (u32 i = 0; i < x->clears_len; i++) {
             if (x->clears[i].attachment != y->clears[i].attachment ||
-                x->clears[i].color != y->clears[i].color) {
+                memcmp(&x->clears[i].color, &y->clears[i].color, sizeof(x->clears[i].color)) != 0) {
                 return false;
             }
         }
@@ -1766,6 +1509,18 @@ is_same_ir(const GirIR *a, const GirIR *b) {
 
         return true;
     }
+    case GIR_IR_BIND_VERTEX_BUFFERS: {
+        // offsets live in each module's arena, so their contents are what must match
+        const GirBindVertexBuffers *x = &a->bind_vertex_buffers;
+        const GirBindVertexBuffers *y = &b->bind_vertex_buffers;
+        const GirIR *buffers = gir_program_get(program, x->buffers);
+        if (x->pass != y->pass || x->first_binding != y->first_binding ||
+            x->buffers != y->buffers) {
+            return false;
+        }
+
+        return memcmp(x->offsets, y->offsets, sizeof(u64) * buffers->array.elements_len) == 0;
+    }
     case GIR_IR_DRAW:
         return a->draw.pass == b->draw.pass && a->draw.vertex_count == b->draw.vertex_count &&
                a->draw.instance_count == b->draw.instance_count &&
@@ -1777,21 +1532,17 @@ is_same_ir(const GirIR *a, const GirIR *b) {
                a->draw_indexed.context.pipeline == b->draw_indexed.context.pipeline;
     case GIR_IR_CONSTRUCT_IMAGE:
         return a->construct_image.is_concurrent == b->construct_image.is_concurrent &&
-               a->construct_image.extent == b->construct_image.extent &&
+               a->construct_image.extent.width == b->construct_image.extent.width &&
+               a->construct_image.extent.height == b->construct_image.extent.height &&
+               a->construct_image.extent.depth == b->construct_image.extent.depth &&
                a->construct_image.format == b->construct_image.format;
-    case GIR_IR_BRANCH: return a->branch.target == b->branch.target;
-    case GIR_IR_LABEL: return a->label.label == b->label.label;
-    case GIR_IR_SELECTION_MERGE: return a->selection_merge.merge == b->selection_merge.merge;
-    case GIR_IR_BRANCH_CONDITIONAL:
-        return a->branch_conditional.condition == b->branch_conditional.condition &&
-               a->branch_conditional.true_label == b->branch_conditional.true_label &&
-               a->branch_conditional.false_label == b->branch_conditional.false_label;
     case GIR_IR_PASS_RESULT:
         return a->pass_result.completion == b->pass_result.completion &&
                a->pass_result.resource == b->pass_result.resource;
     case GIR_IR_CLEAR:
-        return a->clear.attachment == b->clear.attachment && a->clear.color == b->clear.color;
-    default: return memcmp(a, b, sizeof *a) == 0;
+        return a->clear.attachment == b->clear.attachment &&
+               memcmp(&a->clear.color, &b->clear.color, sizeof(a->clear.color)) == 0;
+    default: return memcmp(a, b, sizeof(*a)) == 0;
     }
 }
 
@@ -1804,6 +1555,7 @@ is_same_program(const GirProgram *a, const GirProgram *b) {
 
     for (usize i = 0; i < a->instructions_len; i++) {
         if (a->instructions[i] != b->instructions[i] || !is_same_ir(
+                                                            a,
                                                             gir_program_get(a, a->instructions[i]),
                                                             gir_program_get(b, b->instructions[i])
                                                         )) {
@@ -1818,18 +1570,14 @@ static void
 test_compile_leaves_the_module_untouched(void) {
     GirModule *module = gir_module_new();
     const Built built = build_module(module);
-    const GirValueId roots[] = {built.merged, built.copied};
+    const GirValueId roots[] = {built.redrawn, built.copied};
 
     Arena *scratch = ARENA_ALLOC();
     const u32 len = module->instructions.len;
     GirIR *snapshot = push_array_no_zero(scratch, GirIR, len);
-    memcpy(snapshot, module->instructions.data, len * sizeof *snapshot);
+    memcpy(snapshot, module->instructions.data, len * sizeof(*snapshot));
     GirResourceResolution *resolutions = push_array_no_zero(scratch, GirResourceResolution, len);
-    memcpy(resolutions, module->resolutions.data, len * sizeof *resolutions);
-    GirLabelId *blocks = push_array_no_zero(scratch, GirLabelId, len);
-    memcpy(blocks, module->instruction_block.data, len * sizeof *blocks);
-    GirPhiIncoming *incoming = push_array_no_zero(scratch, GirPhiIncoming, 2);
-    memcpy(incoming, gir_module_get(module, built.merged)->phi.incoming, 2 * sizeof *incoming);
+    memcpy(resolutions, module->resolutions.data, len * sizeof(*resolutions));
     u32 renderings = 0;
     GirAttachment attachments[2];
     for (u32 i = 0; i < len; i++) {
@@ -1848,17 +1596,8 @@ test_compile_leaves_the_module_untouched(void) {
 
         CHECK(module->instructions.len == len);
         CHECK(module->resolutions.len == len);
-        CHECK(module->instruction_block.len == len);
-        CHECK(memcmp(snapshot, module->instructions.data, len * sizeof *snapshot) == 0);
-        CHECK(memcmp(resolutions, module->resolutions.data, len * sizeof *resolutions) == 0);
-        CHECK(memcmp(blocks, module->instruction_block.data, len * sizeof *blocks) == 0);
-        CHECK(
-            memcmp(
-                incoming,
-                gir_module_get(module, built.merged)->phi.incoming,
-                2 * sizeof *incoming
-            ) == 0
-        );
+        CHECK(memcmp(snapshot, module->instructions.data, len * sizeof(*snapshot)) == 0);
+        CHECK(memcmp(resolutions, module->resolutions.data, len * sizeof(*resolutions)) == 0);
         u32 seen = 0;
         for (u32 i = 0; i < len; i++) {
             const GirIR *ir = gir_module_get(module, i);
@@ -1881,7 +1620,7 @@ static void
 test_compiling_twice_gives_the_same_program(void) {
     GirModule *module = gir_module_new();
     const Built built = build_module(module);
-    const GirValueId roots[] = {built.merged, built.copied};
+    const GirValueId roots[] = {built.redrawn, built.copied};
 
     for (u32 count = 1; count <= 2; count++) {
         GirProgram *first = compile_all(module, count, roots);
@@ -1891,7 +1630,6 @@ test_compiling_twice_gives_the_same_program(void) {
             if (count == 1) {
                 CHECK(count_kind(first, GIR_IR_CLEAR) == 0);
                 CHECK(count_memory_barriers(first) == 1);
-                CHECK(count_kind(first, GIR_IR_LABEL) == 2);
             } else {
                 CHECK(count_kind(first, GIR_IR_CLEAR) == 1);
             }
@@ -1915,9 +1653,9 @@ test_compile_does_not_depend_on_earlier_compiles(void) {
     const Built first = build_module(reused);
     GirModule *fresh = gir_module_new();
     const Built second = build_module(fresh);
-    CHECK(first.merged == second.merged && first.copied == second.copied);
+    CHECK(first.redrawn == second.redrawn && first.copied == second.copied);
 
-    const GirValueId roots[] = {first.merged, first.copied};
+    const GirValueId roots[] = {first.redrawn, first.copied};
     GirProgram *warmup = compile_all(reused, 1, roots);
     GirProgram *again = compile_all(reused, 2, roots);
     GirProgram *clean = compile_all(fresh, 2, roots);
@@ -1953,14 +1691,8 @@ main(void) {
     test_a_pass_between_barriers_keeps_them_separate();
     test_folded_color_clear_becomes_a_load_op();
     test_folded_depth_clear_still_waits_on_the_previous_writer();
-    test_clear_before_both_selection_arms_folds_into_both_load_ops();
-    test_clear_chosen_by_a_selection_stays_a_transfer_command();
     test_clear_read_by_a_non_rendering_user_stays_a_transfer_command();
     test_clears_covering_more_than_the_pass_keep_their_transfer();
-    test_empty_arm_is_threaded_to_the_merge_and_its_phi_is_rewired();
-    test_arm_holding_a_barrier_keeps_its_block();
-    test_selection_with_two_empty_agreeing_arms_folds_away();
-    test_empty_arms_carrying_different_values_keep_separate_edges();
     test_ownership_transfer_barrier_does_not_move();
     test_barrier_climbs_to_join_a_run_of_its_own_domain_only();
     test_barrier_does_not_join_a_run_holding_an_ownership_transfer();
@@ -1978,7 +1710,6 @@ main(void) {
     test_a_write_stays_behind_the_pass_that_read_the_image();
     test_buffer_and_image_barriers_of_one_batch_share_a_run();
     test_host_callback_passes_keep_their_relative_order();
-    test_a_pass_in_a_selection_arm_stays_in_its_block();
     test_a_per_mip_chain_keeps_its_order();
     test_barriers_on_an_acquired_image_follow_the_acquire();
     test_compile_leaves_the_module_untouched();

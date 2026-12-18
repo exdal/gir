@@ -8,6 +8,8 @@
 #include "gir/gir_pipeline.h"
 #include "gir/gir_types.h"
 
+GIR_EXTERN_C_BEGIN
+
 // A callback records into the command list of the pass it sits in, starting from the descriptors
 // that pass wrote. Once a call fails the rest do nothing, and the failure ends the execution.
 
@@ -85,5 +87,7 @@ void gir_recorder_draw_indirect(
     u32 stride
 );
 void gir_recorder_dispatch(GirRecorder *recorder, u32 groups_x, u32 groups_y, u32 groups_z);
+
+GIR_EXTERN_C_END
 
 #endif

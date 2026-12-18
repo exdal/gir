@@ -18,7 +18,7 @@ gir_hash_bytes(u64 hash, const void *data, usize len) {
 
 static inline u64
 gir_hash_u64(u64 hash, u64 value) {
-    return gir_hash_bytes(hash, &value, sizeof value);
+    return gir_hash_bytes(hash, &value, sizeof(value));
 }
 
 static inline u64
@@ -39,6 +39,7 @@ gir_hash_mix(u64 x) {
     x ^= x >> 33;
     x *= 0xc4ceb9fe1a85ec53ull;
     x ^= x >> 33;
+
     return x;
 }
 

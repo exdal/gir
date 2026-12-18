@@ -64,8 +64,8 @@ gir_vulkan_view_layers_at(const GirImageView *view, u32 level, u32 layer, u32 la
         .aspectMask = gir_vulkan_aspect(view->image.format),
         .mipLevel = view->range.base_level + level,
         .baseArrayLayer = view->range.base_layer + layer,
-        .layerCount = layer_count == GIR_REMAINING ? gir_vulkan_view_layers(view) - layer
-                                                   : layer_count,
+        .layerCount =
+            layer_count == GIR_REMAINING ? gir_vulkan_view_layers(view) - layer : layer_count,
     };
 }
 
@@ -362,9 +362,8 @@ gir_vulkan_new_segment(GirDriverFrame *frame, GirMemoryLocation location, u64 si
     GirVulkanContext *context = frame->context;
     const GirBufferUsage every_usage =
         GIR_BUFFER_USAGE_TRANSFER_SRC | GIR_BUFFER_USAGE_TRANSFER_DST | GIR_BUFFER_USAGE_UNIFORM |
-        GIR_BUFFER_USAGE_STORAGE | GIR_BUFFER_USAGE_UNIFORM_TEXEL |
-        GIR_BUFFER_USAGE_STORAGE_TEXEL | GIR_BUFFER_USAGE_INDEX | GIR_BUFFER_USAGE_VERTEX |
-        GIR_BUFFER_USAGE_INDIRECT;
+        GIR_BUFFER_USAGE_STORAGE | GIR_BUFFER_USAGE_UNIFORM_TEXEL | GIR_BUFFER_USAGE_STORAGE_TEXEL |
+        GIR_BUFFER_USAGE_INDEX | GIR_BUFFER_USAGE_VERTEX | GIR_BUFFER_USAGE_INDIRECT;
     GirVulkanResource *resource;
     const GirResult result = gir_vulkan_create_buffer_resource(
         context,
@@ -393,9 +392,9 @@ static GirResult
 gir_vulkan_create_transient_buffer(
     GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer
 ) {
-    const GirMemoryLocation location =
-        info->location == GIR_MEMORY_LOCATION_UNKNOWN ? GIR_MEMORY_LOCATION_GPU_ONLY
-                                                      : info->location;
+    const GirMemoryLocation location = info->location == GIR_MEMORY_LOCATION_UNKNOWN
+                                           ? GIR_MEMORY_LOCATION_GPU_ONLY
+                                           : info->location;
     const GirVirtualAllocationInfo request = {
         .size = GIR_MAX(info->size, 1),
         .alignment = gir_vulkan_transient_alignment(frame->context, info->alignment),
@@ -414,10 +413,11 @@ gir_vulkan_create_transient_buffer(
 
             segment->last_use = frame->index;
             *buffer = (GirBuffer){
-                .external = {
-                    .handle = (u64)(uintptr_t)segment->resource->buffer,
-                    .driver_data = (u64)(uintptr_t)segment->resource,
-                },
+                .external =
+                    {
+                        .handle = (u64)(uintptr_t)segment->resource->buffer,
+                        .driver_data = (u64)(uintptr_t)segment->resource,
+                    },
                 .offset = offset,
                 .size = info->size,
             };
@@ -441,9 +441,7 @@ gir_vulkan_create_transient_buffer(
 }
 
 static GirResult
-gir_vulkan_frame_create_buffer(
-    GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer
-) {
+gir_vulkan_frame_create_buffer(GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer) {
     return gir_vulkan_create_transient_buffer(frame, info, buffer);
 }
 
@@ -477,10 +475,10 @@ static GIR_BOOL
 gir_vulkan_image_key_equal(const GirVulkanImageKey *a, const GirVulkanImageKey *b) {
     if (a->extent.width != b->extent.width || a->extent.height != b->extent.height ||
         a->extent.depth != b->extent.depth || a->format != b->format || a->usage != b->usage ||
-        a->image_type != b->image_type || a->flags != b->flags ||
-        a->mip_levels != b->mip_levels || a->array_layers != b->array_layers ||
-        a->samples != b->samples || a->location != b->location ||
-        a->view_formats_len != b->view_formats_len || a->is_concurrent != b->is_concurrent) {
+        a->image_type != b->image_type || a->flags != b->flags || a->mip_levels != b->mip_levels ||
+        a->array_layers != b->array_layers || a->samples != b->samples ||
+        a->location != b->location || a->view_formats_len != b->view_formats_len ||
+        a->is_concurrent != b->is_concurrent) {
         return false;
     }
 
@@ -544,6 +542,7 @@ gir_vulkan_command_pool(GirDriverFrame *frame, u32 family, GirVulkanCommandPool 
     for (u32 i = 0; i < frame->pools_len; i++) {
         if (frame->pools[i].family == family) {
             *out = &frame->pools[i];
+
             return GIR_SUCCESS;
         }
     }
@@ -727,10 +726,8 @@ static GIR_BOOL
 gir_vulkan_ranges_overlap(const VkImageSubresourceRange *a, const VkImageSubresourceRange *b) {
     const u64 a_levels = a->levelCount == VK_REMAINING_MIP_LEVELS ? UINT32_MAX : a->levelCount;
     const u64 b_levels = b->levelCount == VK_REMAINING_MIP_LEVELS ? UINT32_MAX : b->levelCount;
-    const u64 a_layers =
-        a->layerCount == VK_REMAINING_ARRAY_LAYERS ? UINT32_MAX : a->layerCount;
-    const u64 b_layers =
-        b->layerCount == VK_REMAINING_ARRAY_LAYERS ? UINT32_MAX : b->layerCount;
+    const u64 a_layers = a->layerCount == VK_REMAINING_ARRAY_LAYERS ? UINT32_MAX : a->layerCount;
+    const u64 b_layers = b->layerCount == VK_REMAINING_ARRAY_LAYERS ? UINT32_MAX : b->layerCount;
 
     return (a->aspectMask & b->aspectMask) != 0 &&
            (u64)a->baseMipLevel < (u64)b->baseMipLevel + b_levels &&
@@ -818,8 +815,8 @@ gir_vulkan_add_barrier(
                                 : gir_vulkan_layout(barrier->src_access, range.aspectMask);
         VkImageLayout new_layout = gir_vulkan_layout(barrier->dst_access, range.aspectMask);
         if (new_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
-            new_layout = old_layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL
-                                                                 : old_layout;
+            new_layout =
+                old_layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : old_layout;
         }
 
         // A transition after no access still has to follow a semaphore wait before it, such as an
@@ -857,8 +854,7 @@ gir_vulkan_add_barrier(
 
 static void
 gir_vulkan_cmd_barriers(
-    GirDriverFrame *frame, GirCommandList list, const GirDriverBarrier *barriers,
-    u32 barriers_len
+    GirDriverFrame *frame, GirCommandList list, const GirDriverBarrier *barriers, u32 barriers_len
 ) {
     Temp scratch = temp_begin(frame->arena);
     GirVulkanBarriers batch = {
@@ -888,7 +884,7 @@ gir_vulkan_cmd_clear_image(
     const VkCommandBuffer command_buffer = gir_vulkan_command_buffer(frame, list);
     if (range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
         VkClearColorValue color;
-        memcpy(&color, value->color_u32, sizeof color);
+        memcpy(&color, value->color_u32, sizeof(color));
         context->fn.vkCmdClearColorImage(
             command_buffer,
             gir_vulkan_vk_image(image),
@@ -897,6 +893,7 @@ gir_vulkan_cmd_clear_image(
             1,
             &range
         );
+
         return;
     }
 
@@ -1096,9 +1093,11 @@ gir_vulkan_cmd_copy_image(
 ) {
     const u32 layers = region->layer_count ? region->layer_count : gir_vulkan_view_layers(src);
     const VkImageCopy copy = {
-        .srcSubresource = gir_vulkan_view_layers_at(src, region->src_mip, region->src_layer, layers),
+        .srcSubresource =
+            gir_vulkan_view_layers_at(src, region->src_mip, region->src_layer, layers),
         .srcOffset = {region->src_offset.x, region->src_offset.y, region->src_offset.z},
-        .dstSubresource = gir_vulkan_view_layers_at(dst, region->dst_mip, region->dst_layer, layers),
+        .dstSubresource =
+            gir_vulkan_view_layers_at(dst, region->dst_mip, region->dst_layer, layers),
         .dstOffset = {region->dst_offset.x, region->dst_offset.y, region->dst_offset.z},
         .extent = gir_vulkan_copy_extent(src, region),
     };
@@ -1120,9 +1119,11 @@ gir_vulkan_cmd_resolve_image(
 ) {
     const u32 layers = region->layer_count ? region->layer_count : gir_vulkan_view_layers(src);
     const VkImageResolve resolve = {
-        .srcSubresource = gir_vulkan_view_layers_at(src, region->src_mip, region->src_layer, layers),
+        .srcSubresource =
+            gir_vulkan_view_layers_at(src, region->src_mip, region->src_layer, layers),
         .srcOffset = {region->src_offset.x, region->src_offset.y, region->src_offset.z},
-        .dstSubresource = gir_vulkan_view_layers_at(dst, region->dst_mip, region->dst_layer, layers),
+        .dstSubresource =
+            gir_vulkan_view_layers_at(dst, region->dst_mip, region->dst_layer, layers),
         .dstOffset = {region->dst_offset.x, region->dst_offset.y, region->dst_offset.z},
         .extent = gir_vulkan_copy_extent(src, region),
     };
@@ -1158,6 +1159,7 @@ gir_vulkan_buffer_address(GirDriverFrame *frame, const GirBuffer *buffer) {
     GirVulkanContext *context = frame->context;
     if (!context->fn.vkGetBufferDeviceAddress) {
         gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+
         return 0;
     }
 

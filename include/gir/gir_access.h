@@ -3,6 +3,8 @@
 
 #include "gir/gir_common.h"
 
+GIR_EXTERN_C_BEGIN
+
 typedef u64 GirAccess;
 
 #define GIR_ACCESS_EMPTY               ((GirAccess)0)
@@ -110,5 +112,7 @@ enum GirDomainFlag {
     GIR_DOMAIN_TRANSFER = 1 << 4,
 };
 typedef enum GirDomainFlag GirDomainFlag;
+
+GIR_EXTERN_C_END
 
 #endif

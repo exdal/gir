@@ -94,12 +94,12 @@ gir_vulkan_new_block(
     }
 
     void *mapped = GIR_NULLPTR;
-    const VkMemoryPropertyFlags flags =
-        context->memory_properties.memoryTypes[type].propertyFlags;
+    const VkMemoryPropertyFlags flags = context->memory_properties.memoryTypes[type].propertyFlags;
     if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
         result = context->fn.vkMapMemory(context->device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
         if (result != VK_SUCCESS) {
             context->fn.vkFreeMemory(context->device, memory, GIR_NULLPTR);
+
             return gir_vulkan_result(result);
         }
     }
@@ -162,8 +162,8 @@ gir_vulkan_suballocate(
 
 GirResult
 gir_vulkan_allocate(
-    GirVulkanContext *context, const VkMemoryRequirements *requirements,
-    GirMemoryLocation location, GIR_BOOL is_image, GirVulkanMemory *memory
+    GirVulkanContext *context, const VkMemoryRequirements *requirements, GirMemoryLocation location,
+    GIR_BOOL is_image, GirVulkanMemory *memory
 ) {
     u32 types[VK_MAX_MEMORY_TYPES];
     const u32 types_len =
@@ -178,8 +178,8 @@ gir_vulkan_allocate(
         const u32 type = types[i];
         if (!is_dedicated) {
             for (GirVulkanBlock *block = context->blocks; block; block = block->next) {
-                const GIR_BOOL is_candidate = block->virtual_block && block->type == type &&
-                                              block->is_image == is_image;
+                const GIR_BOOL is_candidate =
+                    block->virtual_block && block->type == type && block->is_image == is_image;
                 if (is_candidate && gir_vulkan_suballocate(block, requirements, memory)) {
                     return GIR_SUCCESS;
                 }
@@ -199,6 +199,7 @@ gir_vulkan_allocate(
 
         if (is_dedicated) {
             *memory = (GirVulkanMemory){.block = block};
+
             return GIR_SUCCESS;
         }
 
@@ -219,6 +220,7 @@ gir_vulkan_free(GirVulkanContext *context, const GirVulkanMemory *memory) {
 
     if (!block->virtual_block) {
         gir_vulkan_drop_block(context, block);
+
         return;
     }
 
@@ -279,7 +281,8 @@ gir_vulkan_create_buffer_resource(
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     VkBuffer buffer;
-    const VkResult created = context->fn.vkCreateBuffer(context->device, &info, GIR_NULLPTR, &buffer);
+    const VkResult created =
+        context->fn.vkCreateBuffer(context->device, &info, GIR_NULLPTR, &buffer);
     if (created != VK_SUCCESS) {
         return gir_vulkan_result(created);
     }
@@ -290,18 +293,16 @@ gir_vulkan_create_buffer_resource(
     GirResult result = gir_vulkan_allocate(context, &requirements, location, false, &memory);
     if (result != GIR_SUCCESS) {
         context->fn.vkDestroyBuffer(context->device, buffer, GIR_NULLPTR);
+
         return result;
     }
 
-    const VkResult bound = context->fn.vkBindBufferMemory(
-        context->device,
-        buffer,
-        memory.block->memory,
-        memory.offset
-    );
+    const VkResult bound =
+        context->fn.vkBindBufferMemory(context->device, buffer, memory.block->memory, memory.offset);
     if (bound != VK_SUCCESS) {
         gir_vulkan_free(context, &memory);
         context->fn.vkDestroyBuffer(context->device, buffer, GIR_NULLPTR);
+
         return gir_vulkan_result(bound);
     }
 
@@ -333,9 +334,8 @@ gir_vulkan_create_image_resource(
     VkImageCreateFlags flags = 0;
     flags |= (info->flags & GIR_IMAGE_CUBE_COMPATIBLE) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     flags |= (info->flags & GIR_IMAGE_MUTABLE_FORMAT) ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
-    flags |= (info->flags & GIR_IMAGE_2D_ARRAY_COMPATIBLE)
-                 ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT
-                 : 0;
+    flags |=
+        (info->flags & GIR_IMAGE_2D_ARRAY_COMPATIBLE) ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0;
 
     Temp scratch = temp_begin(context->arena);
     VkFormat *view_formats = push_array(scratch.arena, VkFormat, info->view_formats_len + 1);
@@ -397,6 +397,7 @@ gir_vulkan_create_image_resource(
     GirResult result = gir_vulkan_allocate(context, &requirements, info->location, true, &memory);
     if (result != GIR_SUCCESS) {
         context->fn.vkDestroyImage(context->device, image, GIR_NULLPTR);
+
         return result;
     }
 
@@ -405,6 +406,7 @@ gir_vulkan_create_image_resource(
     if (bound != VK_SUCCESS) {
         gir_vulkan_free(context, &memory);
         context->fn.vkDestroyImage(context->device, image, GIR_NULLPTR);
+
         return gir_vulkan_result(bound);
     }
 
@@ -447,10 +449,11 @@ gir_vulkan_create_buffer(GirVulkanContext *context, const GirBufferInfo *info, G
     }
 
     *buffer = (GirBuffer){
-        .external = {
-            .handle = (u64)(uintptr_t)resource->buffer,
-            .driver_data = (u64)(uintptr_t)resource,
-        },
+        .external =
+            {
+                .handle = (u64)(uintptr_t)resource->buffer,
+                .driver_data = (u64)(uintptr_t)resource,
+            },
         .size = info->size,
     };
 

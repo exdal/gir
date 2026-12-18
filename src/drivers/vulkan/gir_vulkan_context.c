@@ -392,6 +392,7 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
     context->free_pipeline = GIR_INVALID_PIPELINE;
     if (!gir_vulkan_load(context, info->get_instance_proc_addr)) {
         arena_release(arena);
+
         return GIR_ERROR_DRIVER;
     }
 
@@ -413,6 +414,7 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
                                  : GIR_SUCCESS;
     if (result != GIR_SUCCESS) {
         gir_vulkan_context_free(context);
+
         return result;
     }
 
@@ -449,11 +451,8 @@ gir_vulkan_context_free(GirVulkanContext *context) {
 
     for (u32 i = 0; i < context->queues_len; i++) {
         if (context->queues[i].timeline) {
-            context->fn.vkDestroySemaphore(
-                context->device,
-                context->queues[i].timeline,
-                GIR_NULLPTR
-            );
+            context->fn
+                .vkDestroySemaphore(context->device, context->queues[i].timeline, GIR_NULLPTR);
         }
     }
 

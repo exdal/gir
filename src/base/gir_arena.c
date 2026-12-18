@@ -34,8 +34,10 @@ arena_alloc(ArenaInfo *info) {
     commit_size = GIR_ALIGN_UP(commit_size, page_size);
 
     void *base = gir_reserve_memory(reserve_size);
-    if (base == 0)
+    if (base == 0) {
         gir_arena_panic();
+    }
+
     gir_commit_memory(base, commit_size);
 
     Arena *arena = base;
@@ -117,8 +119,9 @@ arena_push(Arena *arena, u64 size, u64 align, GIR_BOOL zero) {
         memset(result, 0, size_to_zero);
     }
 
-    if (result == 0)
+    if (result == 0) {
         gir_arena_panic();
+    }
 
     return result;
 }
@@ -127,6 +130,7 @@ u64
 arena_pos(Arena *arena) {
     Arena *current = arena->current;
     u64 pos = current->base_pos + current->pos;
+
     return pos;
 }
 
@@ -161,6 +165,7 @@ arena_pop(Arena *arena, u64 amount) {
 Temp
 temp_begin(Arena *arena) {
     Temp temp = {arena, arena_pos(arena)};
+
     return temp;
 }
 

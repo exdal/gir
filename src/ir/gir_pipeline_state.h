@@ -21,13 +21,6 @@ struct GirRenderingState {
     u32 view_mask;
 };
 
-typedef struct GirPushVariable GirPushVariable;
-struct GirPushVariable {
-    u32 offset;
-    u32 size;
-    GirValueId source;
-};
-
 #define GIR_ADDRESS_SIZE 8
 
 typedef struct GirPushAddress GirPushAddress;
@@ -36,14 +29,12 @@ struct GirPushAddress {
     GirValueId buffer;
 };
 
-typedef GIR_ARRAY(GirPushVariable) GirPushVariableArray;
 typedef GIR_ARRAY(GirPushAddress) GirPushAddressArray;
 
 typedef struct GirPushConstants GirPushConstants;
 struct GirPushConstants {
     u32 offset;
     GirByteArray data;
-    GirPushVariableArray variables;
     // device addresses of these buffers are patched over data when the program runs, a transient
     // buffer has no address until then
     GirPushAddressArray addresses;
@@ -91,7 +82,6 @@ enum GirStateChangeKind {
     GIR_STATE_STENCIL,
     GIR_STATE_PATCH_CONTROL_POINTS,
     GIR_STATE_PUSH,
-    GIR_STATE_PUSH_FROM,
     GIR_STATE_PUSH_ADDRESS,
     GIR_STATE_SPECIALIZATION_CONSTANT,
 };
@@ -125,11 +115,6 @@ struct GirStateChange {
             u32 data_len;
             const u8 *data;
         } push;
-        struct {
-            u32 offset;
-            u32 size;
-            GirValueId source;
-        } push_from;
         struct {
             u32 offset;
             GirValueId buffer;
@@ -172,9 +157,6 @@ void
 gir_push_constants_reserve(Arena *arena, GirPushConstants *push_constants, u32 at, u32 byte_size);
 void gir_push_constants_address(
     Arena *arena, GirPushConstants *push_constants, u32 at, GirValueId buffer
-);
-void gir_push_constants_from_variable(
-    Arena *arena, GirPushConstants *push_constants, u32 at, u32 byte_size, GirValueId variable
 );
 void gir_push_constants_write(
     Arena *arena, GirPushConstants *push_constants, u32 at, usize data_len, const u8 *data

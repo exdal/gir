@@ -23,6 +23,7 @@ image_info(u32 mip_levels) {
 static GirValueId
 transient_image(GirModule *module, u32 mip_levels) {
     const GirImageInfo info = image_info(mip_levels);
+
     return gir_transient_image(module, &info);
 }
 
@@ -51,6 +52,7 @@ transient_buffer(GirModule *module) {
 static GirValueId
 imported_buffer(GirModule *module, GirAccess access) {
     const GirBuffer buffer = {.external = {.handle = 1}, .size = 256};
+
     return gir_import_buffer(module, &buffer, access);
 }
 
@@ -62,6 +64,7 @@ fill(GirModule *module, GirValueId buffer) {
 static GirValueId
 clear(GirModule *module, GirValueId image) {
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
+
     return gir_clear(module, image, &black);
 }
 
@@ -256,10 +259,6 @@ test_transient_image_first_write(void) {
         CHECK(all.len == 1);
         CHECK(is_mip0(program, all.ids[0], image, GIR_ACCESS_NONE, GIR_ACCESS_CLEAR, true));
         CHECK(position_of(program, all.ids[0]) + 1 == position_of(program, cleared));
-        CHECK(
-            gir_module_block_of(program->ir, all.ids[0]) ==
-            gir_module_block_of(program->ir, cleared)
-        );
         gir_program_free(program);
     }
 
@@ -654,11 +653,6 @@ test_unknown_buffer_root_starts_at_host_write(void) {
         unknown.ir->arena = unknown.arena;
         gir_array_copy(unknown.arena, &unknown.ir->instructions, &program->ir->instructions);
         gir_array_copy(unknown.arena, &unknown.ir->resolutions, &program->ir->resolutions);
-        gir_array_copy(
-            unknown.arena,
-            &unknown.ir->instruction_block,
-            &program->ir->instruction_block
-        );
         const GirMap batches = {0};
         CHECK(gir_program_sync(&unknown, unknown.ir, &batches));
 
@@ -700,7 +694,7 @@ test_buffer_read_widens_across_a_pass(void) {
     GirValueId results[1];
     gir_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     gir_end_compute(module, results);
 
     const GirValueId roots[] = {copy, results[0]};
@@ -765,7 +759,7 @@ test_pass_syncs_descriptor_resources_before_it_begins(void) {
     gir_bind_graphics_pipeline(module, 0);
     gir_bind_image(module, 0, 0, written);
     gir_bind_buffer(module, 0, 1, filled);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     const Declared declared = sampled_image_and_uniform_buffer();
@@ -818,7 +812,7 @@ test_declared_and_descriptor_images_share_one_transition(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_bind_image(module, 0, 0, image);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     Declared declared = sampled_image_and_uniform_buffer();
@@ -870,7 +864,7 @@ test_vertex_index_and_indirect_buffers(void) {
         0,
         filled_nb,
         0,
-        GIR_COUNT(4),
+        4,
         GIR_DRAW_INDEXED_INDIRECT_STRIDE
     );
     gir_end_rendering(module, &end);
@@ -940,12 +934,12 @@ test_load_clear_discards_the_old_contents(void) {
         GirValueId end;
         gir_begin_rendering(module, attachments, 1);
         gir_bind_graphics_pipeline(module, 0);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         gir_end_rendering(module, &end);
 
         if (is_load_clear) {
             GirAttachmentClear *clears = push_array(module->arena, GirAttachmentClear, 1);
-            clears[0] = (GirAttachmentClear){.attachment = target, .color = GIR_INVALID_VALUE};
+            clears[0] = (GirAttachmentClear){.attachment = target, .color = {{0}}};
             for (u32 i = 0; i < module->instructions.len; i++) {
                 GirIR *ir = &module->instructions.data[i];
                 if (ir->kind == GIR_IR_BEGIN_RENDERING) {
@@ -988,7 +982,7 @@ test_present_transitions_to_present(void) {
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
     const GirValueId presented = gir_present(module, end);
 
@@ -1006,389 +1000,6 @@ test_present_transitions_to_present(void) {
                 position_of(program, all.ids[0]) + 1 ==
                 position_of(program, first_of(program, GIR_IR_BEGIN_RENDERING))
             );
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_barriers_sit_in_the_block_of_their_instruction(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = transient_image(module, 1);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId written = clear(module, image);
-    gir_else(module, &written, 1);
-    GirValueId merged;
-    gir_end_if(module, &image, 1, &merged);
-
-    GirProgram *program = compile(module, merged);
-    if (program) {
-        const Barriers all = barriers_of(program, GIR_INVALID_VALUE);
-        CHECK(all.len == 1);
-        if (all.len == 1) {
-            CHECK(gir_module_block_of(program->ir, written) != 0);
-            CHECK(
-                gir_module_block_of(program->ir, all.ids[0]) ==
-                gir_module_block_of(program->ir, written)
-            );
-            CHECK(position_of(program, all.ids[0]) + 1 == position_of(program, written));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static GirValueId
-branch_in_block(const GirProgram *program, GirLabelId block) {
-    for (usize i = 0; i < program->instructions_len; i++) {
-        const GirValueId id = program->instructions[i];
-        if (gir_program_get(program, id)->kind == GIR_IR_BRANCH &&
-            gir_module_block_of(program->ir, id) == block) {
-            return id;
-        }
-    }
-
-    return GIR_INVALID_VALUE;
-}
-
-static void
-test_arms_writing_differently_patch_the_later_arm(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = transient_image(module, 1);
-    const GirValueId source = transient_image(module, 1);
-    const GirValueId sink = transient_image(module, 1);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-    const GirAccess blit_write = GIR_ACCESS_BLIT_WRITE;
-    const GirAccess blit_read = GIR_ACCESS_BLIT_READ;
-
-    gir_if(module, condition);
-    const GirValueId cleared = clear(module, image);
-    gir_else(module, &cleared, 1);
-    const GirValueId written = gir_blit(module, source, image, GIR_FILTER_LINEAR);
-    GirValueId merged;
-    gir_end_if(module, &written, 1, &merged);
-    const GirValueId read = gir_blit(module, merged, sink, GIR_FILTER_LINEAR);
-
-    GirProgram *program = compile(module, read);
-    if (program) {
-        const Barriers on_image = barriers_of(program, image);
-        CHECK(on_image.len == 4);
-        if (on_image.len == 4) {
-            CHECK(is_mip0(program, on_image.ids[0], image, GIR_ACCESS_NONE, GIR_ACCESS_CLEAR, true));
-            CHECK(is_mip0(program, on_image.ids[1], image, GIR_ACCESS_NONE, blit_write, true));
-            CHECK(is_mip0(program, on_image.ids[2], image, blit_write, GIR_ACCESS_CLEAR, false));
-            CHECK(is_mip0(program, on_image.ids[3], image, GIR_ACCESS_CLEAR, blit_read, false));
-
-            const GirValueId first_branch = branch_in_block(program, 2);
-            const GirValueId second_branch = branch_in_block(program, 3);
-            CHECK(first_branch != GIR_INVALID_VALUE && second_branch != GIR_INVALID_VALUE);
-            CHECK(position_of(program, on_image.ids[2]) + 1 == position_of(program, second_branch));
-            CHECK(position_of(program, written) < position_of(program, on_image.ids[2]));
-            CHECK(gir_module_block_of(program->ir, on_image.ids[2]) == 3);
-            CHECK(position_of(program, cleared) + 1 == position_of(program, first_branch));
-            CHECK(position_of(program, on_image.ids[3]) < position_of(program, read));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_untouched_arm_is_discarded_toward_the_written_one(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = transient_image(module, 1);
-    const GirValueId sink = transient_image(module, 1);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-    const GirAccess blit_read = GIR_ACCESS_BLIT_READ;
-
-    gir_if(module, condition);
-    gir_else(module, &image, 1);
-    const GirValueId cleared = clear(module, image);
-    GirValueId merged;
-    gir_end_if(module, &cleared, 1, &merged);
-    const GirValueId read = gir_blit(module, merged, sink, GIR_FILTER_LINEAR);
-
-    GirProgram *program = compile(module, read);
-    if (program) {
-        const Barriers on_image = barriers_of(program, image);
-        CHECK(on_image.len == 3);
-        if (on_image.len == 3) {
-            const GirValueId first_branch = branch_in_block(program, 2);
-            CHECK(is_mip0(program, on_image.ids[0], image, GIR_ACCESS_NONE, GIR_ACCESS_CLEAR, true));
-            CHECK(position_of(program, on_image.ids[0]) + 1 == position_of(program, first_branch));
-            CHECK(gir_module_block_of(program->ir, on_image.ids[0]) == 2);
-            CHECK(is_mip0(program, on_image.ids[1], image, GIR_ACCESS_NONE, GIR_ACCESS_CLEAR, true));
-            CHECK(position_of(program, on_image.ids[1]) + 1 == position_of(program, cleared));
-            CHECK(is_mip0(program, on_image.ids[2], image, GIR_ACCESS_CLEAR, blit_read, false));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_arms_sharing_a_read_need_no_patch(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = imported_image(module, GIR_ACCESS_FRAGMENT_SAMPLED);
-    const GirValueId first = transient_image(module, 1);
-    const GirValueId second = transient_image(module, 1);
-    const GirValueId third = transient_image(module, 1);
-    const GirValueId fourth = transient_image(module, 1);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    const GirValueId opened = gir_copy_image(module, image, first);
-    gir_if(module, condition);
-    const GirValueId blit = gir_blit(module, image, second, GIR_FILTER_LINEAR);
-    const GirValueId taken[] = {blit, image};
-    gir_else(module, taken, 2);
-    const GirValueId copy = gir_copy_image(module, image, third);
-    const GirValueId skipped[] = {copy, image};
-    GirValueId merged[2];
-    gir_end_if(module, skipped, 2, merged);
-    const GirValueId again = gir_blit(module, merged[1], fourth, GIR_FILTER_LINEAR);
-
-    const GirValueId roots[] = {again, merged[0], opened};
-    GirProgram *program = compile_with(module, GIR_NULLPTR, 3, roots);
-    if (program) {
-        const Barriers on_image = barriers_of(program, image);
-        CHECK(on_image.len == 1);
-        if (on_image.len == 1) {
-            CHECK(is_mip0(
-                program,
-                on_image.ids[0],
-                image,
-                GIR_ACCESS_FRAGMENT_SAMPLED,
-                GIR_ACCESS_COPY_READ | GIR_ACCESS_BLIT_READ,
-                false
-            ));
-            CHECK(position_of(program, on_image.ids[0]) < position_of(program, opened));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_root_dead_after_the_merge_is_not_patched(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = transient_image(module, 1);
-    const GirValueId source = transient_image(module, 1);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId cleared = clear(module, image);
-    gir_else(module, &cleared, 1);
-    const GirValueId written = gir_blit(module, source, image, GIR_FILTER_LINEAR);
-    GirValueId merged;
-    gir_end_if(module, &written, 1, &merged);
-
-    GirProgram *program = compile(module, merged);
-    if (program) {
-        CHECK(barriers_of(program, image).len == 2);
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_barrier_from_an_arm_is_not_widened_after_the_merge(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = imported_image(module, GIR_ACCESS_FRAGMENT_SAMPLED);
-    const GirValueId first = transient_image(module, 1);
-    const GirValueId second = transient_image(module, 1);
-    const GirValueId third = transient_image(module, 1);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId taken[] = {gir_blit(module, image, first, GIR_FILTER_LINEAR), image};
-    gir_else(module, taken, 2);
-    const GirValueId skipped[] = {gir_blit(module, image, second, GIR_FILTER_LINEAR), image};
-    GirValueId merged[2];
-    gir_end_if(module, skipped, 2, merged);
-    const GirValueId copy = gir_copy_image(module, merged[1], third);
-
-    const GirValueId roots[] = {copy, merged[0]};
-    GirProgram *program = compile_with(module, GIR_NULLPTR, 2, roots);
-    if (program) {
-        const Barriers on_image = barriers_of(program, image);
-        CHECK(on_image.len == 3);
-        if (on_image.len == 3) {
-            const GirAccess from = GIR_ACCESS_FRAGMENT_SAMPLED;
-            CHECK(is_mip0(program, on_image.ids[0], image, from, GIR_ACCESS_BLIT_READ, false));
-            CHECK(is_mip0(program, on_image.ids[1], image, from, GIR_ACCESS_BLIT_READ, false));
-            CHECK(is_mip0(
-                program,
-                on_image.ids[2],
-                image,
-                from | GIR_ACCESS_BLIT_READ,
-                GIR_ACCESS_COPY_READ,
-                false
-            ));
-            CHECK(position_of(program, on_image.ids[2]) > position_of(program, on_image.ids[1]));
-            CHECK(position_of(program, on_image.ids[2]) < position_of(program, copy));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_barrier_before_the_selection_is_widened_after_the_merge(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = imported_image(module, GIR_ACCESS_FRAGMENT_SAMPLED);
-    const GirValueId first = transient_image(module, 1);
-    const GirValueId second = transient_image(module, 1);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    const GirValueId opened = gir_copy_image(module, image, first);
-    gir_if(module, condition);
-    gir_else(module, &image, 1);
-    GirValueId merged;
-    gir_end_if(module, &image, 1, &merged);
-    const GirValueId blit = gir_blit(module, merged, second, GIR_FILTER_LINEAR);
-
-    const GirValueId roots[] = {blit, opened};
-    GirProgram *program = compile_with(module, GIR_NULLPTR, 2, roots);
-    if (program) {
-        const Barriers on_image = barriers_of(program, image);
-        CHECK(on_image.len == 1);
-        if (on_image.len == 1) {
-            CHECK(is_mip0(
-                program,
-                on_image.ids[0],
-                image,
-                GIR_ACCESS_FRAGMENT_SAMPLED,
-                GIR_ACCESS_COPY_READ | GIR_ACCESS_BLIT_READ,
-                false
-            ));
-            CHECK(position_of(program, on_image.ids[0]) < position_of(program, opened));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_nested_selections_patch_each_level(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = transient_image(module, 1);
-    const GirValueId source = transient_image(module, 1);
-    const GirValueId other = transient_image(module, 1);
-    const GirValueId sink = transient_image(module, 1);
-    const GirValueId outer_condition = gir_declare_bool_var(module, "outer", true);
-    const GirValueId inner_condition = gir_declare_bool_var(module, "inner", false);
-
-    gir_if(module, outer_condition);
-    gir_if(module, inner_condition);
-    const GirValueId cleared = clear(module, image);
-    gir_else(module, &cleared, 1);
-    const GirValueId blitted = gir_blit(module, source, image, GIR_FILTER_LINEAR);
-    GirValueId inner;
-    gir_end_if(module, &blitted, 1, &inner);
-    gir_else(module, &inner, 1);
-    const GirValueId copied = gir_copy_image(module, other, image);
-    GirValueId outer;
-    gir_end_if(module, &copied, 1, &outer);
-    const GirValueId read = gir_blit(module, outer, sink, GIR_FILTER_LINEAR);
-
-    GirProgram *program = compile(module, read);
-    if (program) {
-        const Barriers on_image = barriers_of(program, image);
-        CHECK(on_image.len == 6);
-        if (on_image.len == 6) {
-            const GirValueId *ids = on_image.ids;
-            CHECK(is_mip0(program, ids[0], image, GIR_ACCESS_NONE, GIR_ACCESS_CLEAR, true));
-            CHECK(is_mip0(program, ids[1], image, GIR_ACCESS_NONE, GIR_ACCESS_BLIT_WRITE, true));
-            CHECK(is_mip0(program, ids[2], image, GIR_ACCESS_BLIT_WRITE, GIR_ACCESS_CLEAR, false));
-            CHECK(is_mip0(program, ids[3], image, GIR_ACCESS_NONE, GIR_ACCESS_COPY_WRITE, true));
-            CHECK(is_mip0(program, ids[4], image, GIR_ACCESS_COPY_WRITE, GIR_ACCESS_CLEAR, false));
-            CHECK(is_mip0(program, ids[5], image, GIR_ACCESS_CLEAR, GIR_ACCESS_BLIT_READ, false));
-
-            const GirLabelId inner_else = gir_module_block_of(program->ir, blitted);
-            const GirLabelId outer_else = gir_module_block_of(program->ir, copied);
-            const GirValueId inner_branch = branch_in_block(program, inner_else);
-            const GirValueId outer_branch = branch_in_block(program, outer_else);
-            CHECK(inner_branch != GIR_INVALID_VALUE && outer_branch != GIR_INVALID_VALUE);
-            CHECK(position_of(program, ids[2]) + 1 == position_of(program, inner_branch));
-            CHECK(gir_module_block_of(program->ir, ids[2]) == inner_else);
-            CHECK(position_of(program, ids[4]) + 1 == position_of(program, outer_branch));
-            CHECK(gir_module_block_of(program->ir, ids[4]) == outer_else);
-            CHECK(position_of(program, ids[5]) > position_of(program, outer_branch));
-            CHECK(position_of(program, ids[5]) < position_of(program, read));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_buffer_arms_are_patched_toward_the_join(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId buffer = imported_buffer(module, GIR_ACCESS_COPY_READ);
-    const GirValueId target = transient_buffer(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId filled = fill(module, buffer);
-    gir_else(module, &filled, 1);
-    GirValueId merged;
-    gir_end_if(module, &buffer, 1, &merged);
-    const GirValueId copy = gir_copy_buffer(module, merged, target, GIR_NULLPTR);
-
-    GirProgram *program = compile(module, copy);
-    if (program) {
-        const Barriers on_buffer = barriers_of(program, buffer);
-        CHECK(on_buffer.len == 3);
-        if (on_buffer.len == 3) {
-            CHECK(is_whole(
-                program,
-                on_buffer.ids[0],
-                buffer,
-                GIR_ACCESS_COPY_READ,
-                GIR_ACCESS_CLEAR,
-                false
-            ));
-            CHECK(position_of(program, on_buffer.ids[0]) + 1 == position_of(program, filled));
-            CHECK(is_whole(
-                program,
-                on_buffer.ids[1],
-                buffer,
-                GIR_ACCESS_COPY_READ,
-                GIR_ACCESS_CLEAR,
-                false
-            ));
-            const GirValueId else_branch = branch_in_block(program, 3);
-            CHECK(position_of(program, on_buffer.ids[1]) + 1 == position_of(program, else_branch));
-            CHECK(gir_module_block_of(program->ir, on_buffer.ids[1]) == 3);
-            CHECK(is_whole(
-                program,
-                on_buffer.ids[2],
-                buffer,
-                GIR_ACCESS_CLEAR,
-                GIR_ACCESS_COPY_READ,
-                false
-            ));
-            CHECK(position_of(program, on_buffer.ids[2]) + 1 == position_of(program, copy));
         }
 
         gir_program_free(program);
@@ -1422,15 +1033,6 @@ main(void) {
     test_indirect_dispatch_reads_before_the_pass();
     test_load_clear_discards_the_old_contents();
     test_present_transitions_to_present();
-    test_barriers_sit_in_the_block_of_their_instruction();
-    test_arms_writing_differently_patch_the_later_arm();
-    test_untouched_arm_is_discarded_toward_the_written_one();
-    test_arms_sharing_a_read_need_no_patch();
-    test_root_dead_after_the_merge_is_not_patched();
-    test_barrier_from_an_arm_is_not_widened_after_the_merge();
-    test_barrier_before_the_selection_is_widened_after_the_merge();
-    test_nested_selections_patch_each_level();
-    test_buffer_arms_are_patched_toward_the_join();
 
     return gir_test_failed;
 }

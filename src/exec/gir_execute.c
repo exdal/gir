@@ -68,8 +68,6 @@ struct GirExec {
     const GirDriver *driver;
     GirDriverFrame *frame;
     GirRuntimeValue *values;
-    // for each resource construct a variable fills in, that variable
-    const GirVariableDecl **resource_variables;
     u32 active;
     GirExecQueue queues[GIR_EXEC_QUEUES];
     GirSubmitArray submits;
@@ -122,53 +120,6 @@ gir_exec_forward(GirExec *exec, GirValueId id, GirValueId target) {
     };
 }
 
-static GIR_BOOL
-gir_exec_u32(const GirExec *exec, GirValueId id, u32 *out) {
-    const GirRuntimeValue *value = gir_exec_value(exec, id);
-    if (value->kind != GIR_RUNTIME_VALUE_U32) {
-        return false;
-    }
-
-    *out = value->u32;
-
-    return true;
-}
-
-static GIR_BOOL
-gir_exec_u64(const GirExec *exec, GirValueId id, u64 *out) {
-    const GirRuntimeValue *value = gir_exec_value(exec, id);
-    switch (value->kind) {
-    case GIR_RUNTIME_VALUE_U32: *out = value->u32; return true;
-    case GIR_RUNTIME_VALUE_U64: *out = value->u64; return true;
-    default: return false;
-    }
-}
-
-static GIR_BOOL
-gir_exec_bytes(const GirExec *exec, GirValueId id, const u8 **data, u32 *size) {
-    const GirRuntimeValue *value = gir_exec_value(exec, id);
-    if (value->kind != GIR_RUNTIME_VALUE_BYTES) {
-        return false;
-    }
-
-    *data = value->bytes.data;
-    *size = value->bytes.size;
-
-    return true;
-}
-
-static GIR_BOOL
-gir_exec_i32(const GirExec *exec, GirValueId id, i32 *out) {
-    const GirRuntimeValue *value = gir_exec_value(exec, id);
-    if (value->kind != GIR_RUNTIME_VALUE_I32) {
-        return false;
-    }
-
-    *out = value->i32;
-
-    return true;
-}
-
 static const GirBuffer *
 gir_exec_buffer(const GirExec *exec, GirValueId id) {
     const GirRuntimeValue *value = gir_exec_value(exec, id);
@@ -181,17 +132,6 @@ gir_exec_image(const GirExec *exec, GirValueId id) {
     const GirRuntimeValue *value = gir_exec_value(exec, id);
 
     return value->kind == GIR_RUNTIME_VALUE_IMAGE ? &value->image : GIR_NULLPTR;
-}
-
-static const char *
-gir_exec_name(const GirExec *exec, GirValueId id) {
-    if (id == GIR_INVALID_VALUE) {
-        return GIR_NULLPTR;
-    }
-
-    const GirRuntimeValue *value = gir_exec_value(exec, id);
-
-    return value->kind == GIR_RUNTIME_VALUE_STRING ? value->string : GIR_NULLPTR;
 }
 
 static GIR_BOOL
@@ -284,28 +224,28 @@ gir_exec_flush(GirExec *exec, u32 index) {
             exec->arena,
             queue->lists.data,
             queue->lists.len,
-            sizeof *queue->lists.data
+            sizeof(*queue->lists.data)
         ),
         .waits_len = queue->waits.len,
         .waits = gir_array_clone(
             exec->arena,
             queue->waits.data,
             queue->waits.len,
-            sizeof *queue->waits.data
+            sizeof(*queue->waits.data)
         ),
         .acquire_waits_len = queue->acquire_waits.len,
         .acquire_waits = gir_array_clone(
             exec->arena,
             queue->acquire_waits.data,
             queue->acquire_waits.len,
-            sizeof *queue->acquire_waits.data
+            sizeof(*queue->acquire_waits.data)
         ),
         .presents_len = queue->presents.len,
         .presents = gir_array_clone(
             exec->arena,
             queue->presents.data,
             queue->presents.len,
-            sizeof *queue->presents.data
+            sizeof(*queue->presents.data)
         ),
     };
     gir_array_push(exec->arena, &exec->submits, submit);
@@ -460,118 +400,8 @@ gir_exec_record_barriers(GirExec *exec, const GirValueId *ids, u32 len) {
 
 static GirResult
 gir_exec_constant(GirExec *exec, GirValueId id, const GirConstant *constant) {
-    GirRuntimeValue *value = &exec->values[id];
-    switch (constant->kind) {
-    case GIR_CONST_I32:
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_I32, .i32 = constant->i32};
-        break;
-    case GIR_CONST_U32:
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_U32, .u32 = constant->u32};
-        break;
-    case GIR_CONST_U64:
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_U64, .u64 = constant->u64};
-        break;
-    case GIR_CONST_EXTENT_2D: {
-        *value =
-            (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_EXTENT_2D, .extent2d = constant->extent2d};
-    } break;
-    case GIR_CONST_EXTENT_3D: {
-        *value =
-            (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_EXTENT_3D, .extent3d = constant->extent3d};
-    } break;
-    case GIR_CONST_STRING: {
-        *value = (GirRuntimeValue){
-            .kind = GIR_RUNTIME_VALUE_STRING,
-            .string = gir_module_get_string(exec->ir, constant->string),
-        };
-    } break;
-    case GIR_CONST_ACCESS: {
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_ACCESS, .access = constant->access};
-    } break;
-    case GIR_CONST_CLEAR_VALUE: {
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_CLEAR, .clear = constant->clear_value};
-    } break;
-    }
-
-    return GIR_SUCCESS;
-}
-
-static GirResult
-gir_exec_variable(GirExec *exec, GirValueId id, const GirVariable *variable) {
-    const GirVariableDecl *decl = &exec->ir->variables.data[variable->slot];
-    GirRuntimeValue *value = &exec->values[id];
-    switch (variable->kind.tag) {
-    case GIR_VARIABLE_TAG_BOOL:
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_BOOL, .flag = decl->value.flag};
-        break;
-    case GIR_VARIABLE_TAG_I32:
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_I32, .i32 = decl->value.i32};
-        break;
-    case GIR_VARIABLE_TAG_U32:
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_U32, .u32 = decl->value.u32};
-        break;
-    case GIR_VARIABLE_TAG_EXTENT_2D: {
-        *value =
-            (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_EXTENT_2D, .extent2d = decl->value.extent2d};
-    } break;
-    case GIR_VARIABLE_TAG_EXTENT_3D: {
-        *value =
-            (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_EXTENT_3D, .extent3d = decl->value.extent3d};
-    } break;
-    case GIR_VARIABLE_TAG_CLEAR_VALUE: {
-        *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_CLEAR, .clear = decl->value.clear};
-    } break;
-    case GIR_VARIABLE_TAG_CALLBACK: {
-        *value = (GirRuntimeValue){
-            .kind = GIR_RUNTIME_VALUE_CALLBACK,
-            .callback = {.fn = decl->value.callback.fn, .user = decl->value.callback.user},
-        };
-    } break;
-    case GIR_VARIABLE_TAG_BYTES: {
-        if (!decl->is_bound) {
-            return GIR_ERROR_UNBOUND_VARIABLE;
-        }
-
-        *value = (GirRuntimeValue){
-            .kind = GIR_RUNTIME_VALUE_BYTES,
-            .bytes = {.data = decl->value.bytes, .size = decl->kind.size},
-        };
-    } break;
-    case GIR_VARIABLE_TAG_SWAPCHAIN: {
-        if (!decl->is_bound) {
-            return GIR_ERROR_UNBOUND_VARIABLE;
-        }
-
-        *value = (GirRuntimeValue){
-            .kind = GIR_RUNTIME_VALUE_SWAPCHAIN,
-            .swapchain = {
-                .external = decl->value.swapchain.external,
-                .extent = decl->value.swapchain.extent
-            },
-        };
-    } break;
-    case GIR_VARIABLE_TAG_QUERY_POOL: {
-        if (!decl->is_bound) {
-            return GIR_ERROR_UNBOUND_VARIABLE;
-        }
-
-        *value = (GirRuntimeValue){
-            .kind = GIR_RUNTIME_VALUE_QUERY_POOL,
-            .query_pool = decl->value.query_pool,
-        };
-    } break;
-    case GIR_VARIABLE_TAG_ACCELERATION_STRUCTURE_BUILDS: {
-        if (!decl->is_bound) {
-            return GIR_ERROR_UNBOUND_VARIABLE;
-        }
-
-        *value = (GirRuntimeValue){
-            .kind = GIR_RUNTIME_VALUE_ACCELERATION_STRUCTURE_BUILDS,
-            .builds = {.data = decl->value.builds.data, .len = decl->value.builds.len},
-        };
-    } break;
-    default: return GIR_ERROR_UNSUPPORTED;
-    }
+    exec->values[id] =
+        (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_ACCESS, .access = constant->access};
 
     return GIR_SUCCESS;
 }
@@ -579,37 +409,20 @@ gir_exec_variable(GirExec *exec, GirValueId id, const GirVariable *variable) {
 static GirResult
 gir_exec_construct_buffer(GirExec *exec, GirValueId id, const GirConstructBuffer *construct) {
     GirRuntimeValue *value = &exec->values[id];
-    const GirVariableDecl *variable = exec->resource_variables[id];
-    if (variable) {
-        if (!variable->is_bound) {
-            return GIR_ERROR_UNBOUND_VARIABLE;
-        }
-
-        *value =
-            (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_BUFFER, .buffer = variable->value.buffer};
-
-        return GIR_SUCCESS;
-    }
-
     if (construct->is_imported) {
         *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_BUFFER, .buffer = construct->buffer};
 
         return GIR_SUCCESS;
     }
 
-    u64 size = 0;
-    if (construct->size != GIR_INVALID_VALUE && !gir_exec_u64(exec, construct->size, &size)) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
     const GirBufferInfo info = {
-        .size = size,
+        .size = construct->size,
         .usage = construct->usage,
         .location = construct->location,
         .alignment = 1,
-        .name = gir_exec_name(exec, construct->name),
+        .name = construct->name,
     };
-    GirBuffer buffer = {.size = size};
+    GirBuffer buffer = {.size = construct->size};
     const GirResult result = exec->driver->create_buffer(exec->frame, &info, &buffer);
     if (result != GIR_SUCCESS) {
         return result;
@@ -621,72 +434,14 @@ gir_exec_construct_buffer(GirExec *exec, GirValueId id, const GirConstructBuffer
 }
 
 static GirResult
-gir_exec_bound_image(
-    GirExec *exec, GirValueId id, const GirConstructImage *construct,
-    const GirVariableDecl *variable
-) {
-    if (!variable->is_bound) {
-        return GIR_ERROR_UNBOUND_VARIABLE;
-    }
-
-    const GirImage *image = &variable->value.image;
-    const GirSubresource whole = {
-        .base_level = image->base_level,
-        .level_count = image->level_count,
-        .base_layer = image->base_layer,
-        .layer_count = image->layer_count,
-    };
-    GirSubresource relative;
-    GirSubresource range;
-    const GIR_BOOL is_range_known =
-        gir_exec_u32(exec, construct->base_level, &relative.base_level) &&
-        gir_exec_u32(exec, construct->level_count, &relative.level_count) &&
-        gir_exec_u32(exec, construct->base_layer, &relative.base_layer) &&
-        gir_exec_u32(exec, construct->layer_count, &relative.layer_count);
-    if (!is_range_known || !gir_exec_apply_range(whole, relative, &range)) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
-    exec->values[id] = (GirRuntimeValue){
-        .kind = GIR_RUNTIME_VALUE_IMAGE,
-        .image = {
-            .image = *image,
-            .range = range,
-            .format = image->format,
-            .view_type = image->view_type,
-        },
-    };
-
-    return GIR_SUCCESS;
-}
-
-static GirResult
 gir_exec_construct_image(GirExec *exec, GirValueId id, const GirConstructImage *construct) {
-    const GirVariableDecl *variable = exec->resource_variables[id];
-    if (variable) {
-        return gir_exec_bound_image(exec, id, construct, variable);
-    }
-
-    GirExtent3D extent = {0};
-    if (construct->extent != GIR_INVALID_VALUE) {
-        const GirRuntimeValue *found = gir_exec_value(exec, construct->extent);
-        if (found->kind != GIR_RUNTIME_VALUE_EXTENT_3D) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        extent = found->extent3d;
-    }
-
-    GirSubresource range;
-    const GIR_BOOL is_range_known =
-        gir_exec_u32(exec, construct->base_level, &range.base_level) &&
-        gir_exec_u32(exec, construct->level_count, &range.level_count) &&
-        gir_exec_u32(exec, construct->base_layer, &range.base_layer) &&
-        gir_exec_u32(exec, construct->layer_count, &range.layer_count);
-    if (!is_range_known) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
+    const GirExtent3D extent = construct->extent;
+    const GirSubresource range = {
+        .base_level = construct->base_level,
+        .level_count = construct->level_count,
+        .base_layer = construct->base_layer,
+        .layer_count = construct->layer_count,
+    };
     GirImage image = {
         .external = construct->external,
         .extent = extent,
@@ -715,7 +470,7 @@ gir_exec_construct_image(GirExec *exec, GirValueId id, const GirConstructImage *
             .view_formats_len = construct->view_formats_len,
             .view_formats = construct->view_formats,
             .is_concurrent = construct->is_concurrent,
-            .name = gir_exec_name(exec, construct->name),
+            .name = construct->name,
         };
         const GirResult result = exec->driver->create_image(exec->frame, &info, &image);
         if (result != GIR_SUCCESS) {
@@ -870,12 +625,11 @@ gir_exec_transfer(GirExec *exec, GirValueId id, const GirIR *ir) {
     switch (ir->kind) {
     case GIR_IR_CLEAR: {
         const GirImageView *image = gir_exec_image(exec, ir->clear.attachment);
-        const GirRuntimeValue *color = gir_exec_value(exec, ir->clear.color);
-        if (!image || color->kind != GIR_RUNTIME_VALUE_CLEAR) {
+        if (!image) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
-        driver->cmd_clear_image(exec->frame, list, image, &color->clear);
+        driver->cmd_clear_image(exec->frame, list, image, &ir->clear.color);
         gir_exec_forward(exec, id, ir->clear.attachment);
     } break;
     case GIR_IR_BLIT: {
@@ -950,15 +704,14 @@ gir_exec_transfer(GirExec *exec, GirValueId id, const GirIR *ir) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
-        const u8 *data = update->data;
-        u32 data_len = update->data_len;
-        if (update->source != GIR_INVALID_VALUE &&
-            !gir_exec_bytes(exec, update->source, &data, &data_len)) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        const GirResult updated =
-            gir_exec_update_buffer(exec, list, buffer, update->offset, data, data_len);
+        const GirResult updated = gir_exec_update_buffer(
+            exec,
+            list,
+            buffer,
+            update->offset,
+            update->data,
+            update->data_len
+        );
         if (updated != GIR_SUCCESS) {
             return updated;
         }
@@ -1025,8 +778,7 @@ gir_exec_open_descriptors(GirExec *exec) {
 }
 
 static void
-gir_exec_begin_label(GirExec *exec, GirCommandList list, GirValueId name) {
-    const char *label = gir_exec_name(exec, name);
+gir_exec_begin_label(GirExec *exec, GirCommandList list, const char *label) {
     if (!label || !exec->driver->cmd_begin_label) {
         return;
     }
@@ -1099,13 +851,8 @@ gir_exec_attachment(
             continue;
         }
 
-        const GirRuntimeValue *color = gir_exec_value(exec, begin->clears[i].color);
-        if (color->kind != GIR_RUNTIME_VALUE_CLEAR) {
-            return false;
-        }
-
         out->load_op = GIR_LOAD_OP_CLEAR;
-        out->clear = color->clear;
+        out->clear = begin->clears[i].color;
     }
 
     return true;
@@ -1170,13 +917,9 @@ gir_exec_begin_rendering(GirExec *exec, GirValueId id, const GirBeginRendering *
         }
     }
 
-    if (begin->render_area != GIR_INVALID_VALUE) {
-        const GirRuntimeValue *area = gir_exec_value(exec, begin->render_area);
-        if (area->kind != GIR_RUNTIME_VALUE_EXTENT_2D) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        info.area = (GirRect2D){.width = area->extent2d.width, .height = area->extent2d.height};
+    if (begin->has_render_area) {
+        info.area =
+            (GirRect2D){.width = begin->render_area.width, .height = begin->render_area.height};
     } else if (colors.len != 0) {
         info.area = gir_exec_area_of(&colors.data[0].image);
     } else if (info.has_depth) {
@@ -1211,6 +954,7 @@ gir_exec_begin_compute(GirExec *exec, GirValueId id, const GirBeginCompute *begi
     if (result != GIR_SUCCESS) {
         return result;
     }
+
     if (begin->attachments_len != 0) {
         gir_exec_forward(exec, id, begin->attachments[0].resource);
     }
@@ -1237,7 +981,7 @@ gir_exec_put_descriptor(
         memmove(
             &descriptors->data[at + 1],
             &descriptors->data[at],
-            (descriptors->len - at) * sizeof *descriptors->data
+            (descriptors->len - at) * sizeof(*descriptors->data)
         );
         descriptors->len++;
     }
@@ -1322,19 +1066,6 @@ gir_exec_push_constants(
 
     u8 *bytes = push_array_no_zero(exec->arena, u8, size);
     memcpy(bytes, push->data.data, size);
-    for (u32 i = 0; i < push->variables.len; i++) {
-        const GirPushVariable *variable = &push->variables.data[i];
-        const u8 *data;
-        u32 data_len;
-        if (!gir_exec_bytes(exec, variable->source, &data, &data_len) ||
-            variable->size > data_len || variable->offset < push->offset ||
-            variable->offset - push->offset + variable->size > size) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        memcpy(bytes + (variable->offset - push->offset), data, variable->size);
-    }
-
     for (u32 i = 0; i < push->addresses.len; i++) {
         const GirPushAddress *address = &push->addresses.data[i];
         const GirBuffer *buffer = gir_exec_buffer(exec, address->buffer);
@@ -1390,7 +1121,7 @@ gir_exec_dynamic_state(GirExec *exec, GirCommandList list, const GirDynamicValue
         for (u32 i = 0; i < scissors_len; i++) {
             scissors[i] = gir_rect2d_resolve(dynamic->scissors.data[i], exec->render_area);
             is_same =
-                is_same && memcmp(&scissors[i], &bound->scissors.data[i], sizeof *scissors) == 0;
+                is_same && memcmp(&scissors[i], &bound->scissors.data[i], sizeof(*scissors)) == 0;
         }
 
         if (!is_same) {
@@ -1519,7 +1250,9 @@ gir_exec_indirect(
     *draw = (GirIndirectDraw){.buffer = *commands, .offset = offset, .stride = stride};
     GirValueId count_buffer;
     if (!gir_draw_count_buffer(count, &count_buffer)) {
-        return gir_exec_u32(exec, count->fixed, &draw->count);
+        draw->count = count->fixed;
+
+        return true;
     }
 
     const GirBuffer *counts = gir_exec_buffer(exec, count_buffer);
@@ -1531,13 +1264,9 @@ gir_exec_indirect(
     draw->count_buffer = *counts;
     draw->count_offset = count->offset;
 
-    return gir_exec_u32(exec, count->max, &draw->max_count);
-}
+    draw->max_count = count->max;
 
-static GIR_BOOL
-gir_exec_u32x3(const GirExec *exec, GirValueId x, GirValueId y, GirValueId z, u32 out[3]) {
-    return gir_exec_u32(exec, x, &out[0]) && gir_exec_u32(exec, y, &out[1]) &&
-           gir_exec_u32(exec, z, &out[2]);
+    return true;
 }
 
 static GirResult
@@ -1552,19 +1281,14 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
             return result;
         }
 
-        u32 counts[4];
-        if (!gir_exec_u32x3(
-                exec,
-                draw->vertex_count,
-                draw->instance_count,
-                draw->first_vertex,
-                counts
-            ) ||
-            !gir_exec_u32(exec, draw->first_instance, &counts[3])) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        driver->cmd_draw(exec->frame, list, counts[0], counts[1], counts[2], counts[3]);
+        driver->cmd_draw(
+            exec->frame,
+            list,
+            draw->vertex_count,
+            draw->instance_count,
+            draw->first_vertex,
+            draw->first_instance
+        );
         gir_exec_forward(exec, id, draw->pass);
     } break;
     case GIR_IR_DRAW_INDEXED: {
@@ -1574,28 +1298,14 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
             return result;
         }
 
-        u32 counts[4];
-        i32 vertex_offset;
-        if (!gir_exec_u32x3(
-                exec,
-                draw->index_count,
-                draw->instance_count,
-                draw->first_index,
-                counts
-            ) ||
-            !gir_exec_u32(exec, draw->first_instance, &counts[3]) ||
-            !gir_exec_i32(exec, draw->vertex_offset, &vertex_offset)) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
         driver->cmd_draw_indexed(
             exec->frame,
             list,
-            counts[0],
-            counts[1],
-            counts[2],
-            vertex_offset,
-            counts[3]
+            draw->index_count,
+            draw->instance_count,
+            draw->first_index,
+            draw->vertex_offset,
+            draw->first_instance
         );
         gir_exec_forward(exec, id, draw->pass);
     } break;
@@ -1628,12 +1338,7 @@ gir_exec_draw(GirExec *exec, GirValueId id, const GirIR *ir) {
             return result;
         }
 
-        u32 groups[3];
-        if (!gir_exec_u32x3(exec, draw->x, draw->y, draw->z, groups)) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        driver->cmd_draw_mesh_tasks(exec->frame, list, groups[0], groups[1], groups[2]);
+        driver->cmd_draw_mesh_tasks(exec->frame, list, draw->x, draw->y, draw->z);
         gir_exec_forward(exec, id, draw->pass);
     } break;
     case GIR_IR_DRAW_MESH_TASKS_INDIRECT: {
@@ -1682,42 +1387,11 @@ gir_exec_dispatch(GirExec *exec, GirValueId id, const GirDispatch *dispatch) {
     gir_exec_forward(exec, id, dispatch->pass);
 
     const GirDispatchSize *size = &dispatch->size;
-    u32 counts[3];
+    u32 counts[3] = {size->x, size->y, size->z};
     GIR_BOOL is_groups = false;
     switch (size->kind) {
-    case GIR_DISPATCH_SIZE_GROUPS: {
-        if (!gir_exec_u32x3(exec, size->x, size->y, size->z, counts)) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        is_groups = true;
-    } break;
-    case GIR_DISPATCH_SIZE_INVOCATIONS: {
-        if (!gir_exec_u32x3(exec, size->x, size->y, size->z, counts)) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-    } break;
-    case GIR_DISPATCH_SIZE_INVOCATIONS_PER_PIXEL: {
-        const GirImageView *image = gir_exec_image(exec, size->resource);
-        if (!image) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        const GirExtent3D extent = gir_exec_view_extent(image);
-        counts[0] = gir_scaled(extent.width, size->scale[0]);
-        counts[1] = gir_scaled(extent.height, size->scale[1]);
-        counts[2] = gir_scaled(extent.depth, size->scale[2]);
-    } break;
-    case GIR_DISPATCH_SIZE_INVOCATIONS_PER_ELEMENT: {
-        const GirBuffer *buffer = gir_exec_buffer(exec, size->resource);
-        if (!buffer) {
-            return GIR_ERROR_INVALID_PROGRAM;
-        }
-
-        counts[0] = gir_scaled(buffer->size / GIR_MAX(size->element_size, 1), size->scale[0]);
-        counts[1] = 1;
-        counts[2] = 1;
-    } break;
+    case GIR_DISPATCH_SIZE_GROUPS: is_groups = true; break;
+    case GIR_DISPATCH_SIZE_INVOCATIONS: break;
     case GIR_DISPATCH_SIZE_INDIRECT: {
         const GirBuffer *buffer = gir_exec_buffer(exec, size->resource);
         if (!buffer || size->offset > buffer->size) {
@@ -1768,12 +1442,7 @@ gir_exec_trace_rays(GirExec *exec, GirValueId id, const GirTraceRays *trace) {
         return result;
     }
 
-    u32 size[3];
-    if (!gir_exec_u32x3(exec, trace->width, trace->height, trace->depth, size)) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
-    exec->driver->cmd_trace_rays(exec->frame, list, size[0], size[1], size[2]);
+    exec->driver->cmd_trace_rays(exec->frame, list, trace->width, trace->height, trace->depth);
     gir_exec_forward(exec, id, trace->pass);
 
     return GIR_SUCCESS;
@@ -1782,9 +1451,7 @@ gir_exec_trace_rays(GirExec *exec, GirValueId id, const GirTraceRays *trace) {
 static GirResult
 gir_exec_bind_vertex_buffers(GirExec *exec, GirValueId id, const GirBindVertexBuffers *bind) {
     const GirRuntimeValue *buffers = gir_exec_value(exec, bind->buffers);
-    const GirRuntimeValue *offsets = gir_exec_value(exec, bind->offsets);
-    if (buffers->kind != GIR_RUNTIME_VALUE_ARRAY || offsets->kind != GIR_RUNTIME_VALUE_ARRAY ||
-        buffers->array.len != offsets->array.len) {
+    if (buffers->kind != GIR_RUNTIME_VALUE_ARRAY) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
@@ -1793,12 +1460,12 @@ gir_exec_bind_vertex_buffers(GirExec *exec, GirValueId id, const GirBindVertexBu
     u64 *bound_offsets = push_array_no_zero(exec->arena, u64, len);
     for (u32 i = 0; i < len; i++) {
         const GirBuffer *buffer = gir_exec_buffer(exec, buffers->array.elements[i]);
-        if (!buffer || !gir_exec_u64(exec, offsets->array.elements[i], &bound_offsets[i]) ||
-            bound_offsets[i] > buffer->size) {
+        if (!buffer || bind->offsets[i] > buffer->size) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
         bound[i] = *buffer;
+        bound_offsets[i] = bind->offsets[i];
     }
 
     GirCommandList list;
@@ -1865,11 +1532,6 @@ gir_exec_end_compute(GirExec *exec, GirValueId id, const GirEndCompute *end) {
 
 static GirResult
 gir_exec_call_opaque(GirExec *exec, GirValueId id, const GirCallOpaque *call) {
-    const GirRuntimeValue *body = gir_exec_value(exec, call->body);
-    if (body->kind != GIR_RUNTIME_VALUE_CALLBACK) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
     // the callback binds its own descriptors, it can add to them or skip the work altogether
     const GirDrawContext *context = &call->context;
     GirCommandList list;
@@ -1899,8 +1561,8 @@ gir_exec_call_opaque(GirExec *exec, GirValueId id, const GirCallOpaque *call) {
         .pipeline = context->pipeline,
     };
     gir_array_copy(exec->arena, &recorder.descriptors, &exec->descriptors);
-    if (body->callback.fn) {
-        body->callback.fn(body->callback.user, &recorder);
+    if (call->fn) {
+        call->fn(call->user, &recorder);
     }
 
     // whatever the callback recorded replaced what was bound
@@ -2020,6 +1682,7 @@ gir_recorder_push_constant_bytes(GirRecorder *recorder, u32 offset, const void *
 
     if (recorder->pipeline == GIR_INVALID_PIPELINE) {
         gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+
         return;
     }
 
@@ -2108,6 +1771,7 @@ gir_recorder_bind_buffer(
 ) {
     if (offset > buffer->size) {
         gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+
         return;
     }
 
@@ -2131,6 +1795,7 @@ gir_recorder_bind_vertex_buffer(
 
     if (offset > buffer->size) {
         gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+
         return;
     }
 
@@ -2148,6 +1813,7 @@ gir_recorder_bind_index_buffer(
 
     if (offset > buffer->size) {
         gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+
         return;
     }
 
@@ -2166,6 +1832,7 @@ gir_recorder_transfer(GirRecorder *recorder) {
     GirExec *exec = recorder->exec;
     if (exec->is_rendering) {
         gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+
         return false;
     }
 
@@ -2339,6 +2006,7 @@ gir_recorder_draw_indirect(
 ) {
     if (offset > buffer->size) {
         gir_recorder_fail(recorder, GIR_ERROR_INVALID_PROGRAM);
+
         return;
     }
 
@@ -2362,33 +2030,21 @@ gir_recorder_dispatch(GirRecorder *recorder, u32 groups_x, u32 groups_y, u32 gro
     }
 }
 
-static const GirExternalSwapchain *
-gir_exec_swapchain(const GirExec *exec, GirValueId id) {
-    const GirRuntimeValue *value = gir_exec_value(exec, id);
-
-    return value->kind == GIR_RUNTIME_VALUE_SWAPCHAIN ? &value->swapchain.external : GIR_NULLPTR;
-}
-
 static GirResult
 gir_exec_acquire_next_image(GirExec *exec, GirValueId id, const GirAcquireNextImage *acquire) {
-    const GirExternalSwapchain *swapchain = gir_exec_swapchain(exec, acquire->swapchain);
-    if (!swapchain) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
     u32 image_index;
-    const GirResult result = exec->driver->acquire_next_image(exec->frame, swapchain, &image_index);
+    const GirResult result =
+        exec->driver->acquire_next_image(exec->frame, &acquire->swapchain, &image_index);
     if (result != GIR_SUCCESS) {
         return result;
     }
 
     const GirExecAcquire acquired = {
         .id = id,
-        .swapchain = *swapchain,
+        .swapchain = acquire->swapchain,
         .image_index = image_index,
     };
     gir_array_push(exec->arena, &exec->acquires, acquired);
-    exec->values[id] = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_U32, .u32 = image_index};
 
     return GIR_SUCCESS;
 }
@@ -2468,11 +2124,13 @@ gir_exec_present(GirExec *exec, const GirExport *export) {
 
 static GirResult
 gir_exec_construct_query_pool(GirExec *exec, GirValueId id, const GirConstructQueryPool *construct) {
-    GirQueryPool pool = {.type = construct->type, .count = construct->count};
-    const GirResult result =
-        exec->driver->create_query_pool(exec->frame, construct->type, construct->count, &pool);
-    if (result != GIR_SUCCESS) {
-        return result;
+    GirQueryPool pool = construct->pool;
+    if (!construct->is_imported) {
+        const GirResult result =
+            exec->driver->create_query_pool(exec->frame, pool.type, pool.count, &pool);
+        if (result != GIR_SUCCESS) {
+            return result;
+        }
     }
 
     exec->values[id] = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_QUERY_POOL, .query_pool = pool};
@@ -2482,12 +2140,7 @@ gir_exec_construct_query_pool(GirExec *exec, GirValueId id, const GirConstructQu
 
 static GirResult
 gir_exec_build_acceleration_structures(GirExec *exec, const GirBuildAccelerationStructures *build) {
-    const GirRuntimeValue *builds = gir_exec_value(exec, build->builds);
-    if (builds->kind != GIR_RUNTIME_VALUE_ACCELERATION_STRUCTURE_BUILDS) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
-    if (builds->builds.len == 0) {
+    if (build->builds_len == 0) {
         return GIR_SUCCESS;
     }
 
@@ -2500,7 +2153,7 @@ gir_exec_build_acceleration_structures(GirExec *exec, const GirBuildAcceleration
     for (u32 i = 0; i < build->addresses_len; i++) {
         const GirAccelerationStructureAddress *address = &build->addresses[i];
         const GirBuffer *buffer = gir_exec_buffer(exec, address->buffer);
-        if (address->build_index >= builds->builds.len || !buffer ||
+        if (address->build_index >= build->builds_len || !buffer ||
             address->offset >= buffer->size) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
@@ -2530,7 +2183,7 @@ gir_exec_build_acceleration_structures(GirExec *exec, const GirBuildAcceleration
         GirAccelerationStructurePatch,
         GIR_MAX(build->addresses_len, 1)
     );
-    for (u32 index = 0; index < builds->builds.len; index++) {
+    for (u32 index = 0; index < build->builds_len; index++) {
         u32 own_len = 0;
         for (u32 i = 0; i < build->addresses_len; i++) {
             if (build_of[i] == index) {
@@ -2541,7 +2194,7 @@ gir_exec_build_acceleration_structures(GirExec *exec, const GirBuildAcceleration
         result = exec->driver->cmd_build_acceleration_structure(
             exec->frame,
             list,
-            builds->builds.data,
+            build->builds,
             index,
             own,
             own_len
@@ -2550,7 +2203,7 @@ gir_exec_build_acceleration_structures(GirExec *exec, const GirBuildAcceleration
             return result;
         }
 
-        if (index + 1 < builds->builds.len) {
+        if (index + 1 < build->builds_len) {
             const GirDriverBarrier barrier = {
                 .target = GIR_BARRIER_TARGET_MEMORY,
                 .src_access = GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_RW,
@@ -2658,10 +2311,8 @@ gir_exec_instruction(GirExec *exec, GirValueId id, const GirIR *ir) {
     case GIR_IR_UPDATE_BUFFER:
     case GIR_IR_COPY_IMAGE:
     case GIR_IR_RESOLVE_IMAGE: return gir_exec_transfer(exec, id, ir);
-    case GIR_IR_TYPE:
-    case GIR_IR_SELECTION_MERGE: return GIR_SUCCESS;
+    case GIR_IR_TYPE: return GIR_SUCCESS;
     case GIR_IR_CONST: return gir_exec_constant(exec, id, &ir->constant);
-    case GIR_IR_VARIABLE: return gir_exec_variable(exec, id, &ir->variable);
     case GIR_IR_ARRAY: {
         exec->values[id] = (GirRuntimeValue){
             .kind = GIR_RUNTIME_VALUE_ARRAY,
@@ -2672,13 +2323,11 @@ gir_exec_instruction(GirExec *exec, GirValueId id, const GirIR *ir) {
     }
     case GIR_IR_INDEX: {
         const GirRuntimeValue *array = gir_exec_value(exec, ir->index.array);
-        u32 index;
-        if (array->kind != GIR_RUNTIME_VALUE_ARRAY ||
-            !gir_exec_u32(exec, ir->index.index, &index) || index >= array->array.len) {
+        if (array->kind != GIR_RUNTIME_VALUE_ARRAY || ir->index.index >= array->array.len) {
             return GIR_ERROR_INVALID_PROGRAM;
         }
 
-        gir_exec_forward(exec, id, array->array.elements[index]);
+        gir_exec_forward(exec, id, array->array.elements[ir->index.index]);
 
         return GIR_SUCCESS;
     }
@@ -2754,23 +2403,9 @@ gir_exec_instruction(GirExec *exec, GirValueId id, const GirIR *ir) {
     }
 }
 
-static GIR_BOOL
-gir_exec_jump(const GirProgram *program, GirLabelId target, usize *pc) {
-    u32 index;
-    if (!gir_program_label_index(program, target, &index)) {
-        return false;
-    }
-
-    *pc = index;
-
-    return true;
-}
-
 static GirResult
 gir_exec_run(GirExec *exec) {
     const GirProgram *program = exec->program;
-    GirLabelId block = GIR_ENTRY_LABEL;
-    GirLabelId arrived_from = GIR_ENTRY_LABEL;
     for (usize pc = 0; pc < program->instructions_len;) {
         const GirValueId id = program->instructions[pc];
         const GirIR *ir = gir_program_get(program, id);
@@ -2795,44 +2430,7 @@ gir_exec_run(GirExec *exec) {
             }
         }
             continue;
-        case GIR_IR_LABEL: block = ir->label.label; break;
-        case GIR_IR_BRANCH: {
-            if (!gir_exec_jump(program, ir->branch.target, &pc)) {
-                return GIR_ERROR_INVALID_PROGRAM;
-            }
-
-            arrived_from = block;
-        }
-            continue;
-        case GIR_IR_BRANCH_CONDITIONAL: {
-            const GirBranchConditional *branch = &ir->branch_conditional;
-            const GirRuntimeValue *condition = gir_exec_value(exec, branch->condition);
-            if (condition->kind != GIR_RUNTIME_VALUE_BOOL) {
-                return GIR_ERROR_INVALID_PROGRAM;
-            }
-
-            const GirLabelId target = condition->flag ? branch->true_label : branch->false_label;
-            if (!gir_exec_jump(program, target, &pc)) {
-                return GIR_ERROR_INVALID_PROGRAM;
-            }
-
-            arrived_from = block;
-        }
-            continue;
         case GIR_IR_RETURN: return GIR_SUCCESS;
-        case GIR_IR_PHI: {
-            u32 chosen = 0;
-            while (chosen < ir->phi.incoming_len &&
-                   ir->phi.incoming[chosen].label != arrived_from) {
-                chosen++;
-            }
-
-            if (chosen == ir->phi.incoming_len) {
-                return GIR_ERROR_INVALID_PROGRAM;
-            }
-
-            gir_exec_forward(exec, id, ir->phi.incoming[chosen].value);
-        } break;
         default: {
             gir_exec_route(exec, ir);
             const GirResult result = gir_exec_instruction(exec, id, ir);
@@ -2882,7 +2480,7 @@ gir_exec_finish(GirExec *exec) {
     const GirSubmit join = {
         .domain = GIR_DOMAIN_GRAPHICS,
         .waits_len = waits_len,
-        .waits = gir_array_clone(exec->arena, waits, waits_len, sizeof *waits),
+        .waits = gir_array_clone(exec->arena, waits, waits_len, sizeof(*waits)),
     };
     gir_array_push(exec->arena, &exec->submits, join);
 }
@@ -2900,14 +2498,6 @@ gir_execute(const GirProgram *program, const GirDriver *driver) {
         .driver = driver,
     };
     exec.values = push_array(exec.arena, GirRuntimeValue, program->ir->instructions.len);
-    exec.resource_variables =
-        push_array(exec.arena, const GirVariableDecl *, program->ir->instructions.len);
-    for (u32 i = 0; i < program->ir->variables.len; i++) {
-        const GirVariableDecl *decl = &program->ir->variables.data[i];
-        if (decl->resource != GIR_INVALID_VALUE) {
-            exec.resource_variables[decl->resource] = decl;
-        }
-    }
 
     GirResult result = driver->begin_frame(driver->user, &exec.frame);
     if (result != GIR_SUCCESS) {

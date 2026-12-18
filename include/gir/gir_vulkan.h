@@ -5,6 +5,8 @@
 
 #include <vulkan/vulkan_core.h>
 
+GIR_EXTERN_C_BEGIN
+
 typedef struct GirVulkanContext GirVulkanContext;
 
 // What the device was created with. It needs Vulkan 1.1, and dynamicRendering (Vulkan 1.3 or
@@ -66,11 +68,11 @@ GirDriver gir_vulkan_driver(GirVulkanContext *context);
 
 // Host visible memory is always coherent. A resource is destroyed right away, so no frame in flight
 // may still use it.
-GirResult gir_vulkan_create_buffer(
-    GirVulkanContext *context, const GirBufferInfo *info, GirBuffer *buffer
-);
+GirResult
+gir_vulkan_create_buffer(GirVulkanContext *context, const GirBufferInfo *info, GirBuffer *buffer);
 void gir_vulkan_destroy_buffer(GirVulkanContext *context, const GirBuffer *buffer);
-GirResult gir_vulkan_create_image(GirVulkanContext *context, const GirImageInfo *info, GirImage *image);
+GirResult
+gir_vulkan_create_image(GirVulkanContext *context, const GirImageInfo *info, GirImage *image);
 void gir_vulkan_destroy_image(GirVulkanContext *context, const GirImage *image);
 // GIR_NULLPTR unless gir allocated the buffer in host visible memory.
 void *gir_vulkan_buffer_mapped(const GirBuffer *buffer);
@@ -117,5 +119,7 @@ void gir_vulkan_release_swapchain(GirVulkanContext *context, const GirExternalSw
 VkBuffer gir_vulkan_buffer_handle(const GirBuffer *buffer);
 VkImage gir_vulkan_image_handle(const GirImage *image);
 VkFormat gir_vulkan_format(const GirVulkanContext *context, GirFormat format);
+
+GIR_EXTERN_C_END
 
 #endif

@@ -625,7 +625,7 @@ gir_tlsf_clear(GirVirtualBlock *virtual_block) {
         block = prev;
     }
 
-    memset(tlsf->free_lists, 0, tlsf->lists_len * sizeof *tlsf->free_lists);
+    memset(tlsf->free_lists, 0, tlsf->lists_len * sizeof(*tlsf->free_lists));
     memset(tlsf->inner_is_free_bitmap, 0, tlsf->memory_classes * sizeof(u32));
 }
 
@@ -880,7 +880,7 @@ gir_linear_cleanup(GirLinear *linear) {
     while (linear->second_null > 0 && second->data[0].is_free) {
         linear->second_null--;
         second->len--;
-        memmove(second->data, second->data + 1, second->len * sizeof *second->data);
+        memmove(second->data, second->data + 1, second->len * sizeof(*second->data));
     }
 
     if (gir_linear_should_compact_1st(linear)) {
@@ -1096,6 +1096,7 @@ gir_virtual_allocate(
                 : gir_linear_request_lower(block, info->size, alignment, offset, &place);
         if (!is_placed) {
             *offset = ~(u64)0;
+
             return false;
         }
 

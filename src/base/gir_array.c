@@ -20,6 +20,7 @@ gir_array_grow(Arena *arena, void *data, u32 len, u32 *cap, u32 min_cap, usize e
     }
 
     *cap = (u32)new_cap;
+
     return new_data;
 }
 

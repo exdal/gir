@@ -3,6 +3,8 @@
 
 #include "gir/gir_common.h"
 
+GIR_EXTERN_C_BEGIN
+
 typedef struct GirExtent2D GirExtent2D;
 struct GirExtent2D {
     u32 width;
@@ -64,5 +66,7 @@ GirRect2DSpec gir_rect2d_absolute(i32 x, i32 y, u32 width, u32 height);
 GirRect2DSpec gir_rect2d_relative(f32 x, f32 y, f32 width, f32 height);
 GirRect2D gir_rect2d_resolve(GirRect2DSpec spec, GirRect2D area);
 GirRect2DKey gir_rect2d_key(GirRect2DSpec spec);
+
+GIR_EXTERN_C_END
 
 #endif

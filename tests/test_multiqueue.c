@@ -22,6 +22,7 @@ image_info(void) {
 static GirValueId
 transient_image(GirModule *module) {
     const GirImageInfo info = image_info();
+
     return gir_transient_image(module, &info);
 }
 
@@ -55,6 +56,7 @@ fill(GirModule *module, GirValueId buffer) {
 static GirValueId
 clear(GirModule *module, GirValueId image) {
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
+
     return gir_clear(module, image, &black);
 }
 
@@ -68,7 +70,7 @@ compute_pass(
     const GirValueId begin = module->pass.begin;
     gir_with_domain(module, domain);
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     GirValueId results[2];
     gir_end_compute(module, results);
     if (result) {
@@ -84,6 +86,7 @@ pass_on(
     GirValueId *result
 ) {
     const GirResourceAccess attachments[] = {{resource, access}};
+
     return compute_pass(module, attachments, 1, domain, result);
 }
 
@@ -123,13 +126,6 @@ all_of(const GirProgram *program, GirIRKind kind) {
     }
 
     return found;
-}
-
-static GirValueId
-first_of(const GirProgram *program, GirIRKind kind) {
-    const Found found = all_of(program, kind);
-
-    return found.len != 0 ? found.ids[0] : GIR_INVALID_VALUE;
 }
 
 static const GirBarrier *
@@ -550,79 +546,6 @@ test_return_leaves_transient_images_alone(void) {
     gir_module_free(module);
 }
 
-static void
-test_owner_waits_on_async_readers_before_a_selection(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = transient_image(module);
-    const GirValueId cleared = clear(module, image);
-    GirValueId read;
-    pass_on(module, cleared, GIR_ACCESS_COMPUTE_SAMPLED, GIR_DOMAIN_COMPUTE, &read);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    const GirValueId written = clear(module, read);
-    gir_else(module, &written, 1);
-    GirValueId merged;
-    gir_end_if(module, &read, 1, &merged);
-
-    GirProgram *program = compile(module, 1, &merged);
-    if (program) {
-        const GirValueId selection = first_of(program, GIR_IR_SELECTION_MERGE);
-        const GirValueId settled = sync_between(program, GIR_DOMAIN_COMPUTE, GIR_DOMAIN_GRAPHICS);
-        CHECK(settled != GIR_INVALID_VALUE);
-        CHECK(all_of(program, GIR_IR_QUEUE_SYNC).len == 2);
-        if (settled != GIR_INVALID_VALUE) {
-            CHECK(sync_at(program, settled)->dst_access == GIR_ACCESS_MEMORY_READ);
-            CHECK(position_of(program, settled) + 1 == position_of(program, selection));
-        }
-
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_branches_leaving_two_owners_share_a_transient_image(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = transient_image(module);
-    const GirValueId cleared = clear(module, image);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    GirValueId read;
-    pass_on(module, cleared, GIR_ACCESS_COMPUTE_SAMPLED, GIR_DOMAIN_COMPUTE, &read);
-    gir_else(module, &read, 1);
-    GirValueId merged;
-    gir_end_if(module, &cleared, 1, &merged);
-
-    GirProgram *program = compile(module, 1, &merged);
-    if (program) {
-        CHECK(is_concurrent(program, image));
-        gir_program_free(program);
-    }
-
-    gir_module_free(module);
-}
-
-static void
-test_imported_image_with_two_owners_fails_to_compile(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId image = imported_image(module, GIR_ACCESS_FRAGMENT_SAMPLED);
-    const GirValueId cleared = clear(module, image);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-
-    gir_if(module, condition);
-    GirValueId read;
-    pass_on(module, cleared, GIR_ACCESS_COMPUTE_SAMPLED, GIR_DOMAIN_COMPUTE, &read);
-    gir_else(module, &read, 1);
-    GirValueId merged;
-    gir_end_if(module, &cleared, 1, &merged);
-
-    CHECK(gir_module_compile(module, GIR_NULLPTR, 1, &merged) == GIR_NULLPTR);
-    gir_module_free(module);
-}
-
 int
 main(void) {
     test_queue_sync_is_an_ordinary_instruction();
@@ -636,9 +559,6 @@ main(void) {
     test_release_then_sync_then_own_barriers();
     test_return_hands_an_imported_image_back_to_graphics();
     test_return_leaves_transient_images_alone();
-    test_owner_waits_on_async_readers_before_a_selection();
-    test_branches_leaving_two_owners_share_a_transient_image();
-    test_imported_image_with_two_owners_fails_to_compile();
 
     return gir_test_failed;
 }

@@ -20,6 +20,7 @@ struct Lives {
 static u32
 next_random(u32 *state) {
     *state = *state * 1664525u + 1013904223u;
+
     return *state >> 8;
 }
 
@@ -41,6 +42,7 @@ allocate(GirVirtualBlock *block, Lives *lives, const GirVirtualAllocationInfo *i
     u64 offset;
     if (!gir_virtual_allocate(block, info, &allocation, &offset)) {
         CHECK(allocation == 0);
+
         return false;
     }
 

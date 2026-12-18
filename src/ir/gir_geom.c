@@ -6,6 +6,7 @@ static u32
 gir_f32_bits(f32 f) {
     u32 bits;
     memcpy(&bits, &f, sizeof(bits));
+
     return bits;
 }
 
@@ -39,6 +40,7 @@ gir_rect2d_resolve(GirRect2DSpec spec, GirRect2D area) {
     case GIR_RECT2D_ABSOLUTE: return spec.data.absolute.rect;
     case GIR_RECT2D_RELATIVE: {
         GirRect2DRelative rel = spec.data.relative;
+
         return (GirRect2D){
             .x = area.x + (i32)((f32)area.width * rel.x),
             .y = area.y + (i32)((f32)area.height * rel.y),
@@ -62,6 +64,7 @@ gir_rect2d_key(GirRect2DSpec spec) {
     }
     case GIR_RECT2D_ABSOLUTE: {
         GirRect2D rect = spec.data.absolute.rect;
+
         return (GirRect2DKey){
             .kind = 1,
             .values = {(u32)rect.x, (u32)rect.y, rect.width, rect.height},
@@ -69,6 +72,7 @@ gir_rect2d_key(GirRect2DSpec spec) {
     }
     case GIR_RECT2D_RELATIVE: {
         GirRect2DRelative rel = spec.data.relative;
+
         return (GirRect2DKey){
             .kind = 2,
             .values = {

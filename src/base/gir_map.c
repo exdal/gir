@@ -22,6 +22,7 @@ gir_map_get(const GirMap *map, u64 key) {
     }
 
     GirMapSlot *slot = gir_map_find_slot(map->slots, map->cap, key);
+
     return slot->is_used ? &slot->value : GIR_NULLPTR;
 }
 

@@ -110,7 +110,6 @@ test_side_effects(void) {
     } cases[] = {
         {GIR_IR_TYPE, GIR_SIDE_EFFECT_EMPTY},
         {GIR_IR_CONST, GIR_SIDE_EFFECT_EMPTY},
-        {GIR_IR_VARIABLE, GIR_SIDE_EFFECT_EMPTY},
         {GIR_IR_ARRAY, GIR_SIDE_EFFECT_EMPTY},
         {GIR_IR_INDEX, GIR_SIDE_EFFECT_EMPTY},
         {GIR_IR_VIEW, GIR_SIDE_EFFECT_EMPTY},
@@ -164,17 +163,12 @@ test_side_effects(void) {
         {GIR_IR_TRACE_RAYS, GIR_SIDE_EFFECT_COMMAND | GIR_SIDE_EFFECT_READS_STATE},
         {GIR_IR_END_COMPUTE, GIR_SIDE_EFFECT_COMMAND},
         {GIR_IR_PASS_RESULT, GIR_SIDE_EFFECT_EMPTY},
-        {GIR_IR_LABEL, GIR_SIDE_EFFECT_CONTROL},
-        {GIR_IR_SELECTION_MERGE, GIR_SIDE_EFFECT_CONTROL},
-        {GIR_IR_PHI, GIR_SIDE_EFFECT_CONTROL},
-        {GIR_IR_BRANCH, GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR},
-        {GIR_IR_BRANCH_CONDITIONAL, GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR},
         {GIR_IR_RETURN, GIR_SIDE_EFFECT_CONTROL | GIR_SIDE_EFFECT_TERMINATOR},
         {GIR_IR_BARRIER, GIR_SIDE_EFFECT_SYNC | GIR_SIDE_EFFECT_COMMAND},
         {GIR_IR_QUEUE_SYNC, GIR_SIDE_EFFECT_SYNC | GIR_SIDE_EFFECT_COMMAND},
     };
-    CHECK(sizeof cases / sizeof cases[0] == GIR_IR_QUEUE_SYNC + 1);
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    CHECK(sizeof(cases) / sizeof(cases[0]) == GIR_IR_QUEUE_SYNC + 1);
+    for (usize i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const GirIR ir = {.kind = cases[i].kind};
         const GIR_BOOL is_terminator = cases[i].expected & GIR_SIDE_EFFECT_TERMINATOR;
         CHECK(gir_ir_side_effects(&ir) == cases[i].expected);
@@ -211,13 +205,13 @@ test_underlying_object(void) {
     const GirValueId swapchain_image =
         gir_acquire_next_image(module, &swapchain, GIR_FORMAT_BGRA8_SRGB, GIR_SAMPLES_1, &extent);
     const GirValueId elements[] = {image, other};
-    const GirValueId ty = gir_module_lower_u32(module, 0);
+    const GirValueId ty = gir_module_lower_type(
+        module,
+        (GirType){GIR_TYPE_KIND_U64, GIR_FORMAT_UNDEFINED, GIR_SAMPLES_1}
+    );
     const GirValueId array = gir_module_lower_array(module, ty, 2, elements);
     const GirValueId empty_array = gir_module_lower_array(module, ty, 0, GIR_NULLPTR);
-    const GirValueId element = gir_module_lower_index(module, array, ty);
-    const GirPhiIncoming incoming[] = {{buffer, 1}, {image, 2}};
-    const GirValueId phi = gir_module_emit_phi(module, 2, incoming);
-    const GirValueId empty_phi = gir_module_emit_phi(module, 0, GIR_NULLPTR);
+    const GirValueId element = gir_module_lower_index(module, array, 0);
 
     const struct {
         GirValueId id;
@@ -238,12 +232,10 @@ test_underlying_object(void) {
         {exported, GIR_UNDERLYING_FORWARDS, fill},
         {array, GIR_UNDERLYING_ELEMENT, image},
         {element, GIR_UNDERLYING_ELEMENT, array},
-        {phi, GIR_UNDERLYING_FORWARDS, buffer},
         {empty_array, GIR_UNDERLYING_NONE, GIR_INVALID_VALUE},
-        {empty_phi, GIR_UNDERLYING_NONE, GIR_INVALID_VALUE},
         {ty, GIR_UNDERLYING_NONE, GIR_INVALID_VALUE},
     };
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    for (usize i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const GirUnderlyingObject object =
             gir_ir_underlying_object(gir_module_get(module, cases[i].id));
         CHECK(object.kind == cases[i].kind);
@@ -280,74 +272,34 @@ test_operands(void) {
     const GirValueId named_buffer = gir_transient_buffer(module, &named_buffer_info);
     const GirIR *named_buffer_ir = gir_module_get(module, named_buffer);
     const GirConstructBuffer *cb = &named_buffer_ir->construct_buffer;
-    CHECK(
-        operands_equal(named_buffer_ir, 3, (GirValueId[]){cb->size, cb->initial_access, cb->name})
-    );
+    CHECK(operands_equal(named_buffer_ir, 1, &cb->initial_access));
+    CHECK(cb->size == 16 && strcmp(cb->name, "named") == 0);
 
     const GirValueId unnamed_buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 16});
     const GirIR *unnamed_ir = gir_module_get(module, unnamed_buffer);
-    CHECK(operands_equal(
-        unnamed_ir,
-        2,
-        (
-            GirValueId[]
-        ){unnamed_ir->construct_buffer.size, unnamed_ir->construct_buffer.initial_access}
-    ));
+    CHECK(operands_equal(unnamed_ir, 1, &unnamed_ir->construct_buffer.initial_access));
+    CHECK(unnamed_ir->construct_buffer.name == GIR_NULLPTR);
 
     const GirValueId imported = gir_import_buffer(module, &imported_buffer, GIR_ACCESS_COPY_READ);
     const GirIR *imported_ir = gir_module_get(module, imported);
-    CHECK(operands_equal(
-        imported_ir,
-        2,
-        (
-            GirValueId[]
-        ){imported_ir->construct_buffer.size, imported_ir->construct_buffer.initial_access}
-    ));
+    CHECK(operands_equal(imported_ir, 1, &imported_ir->construct_buffer.initial_access));
 
     const GirValueId named_image = gir_transient_image(module, &named_info);
     const GirConstructImage *ci = &gir_module_get(module, named_image)->construct_image;
-    CHECK(operands_equal(
-        gir_module_get(module, named_image),
-        7,
-        (GirValueId[]){
-            ci->extent,
-            ci->base_level,
-            ci->level_count,
-            ci->base_layer,
-            ci->layer_count,
-            ci->initial_access,
-            ci->name
-        }
-    ));
+    CHECK(operands_equal(gir_module_get(module, named_image), 1, &ci->initial_access));
+    CHECK(ci->extent.width == 1 && ci->level_count == 1 && strcmp(ci->name, "named") == 0);
 
     const GirValueId image = gir_transient_image(module, &info);
     const GirConstructImage *plain = &gir_module_get(module, image)->construct_image;
-    CHECK(operands_equal(
-        gir_module_get(module, image),
-        6,
-        (GirValueId[]){
-            plain->extent,
-            plain->base_level,
-            plain->level_count,
-            plain->base_layer,
-            plain->layer_count,
-            plain->initial_access
-        }
-    ));
+    CHECK(operands_equal(gir_module_get(module, image), 1, &plain->initial_access));
+    CHECK(plain->extent.width == 64 && plain->extent.height == 32 && plain->name == GIR_NULLPTR);
 
     const GirValueId imported_img = gir_import_image(module, &imported_image, GIR_ACCESS_NONE);
     CHECK(gir_module_get(module, imported_img)->construct_image.is_imported);
     CHECK(operands_equal(
         gir_module_get(module, imported_img),
-        6,
-        (GirValueId[]){
-            gir_module_get(module, imported_img)->construct_image.extent,
-            gir_module_get(module, imported_img)->construct_image.base_level,
-            gir_module_get(module, imported_img)->construct_image.level_count,
-            gir_module_get(module, imported_img)->construct_image.base_layer,
-            gir_module_get(module, imported_img)->construct_image.layer_count,
-            gir_module_get(module, imported_img)->construct_image.initial_access,
-        }
+        1,
+        &gir_module_get(module, imported_img)->construct_image.initial_access
     ));
 
     const GirValueId view = gir_whole(module, image);
@@ -355,8 +307,8 @@ test_operands(void) {
 
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
     const GirValueId clear = gir_clear(module, image, &black);
-    const GirValueId color = gir_module_get(module, clear)->clear.color;
-    CHECK(operands_equal(gir_module_get(module, clear), 2, (GirValueId[]){image, color}));
+    CHECK(operands_equal(gir_module_get(module, clear), 1, &image));
+    CHECK(gir_module_get(module, clear)->clear.color.color_f32[3] == 1.0f);
 
     const GirValueId blit = gir_blit(module, view, clear, GIR_FILTER_LINEAR);
     CHECK(operands_equal(gir_module_get(module, blit), 2, (GirValueId[]){view, clear}));
@@ -379,9 +331,6 @@ test_operands(void) {
 
     const GirValueId update = gir_update_buffer(module, imported, 4, &(u32){1}, 0);
     CHECK(operands_equal(gir_module_get(module, update), 1, &imported));
-    const GirValueId bytes = gir_declare_bytes_var(module, "bytes", 8);
-    const GirValueId update_from = gir_update_buffer_from(module, imported, bytes, 0);
-    CHECK(operands_equal(gir_module_get(module, update_from), 2, (GirValueId[]){imported, bytes}));
 
     const GirValueId access =
         gir_module_get(
@@ -398,47 +347,28 @@ test_operands(void) {
     const GirValueId acquired =
         gir_acquire_next_image(module, &swapchain, GIR_FORMAT_BGRA8_SRGB, GIR_SAMPLES_1, &extent);
     const GirSwapchainImage *si = &gir_module_get(module, acquired)->swapchain_image;
-    CHECK(operands_equal(
-        gir_module_get(module, acquired),
-        2,
-        (GirValueId[]){si->swapchain, si->acquire}
-    ));
-    CHECK(operands_equal(gir_module_get(module, si->acquire), 1, &si->swapchain));
-    const GirIR *variable = gir_module_get(module, si->swapchain);
-    CHECK(operands_equal(variable, 1, &variable->variable.name));
-    const GirValueId unnamed_var = gir_declare_bool_var(module, GIR_NULLPTR, false);
-    CHECK(operands_equal(gir_module_get(module, unnamed_var), 0, GIR_NULLPTR));
+    CHECK(operands_equal(gir_module_get(module, acquired), 1, &si->acquire));
+    CHECK(operands_equal(gir_module_get(module, si->acquire), 0, GIR_NULLPTR));
+    CHECK(gir_module_get(module, si->acquire)->acquire_next_image.swapchain.handle == 1);
 
     const GirValueId elements[] = {image, clear};
-    const GirValueId ty = gir_module_lower_u32(module, 0);
+    const GirValueId ty = gir_module_lower_type(
+        module,
+        (GirType){GIR_TYPE_KIND_U64, GIR_FORMAT_UNDEFINED, GIR_SAMPLES_1}
+    );
     const GirValueId array = gir_module_lower_array(module, ty, 2, elements);
     CHECK(operands_equal(gir_module_get(module, array), 3, (GirValueId[]){ty, image, clear}));
     const GirValueId empty_array = gir_module_lower_array(module, ty, 0, GIR_NULLPTR);
     CHECK(operands_equal(gir_module_get(module, empty_array), 1, &ty));
-    const GirValueId index = gir_module_lower_index(module, array, ty);
-    CHECK(operands_equal(gir_module_get(module, index), 2, (GirValueId[]){array, ty}));
-
-    const GirPhiIncoming incoming[] = {{clear, 1}, {image, 2}};
-    const GirValueId phi = gir_module_emit_phi(module, 2, incoming);
-    CHECK(operands_equal(gir_module_get(module, phi), 2, (GirValueId[]){clear, image}));
-    const GirValueId empty_phi = gir_module_emit_phi(module, 0, GIR_NULLPTR);
-    CHECK(operands_equal(gir_module_get(module, empty_phi), 0, GIR_NULLPTR));
-
-    const GirValueId branch = gir_module_lower_branch_conditional(module, bytes, 1, 2);
-    CHECK(operands_equal(gir_module_get(module, branch), 1, &bytes));
+    const GirValueId index = gir_module_lower_index(module, array, 1);
+    CHECK(operands_equal(gir_module_get(module, index), 1, &array));
 
     const GirValueId none[] = {
-        gir_module_lower_label(module, 1),
-        gir_module_lower_selection_merge(module, 1),
-        gir_module_lower_branch(module, 1),
         gir_module_lower_return(module),
         ty,
-        gir_module_lower_type(
-            module,
-            (GirType){GIR_TYPE_KIND_U64, GIR_FORMAT_UNDEFINED, GIR_SAMPLES_1}
-        ),
+        gir_module_lower_access(module, GIR_ACCESS_COPY_READ),
     };
-    for (usize i = 0; i < sizeof none / sizeof none[0]; i++) {
+    for (usize i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
         CHECK(operands_equal(gir_module_get(module, none[i]), 0, GIR_NULLPTR));
     }
 
@@ -448,7 +378,10 @@ test_operands(void) {
 static void
 test_operand_cursor(void) {
     GirModule *module = gir_module_new();
-    const GirValueId ty = gir_module_lower_u32(module, 0);
+    const GirValueId ty = gir_module_lower_type(
+        module,
+        (GirType){GIR_TYPE_KIND_U64, GIR_FORMAT_UNDEFINED, GIR_SAMPLES_1}
+    );
     const GirValueId elements[] = {ty, GIR_INVALID_VALUE, ty};
     const GirValueId array = gir_module_lower_array(module, ty, 3, elements);
     const GirIR *ir = gir_module_get(module, array);
@@ -545,10 +478,7 @@ test_resource_effects(void) {
     CHECK(effects_equal(gir_module_get(module, access), 0, GIR_NULLPTR));
     CHECK(effects_equal(gir_module_get(module, gir_whole(module, image)), 0, GIR_NULLPTR));
 
-    const GirIR invalid_clear = {
-        .kind = GIR_IR_CLEAR,
-        .clear = {GIR_INVALID_VALUE, GIR_INVALID_VALUE}
-    };
+    const GirIR invalid_clear = {.kind = GIR_IR_CLEAR, .clear = {.attachment = GIR_INVALID_VALUE}};
     CHECK(effects_equal(&invalid_clear, 0, GIR_NULLPTR));
     const GirIR invalid_blit = {
         .kind = GIR_IR_BLIT,
@@ -570,9 +500,12 @@ test_resolution(void) {
     const GirValueId view =
         gir_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
     const GirValueId elements[] = {view, image};
-    const GirValueId ty = gir_module_lower_u32(module, 0);
+    const GirValueId ty = gir_module_lower_type(
+        module,
+        (GirType){GIR_TYPE_KIND_U64, GIR_FORMAT_UNDEFINED, GIR_SAMPLES_1}
+    );
     const GirValueId array = gir_module_lower_array(module, ty, 2, elements);
-    const GirValueId element = gir_module_lower_index(module, array, ty);
+    const GirValueId element = gir_module_lower_index(module, array, 0);
     const GirValueId empty_array = gir_module_lower_array(module, ty, 0, GIR_NULLPTR);
 
     const GirResourceResolution base = module->resolutions.data[image];
@@ -607,7 +540,9 @@ static void
 test_pass_instructions(void) {
     const GirIR draw_placeholder = {.kind = GIR_IR_DRAW};
     const GirAttachment attachments[] = {{10, 11}, {12, 13}};
-    const GirAttachmentClear clears[] = {{0, 14}};
+    const GirAttachmentClear clears[] = {
+        {.attachment = 10, .color = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}}},
+    };
     const GirIR begin_rendering = {
         .kind = GIR_IR_BEGIN_RENDERING,
         .begin_rendering = {
@@ -615,11 +550,12 @@ test_pass_instructions(void) {
             .attachments = attachments,
             .clears_len = 1,
             .clears = clears,
-            .render_area = 15,
-            .name = 16,
+            .has_render_area = true,
+            .render_area = {15, 16},
+            .name = "pass",
         },
     };
-    CHECK(operands_equal(&begin_rendering, 7, (GirValueId[]){10, 11, 12, 13, 14, 15, 16}));
+    CHECK(operands_equal(&begin_rendering, 4, (GirValueId[]){10, 11, 12, 13}));
     CHECK(effects_equal(
         &begin_rendering,
         2,
@@ -631,17 +567,15 @@ test_pass_instructions(void) {
         .begin_rendering = {
             .attachments_len = 1,
             .attachments = attachments,
-            .render_area = GIR_INVALID_VALUE,
-            .name = GIR_INVALID_VALUE,
         },
     };
     CHECK(operands_equal(&unnamed_rendering, 2, (GirValueId[]){10, 11}));
 
     const GirIR begin_compute = {
         .kind = GIR_IR_BEGIN_COMPUTE,
-        .begin_compute = {.attachments_len = 2, .attachments = attachments, .name = 17},
+        .begin_compute = {.attachments_len = 2, .attachments = attachments, .name = "pass"},
     };
-    CHECK(operands_equal(&begin_compute, 5, (GirValueId[]){10, 11, 12, 13, 17}));
+    CHECK(operands_equal(&begin_compute, 4, (GirValueId[]){10, 11, 12, 13}));
     CHECK(effects_equal(
         &begin_compute,
         2,
@@ -668,18 +602,17 @@ test_pass_instructions(void) {
     GirIR state = {.kind = GIR_IR_SET_STATE, .set_state = {.pass = 6}};
     state.set_state.change.kind = GIR_STATE_PRIMITIVE_TOPOLOGY;
     CHECK(operands_equal(&state, 1, (GirValueId[]){6}));
-    state.set_state.change.kind = GIR_STATE_PUSH_FROM;
-    state.set_state.change.push_from.source = 7;
-    CHECK(operands_equal(&state, 2, (GirValueId[]){7, 6}));
+    state.set_state.change.kind = GIR_STATE_PUSH;
+    CHECK(operands_equal(&state, 1, (GirValueId[]){6}));
     state.set_state.change.kind = GIR_STATE_PUSH_ADDRESS;
     state.set_state.change.push_address.buffer = 8;
     CHECK(operands_equal(&state, 2, (GirValueId[]){8, 6}));
 
     const GirIR vertices = {
         .kind = GIR_IR_BIND_VERTEX_BUFFERS,
-        .bind_vertex_buffers = {.pass = 9, .buffers = 10, .offsets = 11},
+        .bind_vertex_buffers = {.pass = 9, .buffers = 10},
     };
-    CHECK(operands_equal(&vertices, 3, (GirValueId[]){10, 11, 9}));
+    CHECK(operands_equal(&vertices, 2, (GirValueId[]){10, 9}));
     CHECK(effects_equal(
         &vertices,
         1,
@@ -736,7 +669,7 @@ test_pass_instructions(void) {
             .first_instance = 34
         },
     };
-    CHECK(operands_equal(&draw, 5, (GirValueId[]){31, 32, 33, 34, 30}));
+    CHECK(operands_equal(&draw, 1, (GirValueId[]){30}));
     CHECK(effects_equal(&draw, 0, GIR_NULLPTR));
     const GirIR indexed = {
         .kind = GIR_IR_DRAW_INDEXED,
@@ -749,30 +682,29 @@ test_pass_instructions(void) {
             .first_instance = 35,
         },
     };
-    CHECK(operands_equal(&indexed, 6, (GirValueId[]){31, 32, 33, 34, 35, 30}));
+    CHECK(operands_equal(&indexed, 1, (GirValueId[]){30}));
     const GirIR mesh = {
         .kind = GIR_IR_DRAW_MESH_TASKS,
         .draw_mesh_tasks = {.pass = 30, .x = 31, .y = 32, .z = 33},
     };
-    CHECK(operands_equal(&mesh, 4, (GirValueId[]){31, 32, 33, 30}));
+    CHECK(operands_equal(&mesh, 1, (GirValueId[]){30}));
 
     GirIR indirect = {
         .kind = GIR_IR_DRAW_INDIRECT,
         .draw_indirect = {
             .pass = 30,
             .buffer = 40,
-            .count = {.fixed = 41, .buffer = GIR_INVALID_VALUE, .max = GIR_INVALID_VALUE},
+            .count = {.fixed = 41, .buffer = GIR_INVALID_VALUE},
         },
     };
-    CHECK(operands_equal(&indirect, 3, (GirValueId[]){40, 41, 30}));
+    CHECK(operands_equal(&indirect, 2, (GirValueId[]){40, 30}));
     CHECK(effects_equal(
         &indirect,
         1,
         (GirResourceEffect[]){{40, GIR_ACCESS_INDIRECT_READ, GIR_INVALID_VALUE}}
     ));
-    indirect.draw_indirect.count =
-        (GirDrawCount){.fixed = GIR_INVALID_VALUE, .buffer = 42, .max = 43};
-    CHECK(operands_equal(&indirect, 4, (GirValueId[]){40, 42, 43, 30}));
+    indirect.draw_indirect.count = (GirDrawCount){.buffer = 42, .max = 43};
+    CHECK(operands_equal(&indirect, 3, (GirValueId[]){40, 42, 30}));
     CHECK(effects_equal(
         &indirect,
         2,
@@ -786,10 +718,10 @@ test_pass_instructions(void) {
         .draw_mesh_tasks_indirect = {
             .pass = 30,
             .buffer = 40,
-            .count = {.fixed = GIR_INVALID_VALUE, .buffer = 42, .max = 43},
+            .count = {.buffer = 42, .max = 43},
         },
     };
-    CHECK(operands_equal(&mesh_indirect, 4, (GirValueId[]){40, 42, 43, 30}));
+    CHECK(operands_equal(&mesh_indirect, 3, (GirValueId[]){40, 42, 30}));
     CHECK(effects_equal(
         &mesh_indirect,
         2,
@@ -812,14 +744,11 @@ test_pass_instructions(void) {
             },
         },
     };
-    CHECK(operands_equal(&dispatch, 4, (GirValueId[]){51, 52, 53, 50}));
+    CHECK(operands_equal(&dispatch, 1, (GirValueId[]){50}));
     CHECK(effects_equal(&dispatch, 0, GIR_NULLPTR));
     CHECK(!(gir_ir_side_effects(&dispatch) & (GIR_SIDE_EFFECT_READ | GIR_SIDE_EFFECT_SYNC)));
     dispatch.dispatch.size = (GirDispatchSize){
         .kind = GIR_DISPATCH_SIZE_INDIRECT,
-        .x = GIR_INVALID_VALUE,
-        .y = GIR_INVALID_VALUE,
-        .z = GIR_INVALID_VALUE,
         .resource = 54,
     };
     CHECK(operands_equal(&dispatch, 2, (GirValueId[]){54, 50}));
@@ -830,21 +759,23 @@ test_pass_instructions(void) {
     ));
     CHECK(gir_ir_side_effects(&dispatch) & GIR_SIDE_EFFECT_READ);
     CHECK(gir_ir_side_effects(&dispatch) & GIR_SIDE_EFFECT_SYNC);
-    dispatch.dispatch.size.kind = GIR_DISPATCH_SIZE_INVOCATIONS_PER_PIXEL;
+    dispatch.dispatch.size.kind = GIR_DISPATCH_SIZE_INVOCATIONS;
     CHECK(effects_equal(&dispatch, 0, GIR_NULLPTR));
 }
 
 static void
 test_extended_instruction_queries(void) {
+    const u32 build_data = 0;
     const GirIR build = {
         .kind = GIR_IR_BUILD_ACCELERATION_STRUCTURES,
         .build_acceleration_structures = {
-            .builds = 60,
+            .builds = &build_data,
+            .builds_len = 1,
             .resources_len = 2,
             .resources = (GirAttachment[]){{61, 62}, {63, 64}},
         },
     };
-    CHECK(operands_equal(&build, 5, (GirValueId[]){60, 61, 62, 63, 64}));
+    CHECK(operands_equal(&build, 4, (GirValueId[]){61, 62, 63, 64}));
     CHECK(effects_equal(
         &build,
         2,
@@ -854,9 +785,9 @@ test_extended_instruction_queries(void) {
 
     const GirIR empty_build = {
         .kind = GIR_IR_BUILD_ACCELERATION_STRUCTURES,
-        .build_acceleration_structures = {.builds = 60},
+        .build_acceleration_structures = {.builds = &build_data, .builds_len = 1},
     };
-    CHECK(operands_equal(&empty_build, 1, (GirValueId[]){60}));
+    CHECK(operands_equal(&empty_build, 0, GIR_NULLPTR));
     CHECK(effects_equal(&empty_build, 0, GIR_NULLPTR));
 
     const GirIR properties = {
@@ -895,9 +826,9 @@ test_extended_instruction_queries(void) {
 
     GirIR call = {
         .kind = GIR_IR_CALL_OPAQUE,
-        .call_opaque = {.pass = 70, .body = 71, .context = {.pipeline = 4}}
+        .call_opaque = {.pass = 70, .context = {.pipeline = 4}}
     };
-    CHECK(operands_equal(&call, 2, (GirValueId[]){71, 70}));
+    CHECK(operands_equal(&call, 1, (GirValueId[]){70}));
     CHECK(effects_equal(&call, 0, GIR_NULLPTR));
     CHECK(gir_ir_pipeline_of(&call) == &call.call_opaque.context.pipeline);
     CHECK(*gir_ir_pipeline_of(&call) == 4);
@@ -906,18 +837,10 @@ test_extended_instruction_queries(void) {
         .kind = GIR_IR_TRACE_RAYS,
         .trace_rays = {.pass = 72, .width = 73, .height = 74, .depth = 75, .pipeline = 5},
     };
-    CHECK(operands_equal(&trace, 4, (GirValueId[]){73, 74, 75, 72}));
+    CHECK(operands_equal(&trace, 1, (GirValueId[]){72}));
     CHECK(effects_equal(&trace, 0, GIR_NULLPTR));
     CHECK(gir_ir_pipeline_of(&trace) == &trace.trace_rays.pipeline);
     CHECK(*gir_ir_pipeline_of(&trace) == 5);
-
-    const GirIR variable = {
-        .kind = GIR_IR_VARIABLE,
-        .variable = {.kind = {.tag = GIR_VARIABLE_TAG_CALLBACK}, .name = 76},
-    };
-    CHECK(operands_equal(&variable, 1, (GirValueId[]){76}));
-    CHECK(gir_ir_side_effects(&variable) == GIR_SIDE_EFFECT_EMPTY);
-    CHECK(gir_ir_underlying_object(&variable).kind == GIR_UNDERLYING_NONE);
 }
 
 static void

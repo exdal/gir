@@ -11,7 +11,6 @@ struct GirProgram {
     GirPipelineBindings pipelines;
     const GirValueId *instructions;
     usize instructions_len;
-    GirMap labels;
     GirMap write_types;
     GirMap write_accesses;
 };
@@ -41,15 +40,11 @@ GIR_BOOL
 gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMap *batches);
 GIR_BOOL gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches);
 void gir_program_fold_clears(GirProgram *program, GirModule *module);
-void gir_program_simplify_cfg(GirProgram *program, GirModule *module);
 void gir_program_schedule_barriers(GirProgram *program, const GirModule *module);
 void gir_program_fold_barriers(GirProgram *program, GirModule *module);
 void gir_program_normalize_barriers(GirProgram *program, GirModule *module);
 GIR_BOOL gir_program_analyze(
     GirProgram *program, const GirModule *module, const GirPipelineBindings *pipelines
 );
-
-// Pass GIR_NULLPTR for index to test whether the label exists.
-GIR_BOOL gir_program_label_index(const GirProgram *program, GirLabelId label, u32 *index);
 
 #endif

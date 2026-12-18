@@ -136,6 +136,7 @@ mock_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_l
         if (submits[i].presents_len != 0) {
             mock->presents[i] = submits[i].presents[0];
         }
+
         mock->lists_len[i] = submits[i].command_lists_len;
     }
 
@@ -373,7 +374,7 @@ mock_local_size(
     (void)pipeline;
     (void)specialization;
     (void)specialization_len;
-    memcpy(size, frame->mock->local_size, sizeof frame->mock->local_size);
+    memcpy(size, frame->mock->local_size, sizeof(frame->mock->local_size));
 }
 
 static u64
@@ -453,7 +454,7 @@ mock_push_constants(
     event->pipeline = pipeline;
     event->offset = offset;
     event->size = size;
-    memcpy(event->push, data, GIR_MIN(size, sizeof event->push));
+    memcpy(event->push, data, GIR_MIN(size, sizeof(event->push)));
 }
 
 static void
@@ -725,54 +726,6 @@ test_buffer_barriers_fold_into_one_memory_barrier(void) {
     gir_module_free(module);
 }
 
-static GirModule *
-selected_fill(GIR_BOOL is_taken, GirValueId *root) {
-    GirModule *module = gir_module_new();
-    const GirValueId buffer = imported_buffer(module, 1, 64);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", is_taken);
-    gir_if(module, condition);
-    const GirValueId filled = gir_fill_buffer(module, buffer, 5, 0, GIR_WHOLE_SIZE);
-    gir_else(module, &filled, 1);
-    GirValueId merged;
-    gir_end_if(module, &buffer, 1, &merged);
-    *root = gir_fill_buffer(module, merged, 6, 0, GIR_WHOLE_SIZE);
-
-    return module;
-}
-
-static void
-test_selection_follows_the_condition(void) {
-    GirValueId root;
-    GirModule *taken = selected_fill(true, &root);
-    Mock mock;
-    CHECK(compile_and_execute(taken, root, &mock) == GIR_SUCCESS);
-    CHECK(count_events(&mock, EVENT_FILL) == 2);
-    const Event *first = find_event(&mock, EVENT_FILL, 0);
-    const Event *last = find_event(&mock, EVENT_FILL, 1);
-    CHECK(first && first->data == 5);
-    CHECK(last && last->data == 6 && last->buffers[0].external.handle == 1);
-    gir_module_free(taken);
-
-    GirModule *skipped = selected_fill(false, &root);
-    CHECK(compile_and_execute(skipped, root, &mock) == GIR_SUCCESS);
-    CHECK(count_events(&mock, EVENT_FILL) == 1);
-    const Event *only = find_event(&mock, EVENT_FILL, 0);
-    CHECK(only && only->data == 6 && only->buffers[0].external.handle == 1);
-    gir_module_free(skipped);
-}
-
-static void
-test_unbound_buffer_variable_aborts_the_frame(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId buffer = gir_declare_buffer_var(module, "data", GIR_ACCESS_NONE);
-    const GirValueId filled = gir_fill_buffer(module, buffer, 1, 0, GIR_WHOLE_SIZE);
-
-    Mock mock;
-    CHECK(compile_and_execute(module, filled, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
-    CHECK(mock.is_begun && mock.is_aborted && !mock.is_submitted);
-    gir_module_free(module);
-}
-
 static void
 test_out_of_range_copy_aborts_the_frame(void) {
     GirModule *module = gir_module_new();
@@ -797,8 +750,8 @@ test_rendering_binds_the_pipeline_once(void) {
     gir_begin_rendering(module, attachments, 1);
     gir_with_name(module, "main");
     gir_bind_graphics_pipeline(module, 3);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
-    gir_draw(module, GIR_COUNT(6), GIR_COUNT(2));
+    gir_draw(module, 3, 1);
+    gir_draw(module, 6, 2);
     gir_end_rendering(module, &end);
 
     Mock mock;
@@ -843,7 +796,7 @@ test_a_clear_before_rendering_becomes_the_load_op(void) {
     GirValueId end;
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 1);
-    gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+    gir_draw(module, 3, 1);
     gir_end_rendering(module, &end);
 
     Mock mock;
@@ -861,7 +814,7 @@ compute_pass(GirModule *module, GirValueId buffer, GirDomainFlag domain) {
     gir_begin_compute(module, attachments, 1);
     gir_with_domain(module, domain);
     gir_bind_compute_pipeline(module, 5);
-    gir_dispatch_invocations(module, GIR_COUNT(20), GIR_COUNT(9), GIR_COUNT(1));
+    gir_dispatch_invocations(module, 20, 9, 1);
     GirValueId end;
     gir_end_compute(module, &end);
 
@@ -918,10 +871,10 @@ test_push_constant_address_is_patched_in(void) {
     gir_begin_compute(module, attachments, 2);
     gir_bind_compute_pipeline(module, 5);
     const u32 value = 0xabcd;
-    gir_push_constant_bytes(module, 0, sizeof value, &value);
+    gir_push_constant_bytes(module, 0, sizeof(value), &value);
     gir_push_constant_address(module, 8, target);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
-    gir_dispatch(module, GIR_COUNT(2), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
+    gir_dispatch(module, 2, 1, 1);
     GirValueId ends[2];
     gir_end_compute(module, ends);
 
@@ -934,8 +887,8 @@ test_push_constant_address_is_patched_in(void) {
     if (push) {
         u32 pushed;
         u64 address;
-        memcpy(&pushed, push->push, sizeof pushed);
-        memcpy(&address, push->push + 8, sizeof address);
+        memcpy(&pushed, push->push, sizeof(pushed));
+        memcpy(&address, push->push + 8, sizeof(address));
         CHECK(push->offset == 0 && push->size == 16);
         CHECK(pushed == value && address == 4 * 0x1000);
     }
@@ -978,8 +931,8 @@ test_descriptors_are_sorted_and_set_once(void) {
     gir_bind_compute_pipeline(module, 5);
     gir_bind_buffer(module, 0, 1, first);
     gir_bind_buffer(module, 0, 0, second);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
+    gir_dispatch(module, 1, 1, 1);
     GirValueId ends[2];
     gir_end_compute(module, ends);
 
@@ -1050,12 +1003,10 @@ callback_compute(Callback *callback, GirValueId *end) {
         {second, GIR_ACCESS_COMPUTE_RW},
     };
     callback->resource = second;
-    const GirValueId body =
-        gir_declare_callback_var_with(module, "body", record_dispatch, callback);
     gir_begin_compute(module, attachments, 2);
     gir_bind_compute_pipeline(module, 5);
     gir_bind_buffer(module, 0, 0, first);
-    gir_record_from(module, body);
+    gir_record(module, record_dispatch, callback, 0);
     GirValueId ends[2];
     gir_end_compute(module, ends);
     *end = ends[0];
@@ -1151,11 +1102,9 @@ test_callback_transfers_wait_on_each_other(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 64);
     Callback callback = {.resource = buffer};
-    const GirValueId body =
-        gir_declare_callback_var_with(module, "body", record_transfers, &callback);
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_TRANSFER_RW}};
     gir_begin_compute(module, attachments, 1);
-    gir_record_from(module, body);
+    gir_record(module, record_transfers, &callback, 0);
     GirValueId end;
     gir_end_compute(module, &end);
 
@@ -1207,12 +1156,10 @@ run_callback_in_rendering(Callback *callback, Mock *mock) {
     GirModule *module = gir_module_new();
     const GirValueId image = imported_image(module, 0, 1);
     callback->resource = image;
-    const GirValueId body =
-        gir_declare_callback_var_with(module, "body", record_in_rendering, callback);
     const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_RW}};
     gir_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 2);
-    gir_record_from(module, body);
+    gir_record(module, record_in_rendering, callback, 0);
     GirValueId end;
     gir_end_rendering(module, &end);
     const GirResult result = compile_and_execute(module, end, mock);
@@ -1248,11 +1195,10 @@ static void
 test_callback_without_a_function_does_nothing(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 64);
-    const GirValueId body = gir_declare_callback_var(module, "body");
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
     gir_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 5);
-    gir_record_from(module, body);
+    gir_record(module, GIR_NULLPTR, GIR_NULLPTR, 0);
     GirValueId end;
     gir_end_compute(module, &end);
 
@@ -1262,51 +1208,28 @@ test_callback_without_a_function_does_nothing(void) {
     gir_module_free(module);
 }
 
-static GirResult
-execute(const GirProgram *program, Mock *mock) {
-    const GirDriver driver = mock_driver(mock);
-
-    return gir_execute(program, &driver);
-}
-
 static void
-test_bound_buffer_fills_its_construct(void) {
+test_imported_buffer_fills_its_construct(void) {
     GirModule *module = gir_module_new();
-    const GirValueId buffer = gir_declare_buffer_var(module, "data", GIR_ACCESS_NONE);
-    const GirValueId flag = gir_declare_bool_var(module, "flag", false);
+    const GirBuffer imported = {.external = {.handle = 7}, .size = 32};
+    const GirValueId buffer = gir_import_buffer(module, &imported, GIR_ACCESS_NONE);
     const GirValueId filled = gir_fill_buffer(module, buffer, 1, 0, GIR_WHOLE_SIZE);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &filled);
-    CHECK(program != GIR_NULLPTR);
-
-    const GirBuffer bound = {.external = {.handle = 7}, .size = 32};
-    CHECK(!gir_program_set_bool(program, buffer, true));
-    CHECK(!gir_program_set_buffer(program, flag, &bound));
-    CHECK(!gir_program_set_buffer(program, filled, &bound));
-    CHECK(gir_program_set_buffer(program, buffer, &bound));
 
     Mock mock;
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(compile_and_execute(module, filled, &mock) == GIR_SUCCESS);
     const Event *fill = find_event(&mock, EVENT_FILL, 0);
     CHECK(fill && fill->buffers[0].external.handle == 7 && fill->size == 32);
     CHECK(count_events(&mock, EVENT_CREATE_BUFFER) == 0);
-    gir_program_free(program);
     gir_module_free(module);
 }
 
 static void
-test_bound_image_must_match_its_declaration(void) {
+test_imported_image_range_reaches_the_clear(void) {
     GirModule *module = gir_module_new();
-    const GirValueId image =
-        gir_declare_image_var(module, "target", GIR_FORMAT_RGBA8_UNORM, GIR_ACCESS_NONE, 0);
-    const GirClearValue color = {.color_f32 = {1, 1, 1, 1}};
-    const GirValueId cleared = gir_clear(module, image, &color);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &cleared);
-    CHECK(program != GIR_NULLPTR);
-
-    GirImage bound = {
+    const GirImage imported = {
         .external = {.handle = 5},
         .extent = {16, 16, 1},
-        .format = GIR_FORMAT_RGBA8_SRGB,
+        .format = GIR_FORMAT_RGBA8_UNORM,
         .samples = GIR_SAMPLES_1,
         .image_type = GIR_IMAGE_TYPE_2D,
         .view_type = GIR_IMAGE_VIEW_TYPE_2D,
@@ -1315,108 +1238,79 @@ test_bound_image_must_match_its_declaration(void) {
         .level_count = 2,
         .layer_count = 1,
     };
-    CHECK(!gir_program_set_image(program, image, &bound));
-    bound.format = GIR_FORMAT_RGBA8_UNORM;
-    CHECK(gir_program_set_image(program, image, &bound));
+    const GirValueId image = gir_import_image(module, &imported, GIR_ACCESS_NONE);
+    const GirClearValue color = {.color_f32 = {1, 1, 1, 1}};
+    const GirValueId cleared = gir_clear(module, image, &color);
 
     Mock mock;
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(compile_and_execute(module, cleared, &mock) == GIR_SUCCESS);
     const Event *clear = find_event(&mock, EVENT_CLEAR, 0);
     CHECK(clear && clear->images[0].image.external.handle == 5);
     CHECK(
         clear && clear->images[0].range.base_level == 1 && clear->images[0].range.level_count == 2
     );
-    gir_program_free(program);
     gir_module_free(module);
 }
 
 static void
-test_bytes_must_be_given_before_running(void) {
+test_update_buffer_carries_its_bytes(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 64);
-    const GirValueId bytes = gir_declare_bytes_var(module, "block", 8);
-    const GirValueId updated = gir_update_buffer_from(module, buffer, bytes, 16);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &updated);
-    CHECK(program != GIR_NULLPTR);
+    const u32 data[2] = {0x1234, 0x5678};
+    const GirValueId updated = gir_update_buffer(module, buffer, sizeof(data), data, 16);
 
     Mock mock;
-    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
-    CHECK(mock.is_aborted);
-
-    const u32 data[2] = {0x1234, 0x5678};
-    CHECK(!gir_program_set_bytes(program, bytes, data, 4));
-    CHECK(gir_program_set_bytes(program, bytes, data, sizeof data));
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(compile_and_execute(module, updated, &mock) == GIR_SUCCESS);
     const Event *update = find_event(&mock, EVENT_UPDATE, 0);
     CHECK(update && update->offset == 16 && update->size == 8 && update->data == 0x1234);
-    gir_program_free(program);
     gir_module_free(module);
 }
 
 static void
-test_push_constants_read_bound_bytes(void) {
+test_push_constants_carry_their_bytes(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 64);
-    const GirValueId bytes = gir_declare_bytes_var(module, "block", 8);
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    const u32 data[2] = {11, 22};
     gir_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 5);
-    gir_push_constants_from_at(module, 4, bytes);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_push_constant_bytes(module, 4, sizeof(data), data);
+    gir_dispatch(module, 1, 1, 1);
     GirValueId end;
     gir_end_compute(module, &end);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
-    CHECK(program != GIR_NULLPTR);
 
-    const u32 data[2] = {11, 22};
-    CHECK(gir_program_set_bytes(program, bytes, data, sizeof data));
     Mock mock;
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
     const Event *push = find_event(&mock, EVENT_PUSH_CONSTANTS, 0);
     CHECK(push && push->offset == 4 && push->size == 8);
     if (push) {
         u32 pushed[2];
-        memcpy(pushed, push->push, sizeof pushed);
+        memcpy(pushed, push->push, sizeof(pushed));
         CHECK(pushed[0] == 11 && pushed[1] == 22);
     }
 
-    gir_program_free(program);
     gir_module_free(module);
 }
 
 static void
-test_set_values_last_until_set_again(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId buffer = imported_buffer(module, 1, 64);
-    const GirValueId groups = gir_declare_u32_var(module, "groups", 2);
-    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
-    gir_begin_compute(module, attachments, 1);
-    gir_bind_compute_pipeline(module, 5);
-    gir_dispatch(module, GIR_COUNT_VALUE(groups), GIR_COUNT(1), GIR_COUNT(1));
-    GirValueId end;
-    gir_end_compute(module, &end);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
-    CHECK(program != GIR_NULLPTR);
+test_dispatch_counts_reach_the_driver(void) {
+    const u32 counts[] = {2, 9};
+    for (u32 i = 0; i < 2; i++) {
+        GirModule *module = gir_module_new();
+        const GirValueId buffer = imported_buffer(module, 1, 64);
+        const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+        gir_begin_compute(module, attachments, 1);
+        gir_bind_compute_pipeline(module, 5);
+        gir_dispatch(module, counts[i], 1, 1);
+        GirValueId end;
+        gir_end_compute(module, &end);
 
-    Mock mock;
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
-    const Event *dispatch = find_event(&mock, EVENT_DISPATCH, 0);
-    CHECK(dispatch && dispatch->counts[0] == 2);
-
-    CHECK(gir_program_set_u32(program, groups, 9));
-    for (u32 run = 0; run < 2; run++) {
-        CHECK(execute(program, &mock) == GIR_SUCCESS);
-        dispatch = find_event(&mock, EVENT_DISPATCH, 0);
-        CHECK(dispatch && dispatch->counts[0] == 9);
+        Mock mock;
+        CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
+        const Event *dispatch = find_event(&mock, EVENT_DISPATCH, 0);
+        CHECK(dispatch && dispatch->counts[0] == counts[i]);
+        gir_module_free(module);
     }
-
-    GirProgram *fresh = gir_module_compile(module, GIR_NULLPTR, 1, &end);
-    CHECK(fresh && execute(fresh, &mock) == GIR_SUCCESS);
-    dispatch = find_event(&mock, EVENT_DISPATCH, 0);
-    CHECK(dispatch && dispatch->counts[0] == 2);
-    gir_program_free(fresh);
-    gir_program_free(program);
-    gir_module_free(module);
 }
 
 static const GirExternalSwapchain test_swapchain = {.handle = 5};
@@ -1482,34 +1376,32 @@ test_untouched_acquire_is_still_waited_for(void) {
 }
 
 static void
-test_swapchain_variable_must_be_given(void) {
+test_acquire_uses_the_given_swapchain(void) {
     GirModule *module = gir_module_new();
-    const GirValueId swapchain = gir_declare_swapchain_var(module, "window");
-    const GirValueId image =
-        gir_acquire_next_image_from(module, swapchain, GIR_FORMAT_BGRA8_UNORM, GIR_SAMPLES_1);
+    const GirExternalSwapchain window = {.handle = 7};
+    const GirValueId image = gir_acquire_next_image(
+        module,
+        &window,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1,
+        &test_swapchain_extent
+    );
     const GirValueId presented =
         gir_export_to(module, image, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &presented);
-    CHECK(program != GIR_NULLPTR);
 
     Mock mock;
-    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
-    const GirExternalSwapchain window = {.handle = 7};
-    CHECK(gir_program_set_swapchain(program, swapchain, &window, &test_swapchain_extent));
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(compile_and_execute(module, presented, &mock) == GIR_SUCCESS);
     CHECK(mock.submits_len == 1 && mock.presents[0].swapchain.handle == 7);
     CHECK(mock.acquire_waits[0].access == GIR_ACCESS_PRESENT);
-    gir_program_free(program);
     gir_module_free(module);
 }
 
 static GirModule *
-two_builds(GirValueId *builds, GirValueId *root) {
+two_builds(const void *builds, u32 builds_len, GirValueId *root) {
     GirModule *module = gir_module_new();
     const GirValueId scratch = imported_buffer(module, 3, 256);
     const GirValueId vertices = imported_buffer(module, 4, 128);
     const GirValueId structure = imported_buffer(module, 6, 512);
-    *builds = gir_declare_acceleration_structure_builds_var(module, "builds");
     const GirAccelerationStructureAddress addresses[] = {
         {.build_index = 0,
          .kind = GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES,
@@ -1520,25 +1412,19 @@ two_builds(GirValueId *builds, GirValueId *root) {
     const GirResourceAccess resources[] = {
         {structure, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
     };
-    gir_build_acceleration_structures(module, *builds, addresses, 2, resources, 1, root);
+    gir_build_acceleration_structures(module, builds, builds_len, addresses, 2, resources, 1, root);
 
     return module;
 }
 
 static void
 test_builds_run_one_at_a_time_with_addresses(void) {
-    GirValueId builds;
+    const int descriptions[2] = {0};
     GirValueId built;
-    GirModule *module = two_builds(&builds, &built);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &built);
-    CHECK(program != GIR_NULLPTR);
+    GirModule *module = two_builds(descriptions, 2, &built);
 
     Mock mock;
-    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
-
-    const int descriptions[2] = {0};
-    CHECK(gir_program_set_acceleration_structure_builds(program, builds, descriptions, 2));
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    CHECK(compile_and_execute(module, built, &mock) == GIR_SUCCESS);
     CHECK(count_events(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE) == 2);
     const Event *first = find_event(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE, 0);
     const Event *second = find_event(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE, 1);
@@ -1555,11 +1441,22 @@ test_builds_run_one_at_a_time_with_addresses(void) {
 
     CHECK(between && between->barrier.target == GIR_BARRIER_TARGET_MEMORY);
     CHECK(between && between->barrier.src_access == GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_RW);
+    gir_module_free(module);
+}
 
-    CHECK(gir_program_set_acceleration_structure_builds(program, builds, GIR_NULLPTR, 0));
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+static void
+test_no_builds_run_nothing(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId structure = imported_buffer(module, 6, 512);
+    const GirResourceAccess resources[] = {
+        {structure, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+    };
+    GirValueId built;
+    gir_build_acceleration_structures(module, GIR_NULLPTR, 0, GIR_NULLPTR, 0, resources, 1, &built);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, built, &mock) == GIR_SUCCESS);
     CHECK(count_events(&mock, EVENT_BUILD_ACCELERATION_STRUCTURE) == 0);
-    gir_program_free(program);
     gir_module_free(module);
 }
 
@@ -1596,29 +1493,24 @@ test_properties_are_written_into_a_property_pool(void) {
 }
 
 static void
-test_query_pool_variable_is_written(void) {
+test_imported_query_pool_is_written(void) {
     GirModule *module = gir_module_new();
     const GirValueId source = imported_buffer(module, 6, 512);
-    const GirValueId queries = gir_declare_query_pool_var(module, "sizes");
-    const GirExternalAccelerationStructure structure = {.handle = 9};
-    const GirValueId written =
-        gir_write_acceleration_structure_properties(module, source, &structure, queries, 0);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &written);
-    CHECK(program != GIR_NULLPTR);
-
-    Mock mock;
-    CHECK(execute(program, &mock) == GIR_ERROR_UNBOUND_VARIABLE);
     const GirQueryPool pool = {
         .external = {.handle = 77},
         .type = GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE,
         .count = 1,
     };
-    CHECK(gir_program_set_query_pool(program, queries, &pool));
-    CHECK(execute(program, &mock) == GIR_SUCCESS);
+    const GirValueId queries = gir_import_query_pool(module, &pool);
+    const GirExternalAccelerationStructure structure = {.handle = 9};
+    const GirValueId written =
+        gir_write_acceleration_structure_properties(module, source, &structure, queries, 0);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, written, &mock) == GIR_SUCCESS);
     const Event *write = find_event(&mock, EVENT_WRITE_PROPERTIES, 0);
     CHECK(write && write->query_pool.external.handle == 77 && write->data == 0);
     CHECK(count_events(&mock, EVENT_CREATE_QUERY_POOL) == 0);
-    gir_program_free(program);
     gir_module_free(module);
 }
 
@@ -1653,8 +1545,6 @@ main(void) {
     test_views_are_absolute_within_the_image();
     test_whole_upload_covers_the_view();
     test_buffer_barriers_fold_into_one_memory_barrier();
-    test_selection_follows_the_condition();
-    test_unbound_buffer_variable_aborts_the_frame();
     test_out_of_range_copy_aborts_the_frame();
     test_rendering_binds_the_pipeline_once();
     test_a_clear_before_rendering_becomes_the_load_op();
@@ -1668,18 +1558,19 @@ main(void) {
     test_callback_sees_the_pass_it_records_into();
     test_callback_transfer_inside_rendering_aborts();
     test_callback_without_a_function_does_nothing();
-    test_bound_buffer_fills_its_construct();
-    test_bound_image_must_match_its_declaration();
-    test_bytes_must_be_given_before_running();
-    test_push_constants_read_bound_bytes();
-    test_set_values_last_until_set_again();
+    test_imported_buffer_fills_its_construct();
+    test_imported_image_range_reaches_the_clear();
+    test_update_buffer_carries_its_bytes();
+    test_push_constants_carry_their_bytes();
+    test_dispatch_counts_reach_the_driver();
     test_acquired_image_is_waited_for_and_presented();
     test_only_acquired_images_can_be_presented();
     test_untouched_acquire_is_still_waited_for();
-    test_swapchain_variable_must_be_given();
+    test_acquire_uses_the_given_swapchain();
     test_builds_run_one_at_a_time_with_addresses();
+    test_no_builds_run_nothing();
     test_properties_are_written_into_a_property_pool();
-    test_query_pool_variable_is_written();
+    test_imported_query_pool_is_written();
     test_acceleration_structure_copy_is_recorded();
 
     return gir_test_failed;

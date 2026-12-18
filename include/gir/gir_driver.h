@@ -7,6 +7,8 @@
 #include "gir/gir_pipeline.h"
 #include "gir/gir_types.h"
 
+GIR_EXTERN_C_BEGIN
+
 typedef struct GirProgram GirProgram;
 
 enum GirResult {
@@ -14,7 +16,6 @@ enum GirResult {
     GIR_ERROR_OUT_OF_MEMORY,
     GIR_ERROR_DEVICE_LOST,
     GIR_ERROR_INVALID_PROGRAM,
-    GIR_ERROR_UNBOUND_VARIABLE,
     GIR_ERROR_UNSUPPORTED,
     GIR_ERROR_DRIVER,
     GIR_ERROR_INVALID_PIPELINE,
@@ -357,5 +358,7 @@ struct GirDriver {
 };
 
 GirResult gir_execute(const GirProgram *program, const GirDriver *driver);
+
+GIR_EXTERN_C_END
 
 #endif

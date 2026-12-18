@@ -4,6 +4,8 @@
 #include "gir/gir_common.h"
 #include "gir/gir_geom.h"
 
+GIR_EXTERN_C_BEGIN
+
 typedef u32 GirValueId;
 
 #define GIR_INVALID_VALUE (~(GirValueId)0)
@@ -431,5 +433,7 @@ struct GirImageCopy {
     GirOffset3D dst_offset;
     GirExtent3D extent;
 };
+
+GIR_EXTERN_C_END
 
 #endif

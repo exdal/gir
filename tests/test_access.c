@@ -41,7 +41,7 @@ test_reads_and_writes(void) {
         GIR_ACCESS_MEMORY_WRITE,
     };
     GirAccess all_writes = GIR_ACCESS_EMPTY;
-    for (usize i = 0; i < sizeof write_bits / sizeof write_bits[0]; i++) {
+    for (usize i = 0; i < sizeof(write_bits) / sizeof(write_bits[0]); i++) {
         CHECK(gir_access_writes(write_bits[i]));
         CHECK(!gir_access_reads(write_bits[i]));
         all_writes |= write_bits[i];
@@ -113,7 +113,7 @@ test_every_shader_stage_keeps_its_access_distinct(void) {
          GIR_ACCESS_MESH_UNIFORM_READ,
          GIR_ACCESS_MESH_ACCELERATION_STRUCTURE_READ},
     };
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    for (usize i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         CHECK(gir_access_sampled_by(cases[i].stage) == cases[i].sampled);
         CHECK(gir_access_shader_read_by(cases[i].stage) == cases[i].read);
         CHECK(gir_access_shader_write_by(cases[i].stage) == cases[i].write);
@@ -154,7 +154,7 @@ test_ray_tracing_stages(void) {
         GIR_SHADER_STAGE_INTERSECTION,
         GIR_SHADER_STAGE_CALLABLE,
     };
-    for (usize i = 0; i < sizeof stages / sizeof stages[0]; i++) {
+    for (usize i = 0; i < sizeof(stages) / sizeof(stages[0]); i++) {
         CHECK(gir_access_sampled_by(stages[i]) == GIR_ACCESS_RAY_TRACING_SAMPLED);
         CHECK(gir_access_shader_read_by(stages[i]) == GIR_ACCESS_RAY_TRACING_READ);
         CHECK(gir_access_shader_write_by(stages[i]) == GIR_ACCESS_RAY_TRACING_WRITE);

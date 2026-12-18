@@ -21,7 +21,6 @@ is_global_kind(GirIRKind kind) {
     switch (kind) {
     case GIR_IR_TYPE:
     case GIR_IR_CONST:
-    case GIR_IR_VARIABLE:
     case GIR_IR_ARRAY:
     case GIR_IR_CONSTRUCT_BUFFER:
     case GIR_IR_CONSTRUCT_IMAGE:
@@ -55,7 +54,7 @@ static Scheduled
 schedule_ids(GirModule *module, const GirValueId *ids, usize ids_len) {
     Scheduled scheduled = {.arena = ARENA_ALLOC()};
     GirValueId *copied = push_array_no_zero(scheduled.arena, GirValueId, ids_len);
-    memcpy(copied, ids, ids_len * sizeof *ids);
+    memcpy(copied, ids, ids_len * sizeof(*ids));
     scheduled.program = (GirProgram){
         .arena = scheduled.arena,
         .instructions = copied,
@@ -154,7 +153,7 @@ compute_pass(
     const GirValueId begin = module->pass.begin;
     gir_with_domain(module, domain);
     gir_bind_compute_pipeline(module, 0);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch(module, 1, 1, 1);
     GirValueId results[1];
     gir_end_compute(module, results);
     if (result) {
@@ -416,12 +415,12 @@ test_a_pass_that_is_not_contiguous_keeps_recorded_order(void) {
         stray_at = ids[i] == stray ? i : stray_at;
     }
 
-    memmove(&ids[begin_at + 2], &ids[begin_at + 1], (stray_at - begin_at - 1) * sizeof *ids);
+    memmove(&ids[begin_at + 2], &ids[begin_at + 1], (stray_at - begin_at - 1) * sizeof(*ids));
     ids[begin_at + 1] = stray;
 
     Scheduled scheduled = schedule_ids(module, ids, ids_len);
     CHECK(scheduled.program.instructions_len == ids_len);
-    CHECK(memcmp(scheduled.program.instructions, ids, ids_len * sizeof *ids) == 0);
+    CHECK(memcmp(scheduled.program.instructions, ids, ids_len * sizeof(*ids)) == 0);
 
     u32 expected = 0;
     for (usize i = 0; i < ids_len; i++) {
@@ -438,41 +437,11 @@ test_a_pass_that_is_not_contiguous_keeps_recorded_order(void) {
 }
 
 static void
-test_batch_indices_keep_increasing_across_a_label(void) {
-    GirModule *module = gir_module_new();
-    const GirValueId a = transient_buffer(module);
-    const GirValueId b = transient_buffer(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-    const GirValueId before = fill(module, a);
-
-    gir_if(module, condition);
-    GirValueId written;
-    const GirValueId inside =
-        compute_pass(module, b, GIR_ACCESS_COMPUTE_WRITE, GIR_DOMAIN_GRAPHICS, &written);
-    gir_else(module, &written, 1);
-    GirValueId merged;
-    gir_end_if(module, &b, 1, &merged);
-    const GirValueId after = fill(module, merged);
-
-    Scheduled scheduled = schedule(module);
-    CHECK(batch_of(&scheduled, before) == 0);
-    CHECK(batch_of(&scheduled, inside) == 1);
-    CHECK(batch_of(&scheduled, after) == 2);
-    CHECK(is_before(&scheduled, before, inside));
-    CHECK(is_before(&scheduled, inside, after));
-    release(&scheduled);
-
-    gir_module_free(module);
-}
-
-static void
 test_compiled_program_follows_the_schedule(void) {
     GirModule *module = gir_module_new();
     const GirValueId a = transient_buffer(module);
     const GirValueId b = transient_buffer(module);
-    const GirValueId condition = gir_declare_bool_var(module, "condition", true);
 
-    gir_if(module, condition);
     GirValueId written;
     GirValueId last;
     GirValueId other;
@@ -482,11 +451,8 @@ test_compiled_program_follows_the_schedule(void) {
         compute_pass(module, written, GIR_ACCESS_COMPUTE_READ, GIR_DOMAIN_GRAPHICS, &last);
     const GirValueId independent =
         compute_pass(module, b, GIR_ACCESS_COMPUTE_WRITE, GIR_DOMAIN_GRAPHICS, &other);
-    gir_else(module, &last, 1);
-    GirValueId merged;
-    gir_end_if(module, &a, 1, &merged);
 
-    const GirValueId roots[] = {merged, other};
+    const GirValueId roots[] = {last, other};
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
     CHECK(program != GIR_NULLPTR);
     if (program) {
@@ -521,7 +487,6 @@ main(void) {
     test_host_units_keep_recorded_order();
     test_fence_orders_after_every_earlier_command();
     test_a_pass_that_is_not_contiguous_keeps_recorded_order();
-    test_batch_indices_keep_increasing_across_a_label();
     test_compiled_program_follows_the_schedule();
 
     return gir_test_failed;

@@ -6,13 +6,13 @@
 
 static GIR_BOOL
 gir_f32_equal(f32 a, f32 b) {
-    return memcmp(&a, &b, sizeof a) == 0;
+    return memcmp(&a, &b, sizeof(a)) == 0;
 }
 
 static u64
 gir_hash_f32(u64 hash, f32 value) {
     u32 bits;
-    memcpy(&bits, &value, sizeof bits);
+    memcpy(&bits, &value, sizeof(bits));
 
     return gir_hash_u64(hash, bits);
 }
@@ -144,6 +144,7 @@ gir_push_constants_reserve(Arena *arena, GirPushConstants *push_constants, u32 a
     GIR_ASSERT(at <= ~(u32)0 - byte_size);
     if (push_constants->data.len == 0) {
         gir_push_constants_resize(arena, push_constants, at, at + byte_size);
+
         return;
     }
 
@@ -174,32 +175,6 @@ gir_push_constants_address(
 }
 
 void
-gir_push_constants_from_variable(
-    Arena *arena, GirPushConstants *push_constants, u32 at, u32 byte_size, GirValueId variable
-) {
-    // one block can have an address prefix and several independently updated byte ranges
-    gir_push_constants_reserve(arena, push_constants, at, byte_size);
-
-    GirPushVariableArray *variables = &push_constants->variables;
-    u32 kept = 0;
-    for (u32 i = 0; i < variables->len; i++) {
-        const GirPushVariable *entry = &variables->data[i];
-        const GIR_BOOL is_covered =
-            at <= entry->offset && at + byte_size >= entry->offset + entry->size;
-        if (!is_covered) {
-            variables->data[kept++] = *entry;
-        }
-    }
-
-    variables->len = kept;
-    gir_array_push(
-        arena,
-        variables,
-        ((GirPushVariable){.offset = at, .size = byte_size, .source = variable})
-    );
-}
-
-void
 gir_push_constants_write(
     Arena *arena, GirPushConstants *push_constants, u32 at, usize data_len, const u8 *data
 ) {
@@ -208,19 +183,6 @@ gir_push_constants_write(
     }
 
     GIR_ASSERT(data_len <= ~(u32)0);
-    if (push_constants->variables.len != 0) {
-        push_constants->variables.len = 0;
-        push_constants->data.len = 0;
-        for (u32 i = 0; i < push_constants->addresses.len; i++) {
-            gir_push_constants_reserve(
-                arena,
-                push_constants,
-                push_constants->addresses.data[i].offset,
-                GIR_ADDRESS_SIZE
-            );
-        }
-    }
-
     gir_push_constants_reserve(arena, push_constants, at, (u32)data_len);
     memcpy(push_constants->data.data + (at - push_constants->offset), data, data_len);
 }
@@ -229,7 +191,6 @@ GirPushConstants
 gir_push_constants_clone(Arena *arena, const GirPushConstants *push_constants) {
     GirPushConstants clone = {.offset = push_constants->offset};
     gir_array_copy(arena, &clone.data, &push_constants->data);
-    gir_array_copy(arena, &clone.variables, &push_constants->variables);
     gir_array_copy(arena, &clone.addresses, &push_constants->addresses);
 
     return clone;
@@ -243,13 +204,13 @@ gir_spec_value_bits(const GirSpecValue *value) {
     case GIR_SPEC_VALUE_I32: return (u32)value->i32;
     case GIR_SPEC_VALUE_F32: {
         u32 bits;
-        memcpy(&bits, &value->f32, sizeof bits);
+        memcpy(&bits, &value->f32, sizeof(bits));
 
         return bits;
     }
     case GIR_SPEC_VALUE_F64: {
         u64 bits;
-        memcpy(&bits, &value->f64, sizeof bits);
+        memcpy(&bits, &value->f64, sizeof(bits));
 
         return bits;
     }
@@ -268,6 +229,7 @@ gir_specialization_get(const GirSpecialization *specialization, u32 id, GirSpecV
     for (u32 i = 0; i < specialization->values.len; i++) {
         if (specialization->values.data[i].id == id) {
             *value = specialization->values.data[i].value;
+
             return true;
         }
     }
@@ -285,11 +247,12 @@ gir_specialization_set(Arena *arena, GirSpecialization *specialization, u32 id, 
 
     if (at < values->len && values->data[at].id == id) {
         values->data[at].value = value;
+
         return;
     }
 
     gir_array_reserve(arena, values, values->len + 1);
-    memmove(&values->data[at + 1], &values->data[at], (values->len - at) * sizeof *values->data);
+    memmove(&values->data[at + 1], &values->data[at], (values->len - at) * sizeof(*values->data));
     values->data[at] = (GirSpecEntry){.id = id, .value = value};
     values->len++;
 }
@@ -566,15 +529,6 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
             change->push.offset,
             change->push.data_len,
             change->push.data
-        );
-    } break;
-    case GIR_STATE_PUSH_FROM: {
-        gir_push_constants_from_variable(
-            arena,
-            &state->push_constants,
-            change->push_from.offset,
-            change->push_from.size,
-            change->push_from.source
         );
     } break;
     case GIR_STATE_PUSH_ADDRESS: {

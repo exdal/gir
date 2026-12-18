@@ -1005,13 +1005,9 @@ run_add(const Env *env, DispatchKind kind, const char *name) {
         }
 
         switch (kind) {
-        case DISPATCH_GROUPS:
-            gir_dispatch(module, GIR_COUNT((ELEMENTS + 63) / 64), GIR_COUNT(1), GIR_COUNT(1));
-            break;
+        case DISPATCH_GROUPS: gir_dispatch(module, (ELEMENTS + 63) / 64, 1, 1); break;
         case DISPATCH_INDIRECT: gir_dispatch_indirect(module, attachments[1].resource, 0); break;
-        default:
-            gir_dispatch_invocations(module, GIR_COUNT(ELEMENTS), GIR_COUNT(1), GIR_COUNT(1));
-            break;
+        default: gir_dispatch_invocations(module, ELEMENTS, 1, 1); break;
         }
 
         GirValueId ends[2];
@@ -1114,7 +1110,7 @@ test_storage_image(const Env *env) {
         gir_begin_compute(module, attachments, 1);
         gir_bind_compute_pipeline(module, pipeline);
         gir_bind_image(module, 0, 0, image);
-        gir_dispatch_invocations(module, GIR_COUNT(IMAGE_SIZE), GIR_COUNT(IMAGE_SIZE), GIR_COUNT(1));
+        gir_dispatch_invocations(module, IMAGE_SIZE, IMAGE_SIZE, 1);
         GirValueId written;
         gir_end_compute(module, &written);
         const GirValueId copied = gir_copy_image_to_buffer(module, written, output);
@@ -1288,7 +1284,7 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
         gir_bind_compute_pipeline(module, pipeline);
         gir_bind_buffer(module, 0, 0, value);
         gir_push_constant_bytes(module, 0, sizeof(count), &count);
-        gir_dispatch_invocations(module, GIR_COUNT(BINDLESS_ELEMENTS), GIR_COUNT(1), GIR_COUNT(1));
+        gir_dispatch_invocations(module, BINDLESS_ELEMENTS, 1, 1);
         GirValueId end;
         gir_end_compute(module, &end);
         if (run_module(context, driver, module, end, "bindless mixed with descriptor sets")) {
@@ -1354,7 +1350,7 @@ bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver
         const GirResourceAccess attachments[] = {{value, GIR_ACCESS_COMPUTE_RW}};
         gir_begin_compute(module, attachments, 1);
         gir_bind_compute_pipeline(module, pipeline);
-        gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+        gir_dispatch(module, 1, 1, 1);
         GirValueId end;
         gir_end_compute(module, &end);
         if (run_module(context, driver, module, end, "bindless only")) {
@@ -1713,7 +1709,7 @@ case_triangle(
         gir_bind_vertex_buffer(module, 0, vertices, 0);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         GirValueId rendered;
         gir_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
@@ -1793,7 +1789,7 @@ case_indexed(const Env *env, GirExecutionModel model, const char *label) {
         gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U16, 4 * sizeof(u16));
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
-        gir_draw_indexed_range(module, GIR_COUNT(6), GIR_COUNT(1), GIR_COUNT(0), 2, GIR_COUNT(0));
+        gir_draw_indexed_range(module, 6, 1, 0, 2, 0);
         GirValueId rendered;
         gir_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
@@ -1870,7 +1866,7 @@ case_indirect(const Env *env, GirExecutionModel model, const char *label) {
         gir_bind_vertex_buffer(module, 0, vertices, 0);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
-        gir_draw_indirect(module, draws, GIR_COUNT(1), 16, 16);
+        gir_draw_indirect(module, draws, 1, 16, 16);
         GirValueId rendered;
         gir_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
@@ -1990,13 +1986,7 @@ case_depth(
             const GIR_BOOL is_near = (i == 0) == is_near_first;
             const Push constants = make_push(is_near ? RED_F : GREEN_F, 0, 0);
             push(module, &constants);
-            gir_draw_range(
-                module,
-                GIR_COUNT(3),
-                GIR_COUNT(1),
-                GIR_COUNT(is_near ? 0 : 3),
-                GIR_COUNT(0)
-            );
+            gir_draw_range(module, 3, 1, is_near ? 0 : 3, 0);
         }
 
         GirValueId rendered[2];
@@ -2058,7 +2048,7 @@ case_load_across_passes(const Env *env, GirExecutionModel model, const char *lab
         gir_bind_vertex_buffer(module, 0, a, 0);
         const Push first = make_push(RED_F, 0, 0);
         push(module, &first);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         GirValueId after_first;
         gir_end_rendering(module, &after_first);
 
@@ -2066,7 +2056,7 @@ case_load_across_passes(const Env *env, GirExecutionModel model, const char *lab
         gir_bind_vertex_buffer(module, 0, b, 0);
         const Push second = make_push(GREEN_F, 0.25f, 0);
         push(module, &second);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         GirValueId after_second;
         gir_end_rendering(module, &after_second);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, after_second), what)) {
@@ -2149,7 +2139,7 @@ case_uniform_descriptor(const Env *env, GirExecutionModel model, const char *lab
         gir_bind_buffer(module, 0, 0, uniform);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         GirValueId rendered;
         gir_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
@@ -2204,7 +2194,7 @@ case_static_viewport(
         gir_bind_vertex_buffer(module, 0, vertices, 0);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
-        gir_draw(module, GIR_COUNT(3), GIR_COUNT(1));
+        gir_draw(module, 3, 1);
         GirValueId rendered;
         gir_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
@@ -2285,7 +2275,7 @@ add_pass(
     gir_bind_compute_pipeline(module, pipeline);
     gir_bind_buffer(module, 0, 0, buffer);
     gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
-    gir_dispatch_invocations(module, GIR_COUNT(QUEUE_ELEMENTS), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
     GirValueId end;
     gir_end_compute(module, &end);
 
@@ -2595,74 +2585,13 @@ typedef struct SwapRun SwapRun;
 struct SwapRun {
     GirVulkanContext *context;
     GirDriver driver;
-    GirModule *present_module;
-    GirProgram *present_program;
-    GirValueId present_swapchain;
-    GirValueId present_color;
-    GirValueId present_buffer;
-    GirModule *fail_module;
-    GirProgram *fail_program;
-    GirValueId fail_swapchain;
     SwapFrame frames[SWAP_FRAMES];
     u32 frames_len;
 };
 
-// Acquire, clear to a color given at run time, copy the image to a host buffer and present it. The
-// present is the first root, so the compiler has to order the copy ahead of it.
-static GIR_BOOL
-swap_build_present(SwapRun *run) {
-    GirModule *module = gir_module_new();
-    run->present_module = module;
-    run->present_swapchain = gir_declare_swapchain_var(module, "window");
-    const GirClearValue initial = {.color_f32 = {0, 0, 0, 1}};
-    run->present_color = gir_declare_clear_var(module, "color", &initial);
-    run->present_buffer = gir_declare_buffer_var(module, "readback", GIR_ACCESS_NONE);
-    const GirValueId image = gir_acquire_next_image_from(
-        module,
-        run->present_swapchain,
-        GIR_FORMAT_BGRA8_UNORM,
-        GIR_SAMPLES_1
-    );
-    const GirValueId cleared = gir_clear_from(module, image, run->present_color);
-    const GirValueId copied = gir_copy_image_to_buffer(module, cleared, run->present_buffer);
-    const GirValueId presented =
-        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
-    const GirValueId roots[] = {presented, copied};
-    run->present_program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
-    CHECK(run->present_program != GIR_NULLPTR);
-
-    return run->present_program != GIR_NULLPTR;
-}
-
-// Acquires an image and then binds a pipeline that does not exist, which only fails when the
-// pass is recorded, after the acquire.
-static GIR_BOOL
-swap_build_failing(SwapRun *run) {
-    GirModule *module = gir_module_new();
-    run->fail_module = module;
-    run->fail_swapchain = gir_declare_swapchain_var(module, "window");
-    const GirValueId image = gir_acquire_next_image_from(
-        module,
-        run->fail_swapchain,
-        GIR_FORMAT_BGRA8_UNORM,
-        GIR_SAMPLES_1
-    );
-    const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COMPUTE_WRITE}};
-    gir_begin_compute(module, attachments, 1);
-    gir_bind_compute_pipeline(module, 0xFFFFu);
-    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
-    GirValueId written;
-    gir_end_compute(module, &written);
-    const GirValueId presented =
-        gir_export_to(module, written, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
-    run->fail_program = gir_module_compile(module, GIR_NULLPTR, 1, &presented);
-    CHECK(run->fail_program != GIR_NULLPTR);
-
-    return run->fail_program != GIR_NULLPTR;
-}
-
-// Executes the presenting program once with the next color and host buffer. The frame is
-// recorded for verification when it presented.
+// Acquire, clear to the frame's color, copy the image to a host buffer and present it. The present
+// is the first root, so the compiler has to order the copy ahead of it. The module is recorded,
+// compiled, executed and freed per frame.
 static GirResult
 swap_present_frame(SwapRun *run, const Swap *swap) {
     if (run->frames_len == SWAP_FRAMES) {
@@ -2698,13 +2627,31 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
     const GirClearValue color = {
         .color_f32 = {frame->color[0], frame->color[1], frame->color[2], frame->color[3]},
     };
-    GirProgram *program = run->present_program;
-    CHECK(
-        gir_program_set_swapchain(program, run->present_swapchain, &swap->external, &swap->extent)
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = gir_import_buffer(module, &frame->buffer, GIR_ACCESS_NONE);
+    const GirValueId image = gir_acquire_next_image(
+        module,
+        &swap->external,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1,
+        &swap->extent
     );
-    CHECK(gir_program_set_clear(program, run->present_color, &color));
-    CHECK(gir_program_set_buffer(program, run->present_buffer, &frame->buffer));
+    const GirValueId cleared = gir_clear(module, image, &color);
+    const GirValueId copied = gir_copy_image_to_buffer(module, cleared, buffer);
+    const GirValueId presented =
+        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+    const GirValueId roots[] = {presented, copied};
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
+    CHECK(program != GIR_NULLPTR);
+    if (!program) {
+        gir_module_free(module);
+
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
     const GirResult result = gir_execute(program, &run->driver);
+    gir_program_free(program);
+    gir_module_free(module);
     if (result == GIR_SUCCESS || result == GIR_SUBOPTIMAL) {
         run->frames_len++;
     }
@@ -2712,16 +2659,39 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
     return result;
 }
 
+// Acquires an image and then binds a pipeline that does not exist, which only fails when the
+// pass is recorded, after the acquire.
 static GirResult
 swap_fail_frame(SwapRun *run, const Swap *swap) {
-    CHECK(gir_program_set_swapchain(
-        run->fail_program,
-        run->fail_swapchain,
+    GirModule *module = gir_module_new();
+    const GirValueId image = gir_acquire_next_image(
+        module,
         &swap->external,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1,
         &swap->extent
-    ));
+    );
+    const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COMPUTE_WRITE}};
+    gir_begin_compute(module, attachments, 1);
+    gir_bind_compute_pipeline(module, 0xFFFFu);
+    gir_dispatch(module, 1, 1, 1);
+    GirValueId written;
+    gir_end_compute(module, &written);
+    const GirValueId presented =
+        gir_export_to(module, written, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &presented);
+    CHECK(program != GIR_NULLPTR);
+    if (!program) {
+        gir_module_free(module);
 
-    return gir_execute(run->fail_program, &run->driver);
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    const GirResult result = gir_execute(program, &run->driver);
+    gir_program_free(program);
+    gir_module_free(module);
+
+    return result;
 }
 
 // Waits for the device and checks the copied pixels of every recorded frame, then forgets them.
@@ -2772,22 +2742,6 @@ swap_verify(SwapRun *run, const char *what) {
 
 static void
 swap_run_free(SwapRun *run) {
-    if (run->present_program) {
-        gir_program_free(run->present_program);
-    }
-
-    if (run->fail_program) {
-        gir_program_free(run->fail_program);
-    }
-
-    if (run->present_module) {
-        gir_module_free(run->present_module);
-    }
-
-    if (run->fail_module) {
-        gir_module_free(run->fail_module);
-    }
-
     for (u32 i = 0; i < SWAP_FRAMES; i++) {
         if (run->frames[i].pixels) {
             gir_vulkan_destroy_buffer(run->context, &run->frames[i].buffer);
@@ -2832,8 +2786,7 @@ test_swapchain(const Env *env) {
         run->driver = gir_vulkan_driver(context);
     }
 
-    if (context && swap_import(context, &swap) && swap_build_present(run) &&
-        swap_build_failing(run)) {
+    if (context && swap_import(context, &swap)) {
         const u32 frames_in_flight = 2;
         const u32 executions =
             3 * (swap.images > frames_in_flight ? swap.images : frames_in_flight);
@@ -3327,7 +3280,7 @@ trace_pass(
     gir_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
     gir_bind_buffer(module, 0, 1, hits);
     gir_push_constant_bytes(module, 0, sizeof(size), &size);
-    gir_dispatch_invocations(module, GIR_COUNT(RAY_GRID * RAY_GRID), GIR_COUNT(1), GIR_COUNT(1));
+    gir_dispatch_invocations(module, RAY_GRID * RAY_GRID, 1, 1);
     GirValueId ends[3];
     gir_end_compute(module, ends);
 
@@ -3341,11 +3294,6 @@ struct Run {
     // when roots_len is not 0 they are the roots, and root is not used
     const GirValueId *roots;
     u32 roots_len;
-    GirValueId builds_var;
-    const GirVulkanAccelerationStructureBuild *builds;
-    u32 builds_len;
-    GirValueId queries_var;
-    const GirQueryPool *queries;
 };
 
 // Compiles and executes, and waits for the device. The result is the one of gir_execute.
@@ -3362,19 +3310,6 @@ trace_run(const Trace *trace, const Run *run, const char *what) {
         fprintf(stderr, "%s: gir_module_compile failed\n", what);
 
         return GIR_ERROR_INVALID_PROGRAM;
-    }
-
-    if (run->builds_var != GIR_INVALID_VALUE) {
-        CHECK(gir_program_set_acceleration_structure_builds(
-            program,
-            run->builds_var,
-            run->builds,
-            run->builds_len
-        ));
-    }
-
-    if (run->queries_var != GIR_INVALID_VALUE) {
-        CHECK(gir_program_set_query_pool(program, run->queries_var, run->queries));
     }
 
     const GirResult result = gir_execute(program, &trace->driver);
@@ -3463,8 +3398,6 @@ trace_basic(Trace *trace, PatchMode mode, const char *what) {
         const GirVulkanAccelerationStructureBuild builds[] = {blas_desc.build, tlas_desc.build};
         const GirExternalAccelerationStructure tlas_structure = external_structure(&tlas);
         GirModule *module = gir_module_new();
-        const GirValueId builds_var =
-            gir_declare_acceleration_structure_builds_var(module, "builds");
         const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
         const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
         const GirValueId instances = gir_import_buffer(module, &trace->instances, GIR_ACCESS_NONE);
@@ -3502,7 +3435,8 @@ trace_basic(Trace *trace, PatchMode mode, const char *what) {
         GirValueId built[2];
         gir_build_acceleration_structures(
             module,
-            builds_var,
+            builds,
+            ARRAY_LEN(builds),
             addresses,
             ARRAY_LEN(addresses),
             structures,
@@ -3513,10 +3447,6 @@ trace_basic(Trace *trace, PatchMode mode, const char *what) {
         const Run run = {
             .module = module,
             .root = trace_pass(trace, module, built[1], &tlas_structure, built[0], hits),
-            .builds_var = builds_var,
-            .builds = builds,
-            .builds_len = ARRAY_LEN(builds),
-            .queries_var = GIR_INVALID_VALUE,
         };
         result = trace_run(trace, &run, what);
         gir_module_free(module);
@@ -3571,8 +3501,6 @@ trace_over_copy(
             external_structure(destination);
         const GirExternalAccelerationStructure tlas_structure = external_structure(&tlas);
         GirModule *module = gir_module_new();
-        const GirValueId builds_var =
-            gir_declare_acceleration_structure_builds_var(module, "builds");
         const GirValueId copied = gir_copy_acceleration_structure(
             module,
             gir_import_buffer(module, &source->buffer, GIR_ACCESS_NONE),
@@ -3596,7 +3524,8 @@ trace_over_copy(
         GirValueId built[2];
         gir_build_acceleration_structures(
             module,
-            builds_var,
+            &tlas_desc.build,
+            1,
             addresses,
             ARRAY_LEN(addresses),
             structures,
@@ -3607,10 +3536,6 @@ trace_over_copy(
         const Run run = {
             .module = module,
             .root = trace_pass(trace, module, built[1], &tlas_structure, built[0], hits),
-            .builds_var = builds_var,
-            .builds = &tlas_desc.build,
-            .builds_len = 1,
-            .queries_var = GIR_INVALID_VALUE,
         };
         const GirResult result = trace_run(trace, &run, what);
         gir_module_free(module);
@@ -3665,9 +3590,7 @@ case_compaction(Trace *trace, const char *label) {
             gir_vulkan_query_pool(pool, GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE, 1);
         const GirExternalAccelerationStructure blas_structure = external_structure(&blas);
         GirModule *module = gir_module_new();
-        const GirValueId builds_var =
-            gir_declare_acceleration_structure_builds_var(module, "builds");
-        const GirValueId queries_var = gir_declare_query_pool_var(module, "queries");
+        const GirValueId queries_var = gir_import_query_pool(module, &queries);
         const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
         const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
         const GirValueId scratch_value =
@@ -3684,7 +3607,8 @@ case_compaction(Trace *trace, const char *label) {
         GirValueId built;
         gir_build_acceleration_structures(
             module,
-            builds_var,
+            &blas_desc.build,
+            1,
             addresses,
             ARRAY_LEN(addresses),
             structures,
@@ -3700,11 +3624,6 @@ case_compaction(Trace *trace, const char *label) {
                 queries_var,
                 0
             ),
-            .builds_var = builds_var,
-            .builds = &blas_desc.build,
-            .builds_len = 1,
-            .queries_var = queries_var,
-            .queries = &queries,
         };
         const GirResult result = trace_run(trace, &run, what);
         gir_module_free(module);
@@ -3794,8 +3713,6 @@ case_transient_query_pool(Trace *trace, const char *label) {
         blas_desc.build.info.dstAccelerationStructure = blas.handle;
         const GirExternalAccelerationStructure blas_structure = external_structure(&blas);
         GirModule *module = gir_module_new();
-        const GirValueId builds_var =
-            gir_declare_acceleration_structure_builds_var(module, "builds");
         const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
         const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
         const GirValueId scratch_value =
@@ -3812,7 +3729,8 @@ case_transient_query_pool(Trace *trace, const char *label) {
         GirValueId built;
         gir_build_acceleration_structures(
             module,
-            builds_var,
+            &blas_desc.build,
+            1,
             addresses,
             ARRAY_LEN(addresses),
             structures,
@@ -3833,10 +3751,6 @@ case_transient_query_pool(Trace *trace, const char *label) {
                 queries,
                 0
             ),
-            .builds_var = builds_var,
-            .builds = &blas_desc.build,
-            .builds_len = 1,
-            .queries_var = GIR_INVALID_VALUE,
         };
         const GirResult result = trace_run(trace, &run, what);
         gir_module_free(module);
@@ -4126,7 +4040,7 @@ rt_pass(
     gir_specialize(module, 1, &miss);
     gir_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
     gir_bind_buffer(module, 0, 1, out);
-    gir_trace_rays(module, GIR_COUNT(RAY_GRID), GIR_COUNT(RAY_GRID), GIR_COUNT(1));
+    gir_trace_rays(module, RAY_GRID, RAY_GRID, 1);
     GirValueId ends[4];
     gir_end_compute(module, ends);
 
@@ -4238,8 +4152,6 @@ rt_run(
         builds[builds_len++] = tlas_desc.build;
         const u32 tlas_build = builds_len - 1;
         GirModule *module = gir_module_new();
-        const GirValueId builds_var =
-            gir_declare_acceleration_structure_builds_var(module, "builds");
         const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
         const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
         const GirValueId instances_value =
@@ -4315,7 +4227,8 @@ rt_run(
         GirValueId built[3];
         gir_build_acceleration_structures(
             module,
-            builds_var,
+            builds,
+            builds_len,
             addresses,
             addresses_len,
             structures,
@@ -4339,10 +4252,6 @@ rt_run(
             .module = module,
             .roots = roots,
             .roots_len = passes_len,
-            .builds_var = builds_var,
-            .builds = builds,
-            .builds_len = builds_len,
-            .queries_var = GIR_INVALID_VALUE,
         };
         result = trace_run(trace, &run, what);
         gir_module_free(module);

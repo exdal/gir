@@ -8,12 +8,6 @@
 #include "gir/gir_types.h"
 #include "ir/gir_pipeline_state.h"
 
-typedef u32 GirStringId;
-typedef u32 GirLabelId;
-
-#define GIR_INVALID_LABEL (~(GirLabelId)0)
-#define GIR_ENTRY_LABEL   ((GirLabelId)0)
-
 GirSubresource gir_subresource_whole(void);
 GirSubresource gir_subresource_mip(u32 level);
 GirSubresource gir_subresource_layer(u32 layer);
@@ -39,61 +33,17 @@ struct GirType {
     GirSamples samples;
 };
 
+// Payload sits inline in the instruction that uses it, so only values that are part of the
+// recording's structure are constants of their own.
 enum GirConstantKind {
-    GIR_CONST_I32,
-    GIR_CONST_U32,
-    GIR_CONST_U64,
-    GIR_CONST_EXTENT_2D,
-    GIR_CONST_EXTENT_3D,
-    GIR_CONST_STRING,
     GIR_CONST_ACCESS,
-    GIR_CONST_CLEAR_VALUE,
 };
 typedef enum GirConstantKind GirConstantKind;
 
 typedef struct GirConstant GirConstant;
 struct GirConstant {
     GirConstantKind kind;
-    union {
-        i32 i32;
-        u32 u32;
-        u64 u64;
-        GirExtent2D extent2d;
-        GirExtent3D extent3d;
-        GirStringId string;
-        GirAccess access;
-        GirClearValue clear_value;
-    };
-};
-
-enum GirVariableTag {
-    GIR_VARIABLE_TAG_BOOL,
-    GIR_VARIABLE_TAG_I32,
-    GIR_VARIABLE_TAG_U32,
-    GIR_VARIABLE_TAG_EXTENT_2D,
-    GIR_VARIABLE_TAG_EXTENT_3D,
-    GIR_VARIABLE_TAG_CLEAR_VALUE,
-    GIR_VARIABLE_TAG_BYTES,
-    GIR_VARIABLE_TAG_SWAPCHAIN,
-    GIR_VARIABLE_TAG_BUFFER,
-    GIR_VARIABLE_TAG_IMAGE_ATTACHMENT,
-    GIR_VARIABLE_TAG_CALLBACK,
-    GIR_VARIABLE_TAG_ACCELERATION_STRUCTURE_BUILDS,
-    GIR_VARIABLE_TAG_QUERY_POOL,
-};
-typedef enum GirVariableTag GirVariableTag;
-
-typedef struct GirVariableKind GirVariableKind;
-struct GirVariableKind {
-    GirVariableTag tag;
-    u32 size;
-};
-
-typedef struct GirVariable GirVariable;
-struct GirVariable {
-    u32 slot;
-    GirVariableKind kind;
-    GirValueId name;
+    GirAccess access;
 };
 
 typedef struct GirArray GirArray;
@@ -106,18 +56,19 @@ struct GirArray {
 typedef struct GirIndex GirIndex;
 struct GirIndex {
     GirValueId array;
-    GirValueId index;
+    u32 index;
 };
 
+// a null name is no name
 typedef struct GirConstructBuffer GirConstructBuffer;
 struct GirConstructBuffer {
     GIR_BOOL is_imported;
     GirBuffer buffer;
-    GirValueId size;
+    u64 size;
     GirBufferUsage usage;
     GirMemoryLocation location;
     GirValueId initial_access;
-    GirValueId name;
+    const char *name;
 };
 
 typedef struct GirConstructImage GirConstructImage;
@@ -127,18 +78,18 @@ struct GirConstructImage {
     GirImageViewType view_type;
     GirImageType image_type;
     GirImageFlags flags;
-    GirValueId extent;
+    GirExtent3D extent;
     GirFormat format;
     GirSamples samples;
-    GirValueId base_level;
-    GirValueId level_count;
-    GirValueId base_layer;
-    GirValueId layer_count;
+    u32 base_level;
+    u32 level_count;
+    u32 base_layer;
+    u32 layer_count;
     GirImageUsage usage;
     u32 view_formats_len;
     const GirFormat *view_formats;
     GirValueId initial_access;
-    GirValueId name;
+    const char *name;
     GIR_BOOL is_concurrent;
 };
 
@@ -153,15 +104,15 @@ struct GirView {
 
 typedef struct GirAcquireNextImage GirAcquireNextImage;
 struct GirAcquireNextImage {
-    GirValueId swapchain;
+    GirExternalSwapchain swapchain;
 };
 
 typedef struct GirSwapchainImage GirSwapchainImage;
 struct GirSwapchainImage {
-    GirValueId swapchain;
     GirValueId acquire;
     GirFormat format;
     GirSamples samples;
+    GirExtent2D extent;
 };
 
 typedef struct GirExport GirExport;
@@ -174,7 +125,7 @@ struct GirExport {
 typedef struct GirClear GirClear;
 struct GirClear {
     GirValueId attachment;
-    GirValueId color;
+    GirClearValue color;
 };
 
 typedef struct GirBlit GirBlit;
@@ -218,7 +169,6 @@ struct GirFillBuffer {
 typedef struct GirUpdateBuffer GirUpdateBuffer;
 struct GirUpdateBuffer {
     GirValueId buffer;
-    GirValueId source;
     u32 data_len;
     const u8 *data;
     u64 offset;
@@ -264,9 +214,8 @@ struct GirDescriptor {
 
 enum GirDispatchSizeKind {
     GIR_DISPATCH_SIZE_GROUPS,
+    // divided by the pipeline's local size when the program runs
     GIR_DISPATCH_SIZE_INVOCATIONS,
-    GIR_DISPATCH_SIZE_INVOCATIONS_PER_PIXEL,
-    GIR_DISPATCH_SIZE_INVOCATIONS_PER_ELEMENT,
     GIR_DISPATCH_SIZE_INDIRECT,
 };
 typedef enum GirDispatchSizeKind GirDispatchSizeKind;
@@ -274,21 +223,20 @@ typedef enum GirDispatchSizeKind GirDispatchSizeKind;
 typedef struct GirDispatchSize GirDispatchSize;
 struct GirDispatchSize {
     GirDispatchSizeKind kind;
-    GirValueId x;
-    GirValueId y;
-    GirValueId z;
+    u32 x;
+    u32 y;
+    u32 z;
     GirValueId resource;
-    f32 scale[3];
-    u64 element_size;
     u64 offset;
 };
 
+// fixed draws when there is no count buffer, max caps what the count buffer holds
 typedef struct GirDrawCount GirDrawCount;
 struct GirDrawCount {
-    GirValueId fixed;
+    u32 fixed;
     GirValueId buffer;
     u64 offset;
-    GirValueId max;
+    u32 max;
 };
 
 enum GirBindPoint {
@@ -307,18 +255,20 @@ struct GirAttachment {
 typedef struct GirAttachmentClear GirAttachmentClear;
 struct GirAttachmentClear {
     GirValueId attachment;
-    GirValueId color;
+    GirClearValue color;
 };
 
+// an imported pool carries its external handle, a transient one only its type and count
 typedef struct GirConstructQueryPool GirConstructQueryPool;
 struct GirConstructQueryPool {
-    GirQueryType type;
-    u32 count;
+    GIR_BOOL is_imported;
+    GirQueryPool pool;
 };
 
 typedef struct GirBuildAccelerationStructures GirBuildAccelerationStructures;
 struct GirBuildAccelerationStructures {
-    GirValueId builds;
+    const void *builds;
+    u32 builds_len;
     u32 addresses_len;
     const GirAccelerationStructureAddress *addresses;
     u32 resources_len;
@@ -348,8 +298,9 @@ struct GirBeginRendering {
     const GirAttachment *attachments;
     u32 clears_len;
     const GirAttachmentClear *clears;
-    GirValueId render_area;
-    GirValueId name;
+    GIR_BOOL has_render_area;
+    GirExtent2D render_area;
+    const char *name;
     u32 layer_count;
     u32 view_mask;
 };
@@ -368,11 +319,12 @@ struct GirSetState {
 };
 
 typedef struct GirBindVertexBuffers GirBindVertexBuffers;
+// one offset per element of the buffers array
 struct GirBindVertexBuffers {
     GirValueId pass;
     u32 first_binding;
     GirValueId buffers;
-    GirValueId offsets;
+    const u64 *offsets;
 };
 
 typedef struct GirBindIndexBuffer GirBindIndexBuffer;
@@ -402,21 +354,21 @@ struct GirDrawContext {
 typedef struct GirDraw GirDraw;
 struct GirDraw {
     GirValueId pass;
-    GirValueId vertex_count;
-    GirValueId instance_count;
-    GirValueId first_vertex;
-    GirValueId first_instance;
+    u32 vertex_count;
+    u32 instance_count;
+    u32 first_vertex;
+    u32 first_instance;
     GirDrawContext context;
 };
 
 typedef struct GirDrawIndexed GirDrawIndexed;
 struct GirDrawIndexed {
     GirValueId pass;
-    GirValueId index_count;
-    GirValueId instance_count;
-    GirValueId first_index;
-    GirValueId vertex_offset;
-    GirValueId first_instance;
+    u32 index_count;
+    u32 instance_count;
+    u32 first_index;
+    i32 vertex_offset;
+    u32 first_instance;
     GirDrawContext context;
 };
 
@@ -434,9 +386,9 @@ struct GirDrawIndirect {
 typedef struct GirDrawMeshTasks GirDrawMeshTasks;
 struct GirDrawMeshTasks {
     GirValueId pass;
-    GirValueId x;
-    GirValueId y;
-    GirValueId z;
+    u32 x;
+    u32 y;
+    u32 z;
     GirDrawContext context;
 };
 
@@ -453,7 +405,8 @@ struct GirDrawMeshTasksIndirect {
 typedef struct GirCallOpaque GirCallOpaque;
 struct GirCallOpaque {
     GirValueId pass;
-    GirValueId body;
+    GirCallbackFn fn;
+    void *user;
     GirDrawContext context;
 };
 
@@ -466,7 +419,7 @@ typedef struct GirBeginCompute GirBeginCompute;
 struct GirBeginCompute {
     u32 attachments_len;
     const GirAttachment *attachments;
-    GirValueId name;
+    const char *name;
     GirDomainFlag domain;
 };
 
@@ -482,9 +435,9 @@ struct GirDispatch {
 typedef struct GirTraceRays GirTraceRays;
 struct GirTraceRays {
     GirValueId pass;
-    GirValueId width;
-    GirValueId height;
-    GirValueId depth;
+    u32 width;
+    u32 height;
+    u32 depth;
     GirPipelineId pipeline;
     GirPushConstants push_constants;
     GirSpecialization specialization;
@@ -499,40 +452,6 @@ typedef struct GirPassResult GirPassResult;
 struct GirPassResult {
     GirValueId completion;
     GirValueId resource;
-};
-
-typedef struct GirLabel GirLabel;
-struct GirLabel {
-    GirLabelId label;
-};
-
-typedef struct GirSelectionMerge GirSelectionMerge;
-struct GirSelectionMerge {
-    GirLabelId merge;
-};
-
-typedef struct GirBranch GirBranch;
-struct GirBranch {
-    GirLabelId target;
-};
-
-typedef struct GirBranchConditional GirBranchConditional;
-struct GirBranchConditional {
-    GirValueId condition;
-    GirLabelId true_label;
-    GirLabelId false_label;
-};
-
-typedef struct GirPhiIncoming GirPhiIncoming;
-struct GirPhiIncoming {
-    GirValueId value;
-    GirLabelId label;
-};
-
-typedef struct GirPhi GirPhi;
-struct GirPhi {
-    u32 incoming_len;
-    const GirPhiIncoming *incoming;
 };
 
 typedef struct GirBarrier GirBarrier;
@@ -557,7 +476,6 @@ struct GirQueueSync {
 enum GirIRKind {
     GIR_IR_TYPE,
     GIR_IR_CONST,
-    GIR_IR_VARIABLE,
     GIR_IR_ARRAY,
     GIR_IR_INDEX,
     GIR_IR_CONSTRUCT_BUFFER,
@@ -597,12 +515,7 @@ enum GirIRKind {
     GIR_IR_TRACE_RAYS,
     GIR_IR_END_COMPUTE,
     GIR_IR_PASS_RESULT,
-    GIR_IR_LABEL,
-    GIR_IR_SELECTION_MERGE,
-    GIR_IR_BRANCH,
-    GIR_IR_BRANCH_CONDITIONAL,
     GIR_IR_RETURN,
-    GIR_IR_PHI,
     GIR_IR_BARRIER,
     GIR_IR_QUEUE_SYNC,
 };
@@ -614,7 +527,6 @@ struct GirIR {
     union {
         GirType type;
         GirConstant constant;
-        GirVariable variable;
         GirArray array;
         GirIndex index;
         GirConstructBuffer construct_buffer;
@@ -654,11 +566,6 @@ struct GirIR {
         GirTraceRays trace_rays;
         GirEndCompute end_compute;
         GirPassResult pass_result;
-        GirLabel label;
-        GirSelectionMerge selection_merge;
-        GirBranch branch;
-        GirBranchConditional branch_conditional;
-        GirPhi phi;
         GirBarrier barrier;
         GirQueueSync queue_sync;
     };

@@ -11,19 +11,19 @@ enum {
 
 static void
 gir_opt_store(GirProgram *program, const GirValueId *ids, usize len) {
-    program->instructions = gir_array_clone(program->arena, ids, (u32)len, sizeof *ids);
+    program->instructions = gir_array_clone(program->arena, ids, (u32)len, sizeof(*ids));
     program->instructions_len = len;
 }
 
 static void
 gir_opt_erase(GirValueId *ids, usize *len, usize first, usize count) {
-    memmove(&ids[first], &ids[first + count], (*len - first - count) * sizeof *ids);
+    memmove(&ids[first], &ids[first + count], (*len - first - count) * sizeof(*ids));
     *len -= count;
 }
 
 static void
 gir_opt_insert(GirValueId *ids, usize *len, usize at, GirValueId id) {
-    memmove(&ids[at + 1], &ids[at], (*len - at) * sizeof *ids);
+    memmove(&ids[at + 1], &ids[at], (*len - at) * sizeof(*ids));
     ids[at] = id;
     (*len)++;
 }
@@ -46,17 +46,6 @@ gir_opt_first_element(const GirModule *module, GirValueId id) {
     return GIR_INVALID_VALUE;
 }
 
-static GIR_BOOL
-gir_opt_is_one(const GirModule *module, GirValueId id) {
-    if (id == GIR_INVALID_VALUE) {
-        return false;
-    }
-
-    const GirIR *ir = gir_module_get(module, id);
-
-    return ir->kind == GIR_IR_CONST && ir->constant.kind == GIR_CONST_U32 && ir->constant.u32 == 1;
-}
-
 // a load op clears the one mip and layer the view renders to, and only the depth aspect
 static GIR_BOOL
 gir_opt_is_single_image(const GirModule *module, GirValueId source) {
@@ -75,8 +64,7 @@ gir_opt_is_single_image(const GirModule *module, GirValueId source) {
     case GIR_IR_CONSTRUCT_IMAGE: {
         const GirConstructImage *construct = &resource->construct_image;
 
-        return gir_opt_is_one(module, construct->level_count) &&
-               gir_opt_is_one(module, construct->layer_count) &&
+        return construct->level_count == 1 && construct->layer_count == 1 &&
                (gir_format_aspect(construct->format) & GIR_ASPECT_STENCIL) == 0 &&
                gir_subresource_is_whole(gir_module_resource_range(module, source));
     }
@@ -132,15 +120,13 @@ gir_opt_pass_covers(
 
     GirValueId sizing = GIR_INVALID_VALUE;
     const GIR_BOOL has_sizing = gir_opt_sizing_attachment(module, pass, &sizing);
-    if (pass->render_area == GIR_INVALID_VALUE && has_sizing && sizing == cleared) {
+    if (!pass->has_render_area && has_sizing && sizing == cleared) {
         return true;
     }
 
-    GirExtent2D area;
-    GIR_BOOL has_area = false;
-    if (pass->render_area != GIR_INVALID_VALUE) {
-        has_area = gir_module_extent_2d(module, pass->render_area, &area);
-    } else if (has_sizing) {
+    GirExtent2D area = pass->render_area;
+    GIR_BOOL has_area = pass->has_render_area;
+    if (!has_area && has_sizing) {
         has_area = gir_opt_extent_of(module, sizing, &area);
     }
 
@@ -191,12 +177,12 @@ gir_opt_fold_rendering(GirModule *module, const u8 *state, GirBeginRendering *be
         module->arena,
         begin->attachments,
         begin->attachments_len,
-        sizeof *attachments
+        sizeof(*attachments)
     );
     GirAttachmentClear *clears =
         push_array_no_zero(module->arena, GirAttachmentClear, begin->clears_len + folded_len);
     if (begin->clears_len != 0) {
-        memcpy(clears, begin->clears, begin->clears_len * sizeof *clears);
+        memcpy(clears, begin->clears, begin->clears_len * sizeof(*clears));
     }
 
     u32 clears_len = begin->clears_len;
@@ -302,251 +288,6 @@ gir_program_fold_clears(GirProgram *program, GirModule *module) {
     }
 
     gir_opt_store(program, kept, kept_len);
-    arena_release(scratch);
-}
-
-typedef struct GirOptBlock GirOptBlock;
-struct GirOptBlock {
-    GirLabelId label;
-    usize start;
-    usize terminator;
-};
-
-typedef struct GirOptPhi GirOptPhi;
-struct GirOptPhi {
-    GirValueId id;
-    u32 incoming_len;
-    GirPhiIncoming *incoming;
-};
-
-static usize
-gir_opt_find_blocks(const GirModule *module, const GirValueId *ids, usize len, GirOptBlock *blocks) {
-    usize blocks_len = 0;
-    GIR_BOOL is_open = true;
-    GirOptBlock open = {.label = GIR_ENTRY_LABEL};
-    for (usize i = 0; i < len; i++) {
-        const GirIR *ir = &module->instructions.data[ids[i]];
-        if (ir->kind == GIR_IR_LABEL) {
-            open = (GirOptBlock){.label = ir->label.label, .start = i};
-            is_open = true;
-        } else if (is_open && gir_ir_is_terminator(ir)) {
-            open.terminator = i;
-            blocks[blocks_len++] = open;
-            is_open = false;
-        }
-    }
-
-    return blocks_len;
-}
-
-static GIR_BOOL
-gir_opt_targets(const GirIR *terminator, GirLabelId label) {
-    switch (terminator->kind) {
-    case GIR_IR_BRANCH: return terminator->branch.target == label;
-    case GIR_IR_BRANCH_CONDITIONAL: {
-        return terminator->branch_conditional.true_label == label ||
-               terminator->branch_conditional.false_label == label;
-    }
-    default: return false;
-    }
-}
-
-static GIR_BOOL
-gir_opt_is_empty_block(
-    const GirModule *module, const GirValueId *ids, const GirOptBlock *block, const u8 *is_used
-) {
-    for (usize i = block->start + 1; i < block->terminator; i++) {
-        const GirIR *ir = &module->instructions.data[ids[i]];
-        if ((gir_ir_side_effects(ir) & GIR_SIDE_EFFECT_OBSERVABLE) != 0 || is_used[ids[i]]) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-static GIR_BOOL
-gir_opt_wire_phis(
-    Arena *arena, const GirModule *module, const GirValueId *ids, usize len, GirLabelId from,
-    GirLabelId to, GirOptPhi *phis, usize *phis_len
-) {
-    *phis_len = 0;
-    for (usize i = 0; i < len; i++) {
-        const GirIR *ir = &module->instructions.data[ids[i]];
-        if (ir->kind != GIR_IR_PHI) {
-            continue;
-        }
-
-        const GirPhi *phi = &ir->phi;
-
-        GIR_BOOL is_rewired = false;
-        for (u32 j = 0; j < phi->incoming_len; j++) {
-            is_rewired |= phi->incoming[j].label == from;
-        }
-
-        if (!is_rewired) {
-            continue;
-        }
-
-        GirPhiIncoming *merged = push_array_no_zero(arena, GirPhiIncoming, phi->incoming_len);
-        u32 merged_len = 0;
-        for (u32 j = 0; j < phi->incoming_len; j++) {
-            const GirLabelId target = phi->incoming[j].label == from ? to : phi->incoming[j].label;
-            u32 found = 0;
-            while (found < merged_len && merged[found].label != target) {
-                found++;
-            }
-
-            if (found == merged_len) {
-                merged[merged_len++] = (GirPhiIncoming){phi->incoming[j].value, target};
-            } else if (merged[found].value != phi->incoming[j].value) {
-                return false;
-            }
-        }
-
-        phis[(*phis_len)++] =
-            (GirOptPhi){.id = ids[i], .incoming_len = merged_len, .incoming = merged};
-    }
-
-    return true;
-}
-
-static GIR_BOOL
-gir_opt_wire_empty_block_in(Arena *arena, GirModule *module, GirValueId *ids, usize *len) {
-    GirIR *data = module->instructions.data;
-    GirOptBlock *blocks = push_array_no_zero(arena, GirOptBlock, *len);
-    const usize blocks_len = gir_opt_find_blocks(module, ids, *len, blocks);
-    u8 *is_used = push_array(arena, u8, module->instructions.len);
-    u8 *is_pinned = push_array(arena, u8, module->label_count);
-    for (usize i = 0; i < *len; i++) {
-        const GirIR *ir = &data[ids[i]];
-        u32 cursor = 0;
-        GirValueId operand;
-        while (gir_ir_next_operand(ir, &cursor, &operand)) {
-            is_used[operand] = 1;
-        }
-
-        if (ir->kind == GIR_IR_SELECTION_MERGE) {
-            is_pinned[ir->selection_merge.merge] = 1;
-        }
-    }
-
-    GirOptPhi *phis = push_array_no_zero(arena, GirOptPhi, *len);
-    for (usize b = 0; b < blocks_len; b++) {
-        const GirOptBlock *block = &blocks[b];
-        const GirIR *branch = &data[ids[block->terminator]];
-        if (block->label == GIR_ENTRY_LABEL || branch->kind != GIR_IR_BRANCH ||
-            branch->branch.target == block->label || is_pinned[block->label] ||
-            !gir_opt_is_empty_block(module, ids, block, is_used)) {
-            continue;
-        }
-
-        usize predecessors_len = 0;
-        usize predecessor = 0;
-        for (usize p = 0; p < blocks_len; p++) {
-            if (gir_opt_targets(&data[ids[blocks[p].terminator]], block->label)) {
-                predecessors_len++;
-                predecessor = p;
-            }
-        }
-
-        if (predecessors_len != 1) {
-            continue;
-        }
-
-        const GirLabelId from = blocks[predecessor].label;
-        usize phis_len;
-        if (!gir_opt_wire_phis(arena, module, ids, *len, block->label, from, phis, &phis_len)) {
-            continue;
-        }
-
-        GirIR *edge = &data[ids[blocks[predecessor].terminator]];
-        const GirLabelId target = branch->branch.target;
-        switch (edge->kind) {
-        case GIR_IR_BRANCH: edge->branch.target = target; break;
-        case GIR_IR_BRANCH_CONDITIONAL: {
-            if (edge->branch_conditional.true_label == block->label) {
-                edge->branch_conditional.true_label = target;
-            }
-
-            if (edge->branch_conditional.false_label == block->label) {
-                edge->branch_conditional.false_label = target;
-            }
-        } break;
-        default: GIR_ASSERT(false); break;
-        }
-
-        for (usize i = 0; i < phis_len; i++) {
-            GirPhi *phi = &data[phis[i].id].phi;
-            phi->incoming = gir_array_clone(
-                module->arena,
-                phis[i].incoming,
-                phis[i].incoming_len,
-                sizeof *phi->incoming
-            );
-            phi->incoming_len = phis[i].incoming_len;
-        }
-
-        gir_opt_erase(ids, len, block->start, block->terminator - block->start + 1);
-
-        return true;
-    }
-
-    return false;
-}
-
-static GIR_BOOL
-gir_opt_wire_empty_block(Arena *arena, GirModule *module, GirValueId *ids, usize *len) {
-    const Temp temp = temp_begin(arena);
-    const GIR_BOOL is_changed = gir_opt_wire_empty_block_in(arena, module, ids, len);
-    temp_end(temp);
-
-    return is_changed;
-}
-
-static GIR_BOOL
-gir_opt_fold_equal_targets(GirModule *module, GirValueId *ids, usize *len) {
-    for (usize i = 0; i < *len; i++) {
-        GirIR *ir = &module->instructions.data[ids[i]];
-        if (ir->kind != GIR_IR_BRANCH_CONDITIONAL ||
-            ir->branch_conditional.true_label != ir->branch_conditional.false_label) {
-            continue;
-        }
-
-        const GirLabelId target = ir->branch_conditional.true_label;
-        *ir = (GirIR){.kind = GIR_IR_BRANCH, .branch = {.target = target}};
-        if (i > 0 && module->instructions.data[ids[i - 1]].kind == GIR_IR_SELECTION_MERGE) {
-            gir_opt_erase(ids, len, i - 1, 1);
-        }
-
-        return true;
-    }
-
-    return false;
-}
-
-void
-gir_program_simplify_cfg(GirProgram *program, GirModule *module) {
-    Arena *scratch = ARENA_ALLOC();
-    GirValueId *ids = push_array_no_zero(scratch, GirValueId, program->instructions_len);
-    memcpy(ids, program->instructions, program->instructions_len * sizeof *ids);
-
-    usize len = program->instructions_len;
-    GIR_BOOL is_changed = false;
-    for (;;) {
-        GIR_BOOL is_step = gir_opt_wire_empty_block(scratch, module, ids, &len);
-        is_step |= gir_opt_fold_equal_targets(module, ids, &len);
-        if (!is_step) {
-            break;
-        }
-
-        is_changed = true;
-    }
-
-    if (is_changed) {
-        gir_opt_store(program, ids, len);
-    }
-
     arena_release(scratch);
 }
 

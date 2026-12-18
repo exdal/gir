@@ -175,7 +175,7 @@ typedef GIR_ARRAY(Item) ItemArray;
 static u32
 intern_item(Arena *arena, GirMap *map, ItemArray *items, Item item) {
     u64 key = item.hash;
-    for (;; key++) {
+    while (true) {
         const u64 *index = gir_map_get(map, key);
         if (!index) {
             break;
@@ -184,6 +184,8 @@ intern_item(Arena *arena, GirMap *map, ItemArray *items, Item item) {
         if (items->data[*index].id == item.id) {
             return (u32)*index;
         }
+
+        key++;
     }
 
     const u32 index = items->len;

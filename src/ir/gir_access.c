@@ -42,7 +42,7 @@ gir_access_by_shader_stage(
 
     GirAccess access = GIR_ACCESS_EMPTY;
     u32 covered = GIR_SHADER_STAGE_NONE;
-    for (usize i = 0; i < sizeof mapped / sizeof mapped[0]; i++) {
+    for (usize i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++) {
         if ((stages & mapped[i].stage) == mapped[i].stage) {
             access |= mapped[i].access;
             covered |= mapped[i].stage;

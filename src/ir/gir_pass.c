@@ -1,6 +1,8 @@
 #include "ir/gir_module.h"
 
+#include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 void
 gir_module_expect_no_open_pass(GirModule *module, const char *when) {
@@ -91,8 +93,9 @@ gir_module_open_rendering(GirModule *module, GirValueId begin_id) {
 
     GirExtent2D extent = attachment_extent;
     GIR_BOOL is_extent_known = is_attachment_extent_known;
-    if (begin->render_area != GIR_INVALID_VALUE) {
-        is_extent_known = gir_module_extent_2d(module, begin->render_area, &extent);
+    if (begin->has_render_area) {
+        extent = begin->render_area;
+        is_extent_known = true;
     }
 
     GirOngoingPass *pass = &module->pass;
@@ -101,7 +104,6 @@ gir_module_open_rendering(GirModule *module, GirValueId begin_id) {
         .width = is_extent_known ? extent.width : 0,
         .height = is_extent_known ? extent.height : 0
     };
-    pass->is_late_area = !is_extent_known;
 }
 
 static void
@@ -119,7 +121,6 @@ gir_module_open_pass(
     pass->resources.len = 0;
     pass->pipeline = GIR_INVALID_PIPELINE;
     pass->area = (GirRect2D){0};
-    pass->is_late_area = false;
     for (u32 i = 0; i < resources_len; i++) {
         gir_array_push(module->arena, &pass->resources, attachments[i].resource);
     }
@@ -173,7 +174,7 @@ gir_module_lower_attachments(
 static void
 gir_module_begin_rendering(
     GirModule *module, const GirResourceAccess *attachments, u32 attachments_len,
-    GirValueId render_area, u32 layer_count, u32 view_mask
+    const GirExtent2D *render_area, u32 layer_count, u32 view_mask
 ) {
     GIR_ASSERT(attachments_len != 0);
 
@@ -187,8 +188,8 @@ gir_module_begin_rendering(
             .begin_rendering = {
                 .attachments_len = lowered_len,
                 .attachments = lowered,
-                .render_area = render_area,
-                .name = GIR_INVALID_VALUE,
+                .has_render_area = render_area != GIR_NULLPTR,
+                .render_area = render_area ? *render_area : (GirExtent2D){0},
                 .layer_count = layer_count,
                 .view_mask = view_mask,
             },
@@ -200,7 +201,7 @@ gir_module_begin_rendering(
 
 void
 gir_begin_rendering(GirModule *module, const GirResourceAccess *attachments, u32 attachments_len) {
-    gir_module_begin_rendering(module, attachments, attachments_len, GIR_INVALID_VALUE, 1, 0);
+    gir_module_begin_rendering(module, attachments, attachments_len, GIR_NULLPTR, 1, 0);
 }
 
 void
@@ -210,14 +211,14 @@ gir_begin_rendering_area(
 ) {
     GIR_ASSERT(render_area->width != 0 && render_area->height != 0 && layer_count != 0);
 
-    const GirValueId area = gir_module_lower_constant(
+    gir_module_begin_rendering(
         module,
-        (GirConstant){
-            .kind = GIR_CONST_EXTENT_2D, //
-            .extent2d = *render_area
-        }
+        attachments,
+        attachments_len,
+        render_area,
+        layer_count,
+        view_mask
     );
-    gir_module_begin_rendering(module, attachments, attachments_len, area, layer_count, view_mask);
 }
 
 void
@@ -234,7 +235,6 @@ gir_begin_compute(GirModule *module, const GirResourceAccess *attachments, u32 a
             .begin_compute = {
                 .attachments_len = lowered_len,
                 .attachments = lowered,
-                .name = GIR_INVALID_VALUE,
                 .domain = GIR_DOMAIN_GRAPHICS,
             },
         }
@@ -267,17 +267,9 @@ static void
 gir_module_infer_draw(GirModule *module, GirDrawContext *context) {
     const GirOngoingPass *pass = &module->pass;
     context->pipeline = pass->pipeline;
-
-    // an area only known when the program runs cannot be baked into a pipeline
-    GirPassState inherited = pass->state;
-    if (pass->is_late_area) {
-        inherited.dynamic =
-            inherited.dynamic | GIR_DYNAMIC_STATE_VIEWPORT | GIR_DYNAMIC_STATE_SCISSOR;
-    }
-
     gir_pass_state_resolve(
         module->arena,
-        &inherited,
+        &pass->state,
         pass->area,
         &context->state,
         &context->dynamic
@@ -289,6 +281,7 @@ gir_module_infer(GirModule *module, GirIR *ir) {
     GirDrawContext *context = gir_ir_draw_context(ir);
     if (context) {
         gir_module_infer_draw(module, context);
+
         return;
     }
 
@@ -388,40 +381,13 @@ void
 gir_push_constant_bytes(GirModule *module, u32 offset, usize data_len, const void *data) {
     GIR_ASSERT(data_len <= ~(u32)0);
 
-    u8 *copied = gir_array_clone(module->arena, data, (u32)data_len, sizeof *copied);
+    u8 *copied = gir_array_clone(module->arena, data, (u32)data_len, sizeof(*copied));
 
     gir_module_set_pass_state(
         module,
         (GirStateChange){
             .kind = GIR_STATE_PUSH,
             .push = {.offset = offset, .data_len = (u32)data_len, .data = copied},
-        }
-    );
-}
-
-void
-gir_push_constants_from(GirModule *module, GirValueId variable) {
-    gir_push_constants_from_at(module, 0, variable);
-}
-
-void
-gir_push_constants_from_at(GirModule *module, u32 offset, GirValueId variable) {
-    if (variable >= module->instructions.len) {
-        return;
-    }
-
-    const GirIR *declared = gir_module_get(module, variable);
-    if (declared->kind != GIR_IR_VARIABLE ||
-        declared->variable.kind.tag != GIR_VARIABLE_TAG_BYTES) {
-        return;
-    }
-
-    gir_module_set_pass_state(
-        module,
-        (GirStateChange){
-            .kind = GIR_STATE_PUSH_FROM,
-            .push_from =
-                {.offset = offset, .size = declared->variable.kind.size, .source = variable},
         }
     );
 }
@@ -608,24 +574,6 @@ gir_bind_vertex_buffers(
     const GirValueId buffer_type = gir_module_lower_buffer_type(module);
     const GirValueId buffer_array =
         gir_module_lower_array(module, buffer_type, buffers_len, buffers);
-    const GirValueId offset_type = gir_module_lower_type(
-        module,
-        (
-            GirType
-        ){.kind = GIR_TYPE_KIND_U64, .format = GIR_FORMAT_UNDEFINED, .samples = GIR_SAMPLES_1}
-    );
-
-    GirValueId *offset_elements = GIR_NULLPTR;
-    if (buffers_len != 0) {
-        offset_elements = push_array(module->arena, GirValueId, buffers_len);
-    }
-
-    for (u32 i = 0; i < buffers_len; i++) {
-        offset_elements[i] = gir_module_lower_u64(module, offsets[i]);
-    }
-
-    const GirValueId offset_array =
-        gir_module_lower_array(module, offset_type, buffers_len, offset_elements);
     gir_module_chain_in(
         module,
         GIR_PASS_KIND_RENDERING,
@@ -634,7 +582,7 @@ gir_bind_vertex_buffers(
             .bind_vertex_buffers = {
                 .first_binding = first_binding,
                 .buffers = buffer_array,
-                .offsets = offset_array,
+                .offsets = gir_array_clone(module->arena, offsets, buffers_len, sizeof(*offsets)),
             },
         }
     );
@@ -765,75 +713,63 @@ gir_broadcast_color_blend_preset(GirModule *module, GirBlendPreset preset) {
 }
 
 void
-gir_draw(GirModule *module, GirCount vertex_count, GirCount instance_count) {
-    gir_draw_range(module, vertex_count, instance_count, GIR_COUNT(0), GIR_COUNT(0));
+gir_draw(GirModule *module, u32 vertex_count, u32 instance_count) {
+    gir_draw_range(module, vertex_count, instance_count, 0, 0);
 }
 
 void
 gir_draw_range(
-    GirModule *module, GirCount vertex_count, GirCount instance_count, GirCount first_vertex,
-    GirCount first_instance
+    GirModule *module, u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance
 ) {
-    const GirValueId vertices = gir_module_lower_count(module, vertex_count);
-    const GirValueId instances = gir_module_lower_count(module, instance_count);
-    const GirValueId first_vertices = gir_module_lower_count(module, first_vertex);
-    const GirValueId first_instances = gir_module_lower_count(module, first_instance);
     gir_module_chain_in(
         module,
         GIR_PASS_KIND_RENDERING,
         (GirIR){
             .kind = GIR_IR_DRAW,
             .draw = {
-                .vertex_count = vertices,
-                .instance_count = instances,
-                .first_vertex = first_vertices,
-                .first_instance = first_instances,
+                .vertex_count = vertex_count,
+                .instance_count = instance_count,
+                .first_vertex = first_vertex,
+                .first_instance = first_instance,
             },
         }
     );
 }
 
 void
-gir_draw_indexed(GirModule *module, GirCount index_count, GirCount instance_count) {
-    gir_draw_indexed_range(module, index_count, instance_count, GIR_COUNT(0), 0, GIR_COUNT(0));
+gir_draw_indexed(GirModule *module, u32 index_count, u32 instance_count) {
+    gir_draw_indexed_range(module, index_count, instance_count, 0, 0, 0);
 }
 
 void
 gir_draw_indexed_range(
-    GirModule *module, GirCount index_count, GirCount instance_count, GirCount first_index,
-    i32 vertex_offset, GirCount first_instance
+    GirModule *module, u32 index_count, u32 instance_count, u32 first_index, i32 vertex_offset,
+    u32 first_instance
 ) {
-    const GirValueId indices = gir_module_lower_count(module, index_count);
-    const GirValueId instances = gir_module_lower_count(module, instance_count);
-    const GirValueId first_indices = gir_module_lower_count(module, first_index);
-    const GirValueId offset = gir_module_lower_i32(module, vertex_offset);
-    const GirValueId first_instances = gir_module_lower_count(module, first_instance);
     gir_module_chain_in(
         module,
         GIR_PASS_KIND_RENDERING,
         (GirIR){
             .kind = GIR_IR_DRAW_INDEXED,
             .draw_indexed = {
-                .index_count = indices,
-                .instance_count = instances,
-                .first_index = first_indices,
-                .vertex_offset = offset,
-                .first_instance = first_instances,
+                .index_count = index_count,
+                .instance_count = instance_count,
+                .first_index = first_index,
+                .vertex_offset = vertex_offset,
+                .first_instance = first_instance,
             },
         }
     );
 }
 
 static GirDrawCount
-gir_draw_count_fixed(GirValueId fixed) {
-    return (GirDrawCount){.fixed = fixed, .buffer = GIR_INVALID_VALUE, .max = GIR_INVALID_VALUE};
+gir_draw_count_fixed(u32 fixed) {
+    return (GirDrawCount){.fixed = fixed, .buffer = GIR_INVALID_VALUE};
 }
 
 static GirDrawCount
-gir_draw_count_from_buffer(GirValueId buffer, u64 offset, GirValueId max) {
-    return (
-        GirDrawCount
-    ){.fixed = GIR_INVALID_VALUE, .buffer = buffer, .offset = offset, .max = max};
+gir_draw_count_from_buffer(GirValueId buffer, u64 offset, u32 max) {
+    return (GirDrawCount){.buffer = buffer, .offset = offset, .max = max};
 }
 
 static void
@@ -877,128 +813,114 @@ gir_module_draw_mesh_tasks_indirect(
 }
 
 void
-gir_draw_indirect(
-    GirModule *module, GirValueId buffer, GirCount draw_count, u64 offset, u32 stride
-) {
+gir_draw_indirect(GirModule *module, GirValueId buffer, u32 draw_count, u64 offset, u32 stride) {
     if (!gir_module_is_buffer(module, buffer)) {
         return;
     }
 
-    const GirDrawCount count = gir_draw_count_fixed(gir_module_lower_count(module, draw_count));
+    const GirDrawCount count = gir_draw_count_fixed(draw_count);
     gir_module_draw_indirect(module, false, buffer, offset, stride, count);
 }
 
 void
 gir_draw_indexed_indirect(
-    GirModule *module, GirValueId buffer, GirCount draw_count, u64 offset, u32 stride
+    GirModule *module, GirValueId buffer, u32 draw_count, u64 offset, u32 stride
 ) {
     if (!gir_module_is_buffer(module, buffer)) {
         return;
     }
 
-    const GirDrawCount count = gir_draw_count_fixed(gir_module_lower_count(module, draw_count));
+    const GirDrawCount count = gir_draw_count_fixed(draw_count);
     gir_module_draw_indirect(module, true, buffer, offset, stride, count);
 }
 
 void
 gir_draw_indirect_count(
     GirModule *module, GirValueId buffer, u64 offset, GirValueId count_buffer, u64 count_offset,
-    GirCount max_draw_count, u32 stride
+    u32 max_draw_count, u32 stride
 ) {
     if (!gir_module_is_buffer(module, buffer) || !gir_module_is_buffer(module, count_buffer)) {
         return;
     }
 
-    const GirDrawCount count = gir_draw_count_from_buffer(
-        count_buffer,
-        count_offset,
-        gir_module_lower_count(module, max_draw_count)
-    );
+    const GirDrawCount count =
+        gir_draw_count_from_buffer(count_buffer, count_offset, max_draw_count);
     gir_module_draw_indirect(module, false, buffer, offset, stride, count);
 }
 
 void
 gir_draw_indexed_indirect_count(
     GirModule *module, GirValueId buffer, u64 offset, GirValueId count_buffer, u64 count_offset,
-    GirCount max_draw_count, u32 stride
+    u32 max_draw_count, u32 stride
 ) {
     if (!gir_module_is_buffer(module, buffer) || !gir_module_is_buffer(module, count_buffer)) {
         return;
     }
 
-    const GirDrawCount count = gir_draw_count_from_buffer(
-        count_buffer,
-        count_offset,
-        gir_module_lower_count(module, max_draw_count)
-    );
+    const GirDrawCount count =
+        gir_draw_count_from_buffer(count_buffer, count_offset, max_draw_count);
     gir_module_draw_indirect(module, true, buffer, offset, stride, count);
 }
 
 void
-gir_draw_mesh_tasks(GirModule *module, GirCount x, GirCount y, GirCount z) {
-    const GirValueId groups_x = gir_module_lower_count(module, x);
-    const GirValueId groups_y = gir_module_lower_count(module, y);
-    const GirValueId groups_z = gir_module_lower_count(module, z);
+gir_draw_mesh_tasks(GirModule *module, u32 x, u32 y, u32 z) {
     gir_module_chain_in(
         module,
         GIR_PASS_KIND_RENDERING,
         (GirIR){
             .kind = GIR_IR_DRAW_MESH_TASKS,
-            .draw_mesh_tasks = {.x = groups_x, .y = groups_y, .z = groups_z},
+            .draw_mesh_tasks = {.x = x, .y = y, .z = z},
         }
     );
 }
 
 void
 gir_draw_mesh_tasks_indirect(
-    GirModule *module, GirValueId buffer, GirCount draw_count, u64 offset, u32 stride
+    GirModule *module, GirValueId buffer, u32 draw_count, u64 offset, u32 stride
 ) {
     if (!gir_module_is_buffer(module, buffer)) {
         return;
     }
 
-    const GirDrawCount count = gir_draw_count_fixed(gir_module_lower_count(module, draw_count));
+    const GirDrawCount count = gir_draw_count_fixed(draw_count);
     gir_module_draw_mesh_tasks_indirect(module, buffer, offset, stride, count);
 }
 
 void
 gir_draw_mesh_tasks_indirect_count(
     GirModule *module, GirValueId buffer, u64 offset, GirValueId count_buffer, u64 count_offset,
-    GirCount max_draw_count, u32 stride
+    u32 max_draw_count, u32 stride
 ) {
     if (!gir_module_is_buffer(module, buffer) || !gir_module_is_buffer(module, count_buffer)) {
         return;
     }
 
-    const GirDrawCount count = gir_draw_count_from_buffer(
-        count_buffer,
-        count_offset,
-        gir_module_lower_count(module, max_draw_count)
-    );
+    const GirDrawCount count =
+        gir_draw_count_from_buffer(count_buffer, count_offset, max_draw_count);
     gir_module_draw_mesh_tasks_indirect(module, buffer, offset, stride, count);
 }
 
 void
-gir_record_from(GirModule *module, GirValueId body) {
+gir_record(GirModule *module, GirCallbackFn fn, const void *user, usize user_size) {
+    void *given = (void *)user;
+    if (user_size != 0) {
+        // aligned for any type the bytes may hold
+        given = arena_push(module->arena, user_size, GIR_ALIGNOF(max_align_t), false);
+        memcpy(given, user, user_size);
+    }
+
     gir_module_chain(
         module,
         (GirIR){
             .kind = GIR_IR_CALL_OPAQUE, //
-            .call_opaque = {.body = body}
+            .call_opaque = {.fn = fn, .user = given}
         }
     );
 }
 
 static GirDispatchSize
 gir_dispatch_size_of(GirDispatchSizeKind kind) {
-    return (GirDispatchSize){
-        .kind = kind,
-        .x = GIR_INVALID_VALUE,
-        .y = GIR_INVALID_VALUE,
-        .z = GIR_INVALID_VALUE,
-        .resource = GIR_INVALID_VALUE,
-        .scale = {1.0f, 1.0f, 1.0f},
-    };
+    return (GirDispatchSize){.kind = kind, .resource = GIR_INVALID_VALUE};
 }
 
 static void
@@ -1014,47 +936,36 @@ gir_module_dispatch(GirModule *module, GirDispatchSize size) {
 }
 
 void
-gir_dispatch(GirModule *module, GirCount groups_x, GirCount groups_y, GirCount groups_z) {
+gir_dispatch(GirModule *module, u32 groups_x, u32 groups_y, u32 groups_z) {
     GirDispatchSize size = gir_dispatch_size_of(GIR_DISPATCH_SIZE_GROUPS);
-    size.x = gir_module_lower_count(module, groups_x);
-    size.y = gir_module_lower_count(module, groups_y);
-    size.z = gir_module_lower_count(module, groups_z);
+    size.x = groups_x;
+    size.y = groups_y;
+    size.z = groups_z;
     gir_module_dispatch(module, size);
 }
 
 void
-gir_dispatch_invocations(GirModule *module, GirCount x, GirCount y, GirCount z) {
+gir_dispatch_invocations(GirModule *module, u32 x, u32 y, u32 z) {
     GirDispatchSize size = gir_dispatch_size_of(GIR_DISPATCH_SIZE_INVOCATIONS);
-    size.x = gir_module_lower_count(module, x);
-    size.y = gir_module_lower_count(module, y);
-    size.z = gir_module_lower_count(module, z);
+    size.x = x;
+    size.y = y;
+    size.z = z;
     gir_module_dispatch(module, size);
 }
 
 void
 gir_dispatch_invocations_per_pixel(GirModule *module, GirValueId image, const f32 scale[3]) {
     GirExtent3D extent;
-    if (gir_module_image_extent(module, image, &extent)) {
-        gir_dispatch_invocations(
-            module,
-            GIR_COUNT(gir_scaled(extent.width, scale[0])),
-            GIR_COUNT(gir_scaled(extent.height, scale[1])),
-            GIR_COUNT(gir_scaled(extent.depth, scale[2]))
-        );
+    if (!gir_module_image_extent(module, image, &extent)) {
         return;
     }
 
-    // an image sized at run time is counted when the program runs
-    if (!gir_module_is_image(module, image)) {
-        return;
-    }
-
-    GirDispatchSize size = gir_dispatch_size_of(GIR_DISPATCH_SIZE_INVOCATIONS_PER_PIXEL);
-    size.resource = image;
-    size.scale[0] = scale[0];
-    size.scale[1] = scale[1];
-    size.scale[2] = scale[2];
-    gir_module_dispatch(module, size);
+    gir_dispatch_invocations(
+        module,
+        gir_scaled(extent.width, scale[0]),
+        gir_scaled(extent.height, scale[1]),
+        gir_scaled(extent.depth, scale[2])
+    );
 }
 
 void
@@ -1066,25 +977,11 @@ gir_dispatch_invocations_per_element(
     }
 
     u64 buffer_size;
-    if (gir_module_buffer_size(module, buffer, &buffer_size)) {
-        gir_dispatch_invocations(
-            module,
-            GIR_COUNT(gir_scaled(buffer_size / element_size, scale)),
-            GIR_COUNT(1),
-            GIR_COUNT(1)
-        );
+    if (!gir_module_buffer_size(module, buffer, &buffer_size)) {
         return;
     }
 
-    if (!gir_module_is_buffer(module, buffer)) {
-        return;
-    }
-
-    GirDispatchSize size = gir_dispatch_size_of(GIR_DISPATCH_SIZE_INVOCATIONS_PER_ELEMENT);
-    size.resource = buffer;
-    size.scale[0] = scale;
-    size.element_size = element_size;
-    gir_module_dispatch(module, size);
+    gir_dispatch_invocations(module, gir_scaled(buffer_size / element_size, scale), 1, 1);
 }
 
 void
@@ -1096,20 +993,13 @@ gir_dispatch_indirect(GirModule *module, GirValueId buffer, u64 offset) {
 }
 
 void
-gir_trace_rays(GirModule *module, GirCount width, GirCount height, GirCount depth) {
-    const GirValueId lowered_width = gir_module_lower_count(module, width);
-    const GirValueId lowered_height = gir_module_lower_count(module, height);
-    const GirValueId lowered_depth = gir_module_lower_count(module, depth);
+gir_trace_rays(GirModule *module, u32 width, u32 height, u32 depth) {
     gir_module_chain_in(
         module,
         GIR_PASS_KIND_COMPUTE,
         (GirIR){
             .kind = GIR_IR_TRACE_RAYS,
-            .trace_rays = {
-                .width = lowered_width,
-                .height = lowered_height,
-                .depth = lowered_depth,
-            },
+            .trace_rays = {.width = width, .height = height, .depth = depth},
         }
     );
 }
@@ -1135,6 +1025,7 @@ gir_module_end_pass(GirModule *module, GirPassKind kind, GirValueId *results) {
     const GirValueArray *resources = &module->pass.resources;
     if (resources->len == 0) {
         gir_keep(module, completion);
+
         return;
     }
 
