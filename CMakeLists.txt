@@ -48,6 +48,7 @@ add_library(gir_vulkan STATIC
     src/drivers/vulkan/gir_vulkan_memory.c
     src/drivers/vulkan/gir_vulkan_pipeline.c
     src/drivers/vulkan/gir_vulkan_rendering.c
+    src/drivers/vulkan/gir_vulkan_swapchain.c
     src/drivers/vulkan/gir_vulkan_translate.c
     )
 target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include PRIVATE src)
@@ -92,6 +93,8 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
     target_link_libraries(test_vulkan PRIVATE gir_vulkan gir Vulkan::Vulkan)
     target_compile_options(test_vulkan PRIVATE ${GIR_WARNINGS})
     add_test(NAME test_vulkan COMMAND test_vulkan)
+    # an acquire that never returns would otherwise hang the run
+    set_tests_properties(test_vulkan PROPERTIES TIMEOUT 120)
 else()
     message(STATUS "Vulkan or glslc not found, skipping test_vulkan")
 endif()

@@ -81,6 +81,9 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkDestroyFence);
     GIR_VK_DEVICE(fn, device, vkWaitForFences);
     GIR_VK_DEVICE(fn, device, vkResetFences);
+    GIR_VK_DEVICE(fn, device, vkGetSwapchainImagesKHR);
+    GIR_VK_DEVICE(fn, device, vkAcquireNextImageKHR);
+    GIR_VK_DEVICE(fn, device, vkQueuePresentKHR);
     GIR_VK_DEVICE(fn, device, vkQueueSubmit);
     GIR_VK_DEVICE(fn, device, vkCreateCommandPool);
     GIR_VK_DEVICE(fn, device, vkDestroyCommandPool);

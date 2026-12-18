@@ -112,6 +112,10 @@ struct GirVulkanFunctions {
     // Vulkan 1.2 or VK_KHR_draw_indirect_count, which the device may lack
     PFN_vkCmdDrawIndirectCount vkCmdDrawIndirectCount;
     PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCount;
+    // VK_KHR_swapchain, which the device may not have enabled
+    PFN_vkGetSwapchainImagesKHR vkGetSwapchainImagesKHR;
+    PFN_vkAcquireNextImageKHR vkAcquireNextImageKHR;
+    PFN_vkQueuePresentKHR vkQueuePresentKHR;
 
     // null without GIR_VULKAN_FEATURE_DEBUG_UTILS
     PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
@@ -234,6 +238,33 @@ struct GirVulkanFramebuffer {
     VkFramebuffer framebuffer;
 };
 
+// An imported swapchain, which GirExternalSwapchain.driver_data points to.
+typedef struct GirVulkanSwapchain GirVulkanSwapchain;
+struct GirVulkanSwapchain {
+    Arena *arena;
+    VkSwapchainKHR swapchain;
+    GirFormat format;
+    GirExtent2D extent;
+    u32 layer_count;
+    GirImageUsage usage;
+    u32 images_len;
+    VkImage *images;
+    // One per image, signaled by the batch that presents it and waited on by the present. The image
+    // is acquired again only after that wait, so the semaphore is free by then.
+    VkSemaphore *presents;
+};
+
+typedef struct GirVulkanAcquire GirVulkanAcquire;
+struct GirVulkanAcquire {
+    GirVulkanSwapchain *swapchain;
+    u32 image_index;
+    // a binary semaphore of the frame, which the acquire signals
+    VkSemaphore semaphore;
+    // whether a batch that waits on the semaphore went out
+    GIR_BOOL is_waited;
+    GIR_BOOL is_presented;
+};
+
 struct GirDriverFrame {
     GirVulkanContext *context;
     // cleared when the frame is begun again
@@ -243,12 +274,19 @@ struct GirDriverFrame {
     u64 index;
     // with timeline semaphores, the value per queue its last submit reached
     u64 reached[GIR_VULKAN_QUEUES];
-    // Without them, the fence per queue its last batch there signals, and the binary semaphores
-    // between its batches, reused once the fences are reached.
+    // without them, the fence per queue its last batch there signals
     VkFence fences[GIR_VULKAN_QUEUES];
     GIR_BOOL is_fenced[GIR_VULKAN_QUEUES];
+    // binary semaphores for acquires, and without timelines between batches, reused once the
+    // frame's work is done
     GIR_ARRAY(VkSemaphore) semaphores;
     u32 semaphores_used;
+    // in the order of the frame's acquire_next_image calls
+    GIR_ARRAY(GirVulkanAcquire) acquires;
+    // An acquire or present that found a swapchain suboptimal, and the first present that failed.
+    // Neither fails the frame's submits.
+    GIR_BOOL is_suboptimal;
+    GirResult present_result;
     GirVulkanCommandPool pools[GIR_VULKAN_QUEUES];
     u32 pools_len;
     GIR_ARRAY(GirVulkanList) lists;
@@ -444,6 +482,21 @@ void gir_vulkan_destroy_render_passes(GirVulkanContext *context);
 
 VkCommandBuffer gir_vulkan_command_buffer(GirDriverFrame *frame, GirCommandList list);
 void gir_vulkan_fail(GirDriverFrame *frame, GirResult result);
+GirResult gir_vulkan_frame_semaphore(GirDriverFrame *frame, VkSemaphore *semaphore);
+
+GirVulkanSwapchain *gir_vulkan_swapchain_of(const GirExternalSwapchain *swapchain);
+GirExternalSwapchain gir_vulkan_swapchain_external(const GirVulkanSwapchain *swapchain);
+// The whole image at image_index, as a view.
+GirImageView gir_vulkan_presentable(const GirVulkanSwapchain *swapchain, u32 image_index);
+// The frame's acquire of the image a present names, null if it has none not yet presented.
+GirVulkanAcquire *gir_vulkan_find_acquire(GirDriverFrame *frame, const GirPresent *present);
+GirResult gir_vulkan_acquire_next_image(
+    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 *image_index
+);
+GirResult gir_vulkan_swapchain_image(
+    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index, GirImage *image
+);
+GirResult gir_vulkan_present(GirDriverFrame *frame, VkQueue queue, const GirPresent *present);
 // A view of image for this frame, of aspect within the image's own aspects.
 GirResult gir_vulkan_image_view(
     GirDriverFrame *frame, const GirImageView *image, VkImageAspectFlags aspect, VkImageView *view

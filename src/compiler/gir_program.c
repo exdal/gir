@@ -2,12 +2,15 @@
 
 #include "ir/gir_module.h"
 
+#include <stdio.h>
 #include <string.h>
 
 typedef struct GirCompileFrame GirCompileFrame;
 struct GirCompileFrame {
     GirValueId id;
     u32 cursor;
+    // how many of the instruction's `after` entries were visited, once its operands were
+    u32 after_cursor;
 };
 
 typedef struct GirCompileWalk GirCompileWalk;
@@ -18,6 +21,8 @@ struct GirCompileWalk {
     u8 *state;
     GirValueId *order;
     usize order_len;
+    // null, or per instruction what it is visited after besides its operands
+    GirValueArray *after;
 };
 
 enum {
@@ -25,6 +30,17 @@ enum {
     GIR_COMPILE_VISITING,
     GIR_COMPILE_DONE,
 };
+
+static GIR_BOOL
+gir_compile_next_after(const GirCompileWalk *walk, GirCompileFrame *frame, GirValueId *operand) {
+    if (!walk->after || frame->after_cursor == walk->after[frame->id].len) {
+        return false;
+    }
+
+    *operand = walk->after[frame->id].data[frame->after_cursor++];
+
+    return true;
+}
 
 static GIR_BOOL
 gir_compile_visit(GirCompileWalk *walk, GirValueId root) {
@@ -42,7 +58,8 @@ gir_compile_visit(GirCompileWalk *walk, GirValueId root) {
     while (depth != 0) {
         GirCompileFrame *frame = &walk->stack[depth - 1];
         GirValueId operand;
-        if (!gir_ir_next_operand(&walk->instructions[frame->id], &frame->cursor, &operand)) {
+        if (!gir_ir_next_operand(&walk->instructions[frame->id], &frame->cursor, &operand) &&
+            !gir_compile_next_after(walk, frame, &operand)) {
             walk->state[frame->id] = GIR_COMPILE_DONE;
             walk->order[walk->order_len++] = frame->id;
             --depth;
@@ -98,6 +115,80 @@ gir_compile_roots(
     }
 
     return true;
+}
+
+// An export hands its value away, so the walk visits every other live use of the value, directly
+// or through views of it, before the export. A use inside a pass brings the pass's end along,
+// which the pass's instructions chain to, so the pass stays in one piece. Returns whether any
+// export has such uses.
+static GIR_BOOL
+gir_compile_order_exports(Arena *arena, GirCompileWalk *walk) {
+    const usize len = walk->instructions_len;
+    const GirIR *instructions = walk->instructions;
+    // a module builds one pass at a time, so a pass is a contiguous span ending at its end
+    GirValueId *unit = push_array_no_zero(arena, GirValueId, GIR_MAX(len, 1));
+    GirValueId end = GIR_INVALID_VALUE;
+    for (usize i = len; i > 0; --i) {
+        const GirIR *ir = &instructions[i - 1];
+        if (gir_ir_closes_region(ir)) {
+            end = (GirValueId)(i - 1);
+        }
+
+        unit[i - 1] = end != GIR_INVALID_VALUE ? end : (GirValueId)(i - 1);
+        if (gir_ir_opens_region(ir)) {
+            end = GIR_INVALID_VALUE;
+        }
+    }
+
+    u8 *is_alias = push_array(arena, u8, GIR_MAX(len, 1));
+    GirValueArray *after = push_array(arena, GirValueArray, GIR_MAX(len, 1));
+    GIR_BOOL has_after = false;
+    for (usize x = 0; x < len; ++x) {
+        const GirIR *exported = &instructions[x];
+        if (walk->state[x] != GIR_COMPILE_DONE || exported->kind != GIR_IR_EXPORT) {
+            continue;
+        }
+
+        // views come after what they view, so one pass in order finds views of views
+        memset(is_alias, 0, len);
+        is_alias[exported->export.resource] = 1;
+        for (usize i = exported->export.resource + 1; i < len; ++i) {
+            const GirIR *ir = &instructions[i];
+            if (ir->kind == GIR_IR_VIEW && is_alias[ir->view.image]) {
+                is_alias[i] = 1;
+            }
+        }
+
+        for (usize i = 0; i < len; ++i) {
+            const GirIR *ir = &instructions[i];
+            if (i == x || walk->state[i] != GIR_COMPILE_DONE || is_alias[i] ||
+                ir->kind == GIR_IR_EXPORT) {
+                continue;
+            }
+
+            GIR_BOOL is_use = false;
+            u32 cursor = 0;
+            GirValueId operand;
+            while (!is_use && gir_ir_next_operand(ir, &cursor, &operand)) {
+                is_use = operand < len && is_alias[operand];
+            }
+
+            GirValueArray *list = &after[x];
+            GIR_BOOL is_listed = false;
+            for (u32 j = 0; is_use && j < list->len && !is_listed; ++j) {
+                is_listed = list->data[j] == unit[i];
+            }
+
+            if (is_use && !is_listed) {
+                gir_array_push(arena, list, unit[i]);
+                has_after = true;
+            }
+        }
+    }
+
+    walk->after = after;
+
+    return has_after;
 }
 
 static GIR_BOOL
@@ -288,6 +379,18 @@ gir_module_compile(
     if (!gir_compile_roots(&walk, roots_len, roots, &module->kept)) {
         arena_release(arena);
         return GIR_NULLPTR;
+    }
+
+    // the first walk found what is live, the second orders exports after the other uses
+    if (gir_compile_order_exports(arena, &walk)) {
+        memset(walk.state, 0, instructions_len);
+        walk.order_len = 0;
+        if (!gir_compile_roots(&walk, roots_len, roots, &module->kept)) {
+            fprintf(stderr, "gir: a value is used after it is exported\n");
+            arena_release(arena);
+
+            return GIR_NULLPTR;
+        }
     }
 
     *program = (GirProgram){

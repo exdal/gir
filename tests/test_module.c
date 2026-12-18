@@ -904,6 +904,118 @@ test_compile_order(void) {
     gir_module_free(module);
 }
 
+static usize
+position_of(const GirProgram *program, GirValueId id) {
+    for (usize i = 0; i < program->instructions_len; ++i) {
+        if (program->instructions[i] == id) {
+            return i;
+        }
+    }
+
+    return ~(usize)0;
+}
+
+static GirValueId
+host_buffer(GirModule *module, u64 handle) {
+    const GirBuffer buffer = {.external = {.handle = handle}, .size = 1 << 16};
+
+    return gir_import_buffer(module, &buffer, GIR_ACCESS_HOST_WRITE);
+}
+
+// An export hands its value away, so the other reads of the value, directly or through a view, come
+// first, even when the export is the first root.
+static void
+test_export_follows_other_uses(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = default_image(module);
+    const GirClearValue black = {0};
+    const GirValueId cleared = gir_clear(module, image, &black);
+    const GirValueId copied = gir_copy_image_to_buffer(module, cleared, host_buffer(module, 1));
+    const GirSubresource whole = {.level_count = 1, .layer_count = 1};
+    const GirValueId view =
+        gir_view(module, cleared, &whole, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
+    const GirValueId viewed = gir_copy_image_to_buffer(module, view, host_buffer(module, 2));
+    const GirValueId exported =
+        gir_export_to(module, cleared, GIR_ACCESS_COMPUTE_READ, GIR_DOMAIN_COMPUTE);
+
+    const GirValueId roots[] = {exported, copied, viewed};
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 3, roots);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        const usize at = position_of(program, exported);
+        CHECK(at < program->instructions_len);
+        CHECK(position_of(program, gir_module_resource_root(module, cleared)) < at);
+        CHECK(position_of(program, cleared) < at);
+        CHECK(position_of(program, copied) < at);
+        CHECK(position_of(program, viewed) < at);
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+// A read inside a pass brings the whole pass ahead of the export, so the pass stays in one piece.
+static void
+test_export_follows_a_pass_that_reads(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = default_image(module);
+    const GirClearValue black = {0};
+    const GirValueId cleared = gir_clear(module, image, &black);
+    const GirResourceAccess attachments[] = {{cleared, GIR_ACCESS_COMPUTE_READ}};
+    GirValueId read;
+    gir_begin_compute(module, attachments, 1);
+    const GirValueId begin = (GirValueId)(module->instructions.len - 1);
+    gir_bind_compute_pipeline(module, 0);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_end_compute(module, &read);
+    const GirValueId exported =
+        gir_export_to(module, cleared, GIR_ACCESS_TRANSFER_READ, GIR_DOMAIN_TRANSFER);
+
+    const GirValueId roots[] = {exported, read};
+    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
+    CHECK(program != GIR_NULLPTR);
+    if (program) {
+        const usize at = position_of(program, exported);
+        CHECK(gir_program_get(program, begin)->kind == GIR_IR_BEGIN_COMPUTE);
+        CHECK(position_of(program, begin) < at);
+        CHECK(program_count(program, GIR_IR_END_COMPUTE) == 1);
+        for (usize i = 0; i < program->instructions_len; ++i) {
+            if (gir_program_get(program, program->instructions[i])->kind == GIR_IR_END_COMPUTE) {
+                CHECK(i < at);
+            }
+        }
+
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+// A read of a value that depends on the value's export reads it after the export, which no order
+// fixes, so the module does not compile.
+static void
+test_use_after_export_is_rejected(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = default_image(module);
+    const GirClearValue black = {0};
+    const GirValueId cleared = gir_clear(module, image, &black);
+    const GirValueId exported =
+        gir_export_to(module, cleared, GIR_ACCESS_COMPUTE_READ, GIR_DOMAIN_COMPUTE);
+    const GirResourceAccess attachments[] = {
+        {exported, GIR_ACCESS_COMPUTE_READ},
+        {host_buffer(module, 1), GIR_ACCESS_COMPUTE_WRITE},
+    };
+    GirValueId results[2];
+    gir_begin_compute(module, attachments, 2);
+    gir_bind_compute_pipeline(module, 0);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    gir_end_compute(module, results);
+    const GirValueId late = gir_copy_image_to_buffer(module, cleared, results[1]);
+
+    CHECK(gir_module_compile(module, GIR_NULLPTR, 1, &late) == GIR_NULLPTR);
+    gir_module_free(module);
+}
+
 static GIR_BOOL
 is_named(const GirModule *module, GirValueId id, const char *name) {
     const GirIR *ir = gir_module_get(module, id);
@@ -1648,6 +1760,9 @@ main(void) {
     test_empty_transfer_regions_are_dropped();
     test_image_copies();
     test_compile_order();
+    test_export_follows_other_uses();
+    test_export_follows_a_pass_that_reads();
+    test_use_after_export_is_rejected();
     test_variable_declarations();
     test_variables_with_matching_initial_values_keep_separate_slots();
     test_buffer_variable();

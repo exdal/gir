@@ -1,3 +1,13 @@
+#ifdef _WIN32
+#define VK_USE_PLATFORM_WIN32_KHR
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <vulkan/vulkan.h>
+
+#include <windows.h>
+#define GIR_TEST_HAS_WINDOW 1
+#endif
+
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
 #include "gir/gir_vulkan.h"
@@ -64,6 +74,12 @@ struct Env {
     VkDevice device;
     VkQueue queue;
     u32 family;
+    // a window of its own that the swapchain tests present to, hidden
+    GIR_BOOL can_present;
+#ifdef GIR_TEST_HAS_WINDOW
+    HWND window;
+    VkSurfaceKHR surface;
+#endif
     // a compute capable family other than the graphics one, ~0u without one
     VkQueue compute_queue;
     u32 compute_family;
@@ -280,7 +296,21 @@ env_init(Env *env, EnvKind kind) {
     }
 
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
-    const char *extensions[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME};
+    const GIR_BOOL has_surface = has_instance_extension(VK_KHR_SURFACE_EXTENSION_NAME) &&
+                                 has_instance_extension("VK_KHR_win32_surface");
+    const char *extensions[3];
+    u32 extensions_len = 0;
+    if (has_debug_utils) {
+        extensions[extensions_len++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    }
+
+#ifdef GIR_TEST_HAS_WINDOW
+    if (has_surface) {
+        extensions[extensions_len++] = VK_KHR_SURFACE_EXTENSION_NAME;
+        extensions[extensions_len++] = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+    }
+#endif
+
     const VkDebugUtilsMessengerCreateInfoEXT messenger = messenger_info();
     const VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -293,7 +323,7 @@ env_init(Env *env, EnvKind kind) {
         .pApplicationInfo = &app,
         .enabledLayerCount = has_validation ? 1 : 0,
         .ppEnabledLayerNames = layers,
-        .enabledExtensionCount = has_debug_utils ? 1 : 0,
+        .enabledExtensionCount = extensions_len,
         .ppEnabledExtensionNames = extensions,
     };
     if (vkCreateInstance(&instance_info, GIR_NULLPTR, &env->instance) != VK_SUCCESS) {
@@ -320,6 +350,45 @@ env_init(Env *env, EnvKind kind) {
     if (!pick_device(env, &has_bda, &has_maintenance4)) {
         return 1;
     }
+
+#ifdef GIR_TEST_HAS_WINDOW
+    // a window that is never shown, for the swapchain tests
+    if (has_surface) {
+        env->window = CreateWindowExA(
+            0,
+            "STATIC",
+            "gir test",
+            WS_POPUP,
+            0,
+            0,
+            64,
+            64,
+            GIR_NULLPTR,
+            GIR_NULLPTR,
+            GetModuleHandleA(GIR_NULLPTR),
+            GIR_NULLPTR
+        );
+        const VkWin32SurfaceCreateInfoKHR surface_info = {
+            .sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+            .hinstance = GetModuleHandleA(GIR_NULLPTR),
+            .hwnd = env->window,
+        };
+        VkBool32 is_supported = VK_FALSE;
+        if (env->window &&
+            vkCreateWin32SurfaceKHR(env->instance, &surface_info, GIR_NULLPTR, &env->surface) ==
+                VK_SUCCESS &&
+            vkGetPhysicalDeviceSurfaceSupportKHR(
+                env->physical_device,
+                env->family,
+                env->surface,
+                &is_supported
+            ) == VK_SUCCESS) {
+            env->can_present =
+                is_supported &&
+                has_device_extension(env->physical_device, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        }
+    }
+#endif
 
     const f32 priority = 1.0f;
     const VkDeviceQueueCreateInfo queue_infos[2] = {
@@ -354,14 +423,23 @@ env_init(Env *env, EnvKind kind) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         .timelineSemaphore = VK_TRUE,
     };
-    const char *device_extensions[] = {VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME};
+    const char *device_extensions[2];
+    u32 device_extensions_len = 0;
+    if (is_legacy && has_timeline) {
+        device_extensions[device_extensions_len++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
+    }
+
+    if (env->can_present) {
+        device_extensions[device_extensions_len++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    }
+
     const VkDeviceCreateInfo device_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = is_legacy ? (has_timeline ? (const void *)&timeline : GIR_NULLPTR)
                            : (const void *)&features12,
         .queueCreateInfoCount = has_compute_queue ? 2 : 1,
         .pQueueCreateInfos = queue_infos,
-        .enabledExtensionCount = is_legacy && has_timeline ? 1 : 0,
+        .enabledExtensionCount = device_extensions_len,
         .ppEnabledExtensionNames = device_extensions,
     };
     if (vkCreateDevice(env->physical_device, &device_info, GIR_NULLPTR, &env->device) !=
@@ -406,6 +484,16 @@ env_free(Env *env) {
     if (env->messenger) {
         env->destroy_messenger(env->instance, env->messenger, GIR_NULLPTR);
     }
+
+#ifdef GIR_TEST_HAS_WINDOW
+    if (env->surface) {
+        vkDestroySurfaceKHR(env->instance, env->surface, GIR_NULLPTR);
+    }
+
+    if (env->window) {
+        DestroyWindow(env->window);
+    }
+#endif
 
     if (env->instance) {
         vkDestroyInstance(env->instance, GIR_NULLPTR);
@@ -2259,6 +2347,515 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
     gir_vulkan_context_free(context);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Swapchain
+
+#ifdef GIR_TEST_HAS_WINDOW
+
+#define SWAP_FRAMES   128u
+#define SWAP_MAX_SIZE 128u
+
+typedef struct Swap Swap;
+struct Swap {
+    VkSwapchainKHR swapchain;
+    GirExternalSwapchain external;
+    GirExtent2D extent;
+    u32 images;
+};
+
+// A FIFO swapchain of the window's current size, for BGRA8 and the usages the tests need.
+static GIR_BOOL
+swap_create(const Env *env, Swap *swap) {
+    *swap = (Swap){0};
+    VkSurfaceCapabilitiesKHR caps;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(env->physical_device, env->surface, &caps) !=
+        VK_SUCCESS) {
+        return false;
+    }
+
+    const VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    u32 formats_len = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(
+        env->physical_device,
+        env->surface,
+        &formats_len,
+        GIR_NULLPTR
+    );
+    VkSurfaceFormatKHR *formats = calloc(formats_len ? formats_len : 1, sizeof(*formats));
+    vkGetPhysicalDeviceSurfaceFormatsKHR(env->physical_device, env->surface, &formats_len, formats);
+    GIR_BOOL has_format = false;
+    VkColorSpaceKHR color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    for (u32 i = 0; i < formats_len; ++i) {
+        if (formats[i].format == VK_FORMAT_B8G8R8A8_UNORM) {
+            has_format = true;
+            color_space = formats[i].colorSpace;
+        }
+    }
+
+    free(formats);
+    if (!has_format || (caps.supportedUsageFlags & usage) != usage) {
+        printf("note: %s: the surface lacks BGRA8 or the usages, skipping\n", env->label);
+
+        return false;
+    }
+
+    const GIR_BOOL is_sized = caps.currentExtent.width != 0xFFFFFFFFu;
+    swap->extent.width = is_sized ? caps.currentExtent.width : 64;
+    swap->extent.height = is_sized ? caps.currentExtent.height : 64;
+    if (swap->extent.width == 0 || swap->extent.height == 0 || swap->extent.width > SWAP_MAX_SIZE ||
+        swap->extent.height > SWAP_MAX_SIZE) {
+        return false;
+    }
+
+    u32 min_images = caps.minImageCount > 3 ? caps.minImageCount : 3;
+    if (caps.maxImageCount != 0 && min_images > caps.maxImageCount) {
+        min_images = caps.maxImageCount;
+    }
+
+    const VkCompositeAlphaFlagBitsKHR alpha =
+        (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+            ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+            : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    const VkSwapchainCreateInfoKHR info = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .surface = env->surface,
+        .minImageCount = min_images,
+        .imageFormat = VK_FORMAT_B8G8R8A8_UNORM,
+        .imageColorSpace = color_space,
+        .imageExtent = {swap->extent.width, swap->extent.height},
+        .imageArrayLayers = 1,
+        .imageUsage = usage,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .preTransform = caps.currentTransform,
+        .compositeAlpha = alpha,
+        .presentMode = VK_PRESENT_MODE_FIFO_KHR,
+        .clipped = VK_TRUE,
+    };
+    if (vkCreateSwapchainKHR(env->device, &info, GIR_NULLPTR, &swap->swapchain) != VK_SUCCESS) {
+        CHECK(!"vkCreateSwapchainKHR");
+        swap->swapchain = VK_NULL_HANDLE;
+
+        return false;
+    }
+
+    vkGetSwapchainImagesKHR(env->device, swap->swapchain, &swap->images, GIR_NULLPTR);
+
+    return true;
+}
+
+static GIR_BOOL
+swap_import(GirVulkanContext *context, Swap *swap) {
+    const GirVulkanSwapchainInfo info = {
+        .swapchain = swap->swapchain,
+        .format = GIR_FORMAT_BGRA8_UNORM,
+        .extent = swap->extent,
+        .layer_count = 1,
+        .usage = GIR_IMAGE_USAGE_COLOR_ATTACHMENT | GIR_IMAGE_USAGE_TRANSFER_DST |
+                 GIR_IMAGE_USAGE_TRANSFER_SRC,
+    };
+    const GirResult result = gir_vulkan_import_swapchain(context, &info, &swap->external);
+    CHECK(result == GIR_SUCCESS);
+
+    return result == GIR_SUCCESS;
+}
+
+// Releases the imported swapchain and destroys the application's swapchain.
+static void
+swap_destroy(const Env *env, GirVulkanContext *context, Swap *swap) {
+    if (swap->external.driver_data) {
+        gir_vulkan_release_swapchain(context, &swap->external);
+    }
+
+    if (swap->swapchain) {
+        vkDestroySwapchainKHR(env->device, swap->swapchain, GIR_NULLPTR);
+    }
+
+    *swap = (Swap){0};
+}
+
+// One frame's host copy of the presented image, and the color it was cleared to.
+typedef struct SwapFrame SwapFrame;
+struct SwapFrame {
+    GirBuffer buffer;
+    u8 *pixels;
+    f32 color[4];
+    u8 bytes[3];
+    GirExtent2D extent;
+};
+
+typedef struct SwapRun SwapRun;
+struct SwapRun {
+    GirVulkanContext *context;
+    GirDriver driver;
+    GirModule *present_module;
+    GirProgram *present_program;
+    GirValueId present_swapchain;
+    GirValueId present_color;
+    GirValueId present_buffer;
+    GirModule *fail_module;
+    GirProgram *fail_program;
+    GirValueId fail_swapchain;
+    SwapFrame frames[SWAP_FRAMES];
+    u32 frames_len;
+};
+
+// Acquire, clear to a color given at run time, copy the image to a host buffer and present it. The
+// present is the first root, so the compiler has to order the copy ahead of it.
+static GIR_BOOL
+swap_build_present(SwapRun *run) {
+    GirModule *module = gir_module_new();
+    run->present_module = module;
+    run->present_swapchain = gir_declare_swapchain_var(module, "window");
+    const GirClearValue initial = {.color_f32 = {0, 0, 0, 1}};
+    run->present_color = gir_declare_clear_var(module, "color", &initial);
+    run->present_buffer = gir_declare_buffer_var(module, "readback", GIR_ACCESS_NONE);
+    const GirValueId image = gir_acquire_next_image_from(
+        module,
+        run->present_swapchain,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1
+    );
+    const GirValueId cleared = gir_clear_from(module, image, run->present_color);
+    const GirValueId copied = gir_copy_image_to_buffer(module, cleared, run->present_buffer);
+    const GirValueId presented =
+        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+    const GirValueId roots[] = {presented, copied};
+    run->present_program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
+    CHECK(run->present_program != GIR_NULLPTR);
+
+    return run->present_program != GIR_NULLPTR;
+}
+
+// Acquires an image and then binds a pipeline that does not exist, which only fails when the
+// pass is recorded, after the acquire.
+static GIR_BOOL
+swap_build_failing(SwapRun *run) {
+    GirModule *module = gir_module_new();
+    run->fail_module = module;
+    run->fail_swapchain = gir_declare_swapchain_var(module, "window");
+    const GirValueId image = gir_acquire_next_image_from(
+        module,
+        run->fail_swapchain,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1
+    );
+    const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COMPUTE_WRITE}};
+    gir_begin_compute(module, attachments, 1);
+    gir_bind_compute_pipeline(module, 0xFFFFu);
+    gir_dispatch(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
+    GirValueId written;
+    gir_end_compute(module, &written);
+    const GirValueId presented =
+        gir_export_to(module, written, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+    run->fail_program = gir_module_compile(module, GIR_NULLPTR, 1, &presented);
+    CHECK(run->fail_program != GIR_NULLPTR);
+
+    return run->fail_program != GIR_NULLPTR;
+}
+
+// Executes the presenting program once with the next color and host buffer. The frame is
+// recorded for verification when it presented.
+static GirResult
+swap_present_frame(SwapRun *run, const Swap *swap) {
+    if (run->frames_len == SWAP_FRAMES) {
+        return GIR_ERROR_DRIVER;
+    }
+
+    SwapFrame *frame = &run->frames[run->frames_len];
+    const u32 n = run->frames_len + 1;
+    frame->bytes[0] = (u8)((n * 37) % 256);
+    frame->bytes[1] = (u8)((n * 91 + 13) % 256);
+    frame->bytes[2] = (u8)((n * 53 + 7) % 256);
+    for (u32 i = 0; i < 3; ++i) {
+        frame->color[i] = (f32)frame->bytes[i] / 255.0f;
+    }
+
+    frame->color[3] = 1.0f;
+    frame->extent = swap->extent;
+    if (!frame->pixels) {
+        if (!make_buffer(
+                run->context,
+                SWAP_MAX_SIZE * SWAP_MAX_SIZE * 4,
+                GIR_BUFFER_USAGE_TRANSFER_DST,
+                GIR_MEMORY_LOCATION_GPU_TO_CPU,
+                &frame->buffer
+            )) {
+            return GIR_ERROR_DRIVER;
+        }
+
+        frame->pixels = gir_vulkan_buffer_mapped(&frame->buffer);
+    }
+
+    memset(frame->pixels, 0xCD, (usize)swap->extent.width * swap->extent.height * 4);
+    const GirClearValue color = {
+        .color_f32 = {frame->color[0], frame->color[1], frame->color[2], frame->color[3]},
+    };
+    GirProgram *program = run->present_program;
+    CHECK(
+        gir_program_set_swapchain(program, run->present_swapchain, &swap->external, &swap->extent)
+    );
+    CHECK(gir_program_set_clear(program, run->present_color, &color));
+    CHECK(gir_program_set_buffer(program, run->present_buffer, &frame->buffer));
+    const GirResult result = gir_execute(program, &run->driver);
+    if (result == GIR_SUCCESS || result == GIR_SUBOPTIMAL) {
+        ++run->frames_len;
+    }
+
+    return result;
+}
+
+static GirResult
+swap_fail_frame(SwapRun *run, const Swap *swap) {
+    CHECK(gir_program_set_swapchain(
+        run->fail_program,
+        run->fail_swapchain,
+        &swap->external,
+        &swap->extent
+    ));
+
+    return gir_execute(run->fail_program, &run->driver);
+}
+
+// Waits for the device and checks the copied pixels of every recorded frame, then forgets them.
+static void
+swap_verify(SwapRun *run, const char *what) {
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    u32 wrong = 0;
+    for (u32 f = 0; f < run->frames_len; ++f) {
+        const SwapFrame *frame = &run->frames[f];
+        const u32 width = frame->extent.width;
+        const u32 height = frame->extent.height;
+        const u32 points[5][2] = {
+            {0, 0},
+            {width - 1, 0},
+            {0, height - 1},
+            {width - 1, height - 1},
+            {width / 2, height / 2}
+        };
+        for (u32 i = 0; i < 5; ++i) {
+            const u8 *pixel = frame->pixels + ((usize)points[i][1] * width + points[i][0]) * 4;
+            // BGRA
+            if (pixel[0] != frame->bytes[2] || pixel[1] != frame->bytes[1] ||
+                pixel[2] != frame->bytes[0] || pixel[3] != 255) {
+                if (wrong++ < 4) {
+                    fprintf(
+                        stderr,
+                        "%s: frame %u pixel (%u, %u) is %u,%u,%u,%u, expected b%u g%u r%u\n",
+                        what,
+                        f,
+                        points[i][0],
+                        points[i][1],
+                        pixel[0],
+                        pixel[1],
+                        pixel[2],
+                        pixel[3],
+                        frame->bytes[2],
+                        frame->bytes[1],
+                        frame->bytes[0]
+                    );
+                }
+            }
+        }
+    }
+
+    CHECK(wrong == 0);
+    run->frames_len = 0;
+}
+
+static void
+swap_run_free(SwapRun *run) {
+    if (run->present_program) {
+        gir_program_free(run->present_program);
+    }
+
+    if (run->fail_program) {
+        gir_program_free(run->fail_program);
+    }
+
+    if (run->present_module) {
+        gir_module_free(run->present_module);
+    }
+
+    if (run->fail_module) {
+        gir_module_free(run->fail_module);
+    }
+
+    for (u32 i = 0; i < SWAP_FRAMES; ++i) {
+        if (run->frames[i].pixels) {
+            gir_vulkan_destroy_buffer(run->context, &run->frames[i].buffer);
+        }
+    }
+}
+
+static const char *
+result_name(GirResult result) {
+    switch (result) {
+    case GIR_SUCCESS: return "GIR_SUCCESS";
+    case GIR_SUBOPTIMAL: return "GIR_SUBOPTIMAL";
+    case GIR_ERROR_OUT_OF_DATE: return "GIR_ERROR_OUT_OF_DATE";
+    case GIR_ERROR_INVALID_PIPELINE: return "GIR_ERROR_INVALID_PIPELINE";
+    case GIR_ERROR_UNSUPPORTED: return "GIR_ERROR_UNSUPPORTED";
+    default: return "another GirResult (see gir_driver.h)";
+    }
+}
+
+// Presents a few times the swapchain's image count back to back, then does the same between and
+// after executes that fail after acquiring, then resizes the window and recreates the swapchain.
+static void
+test_swapchain(const Env *env) {
+    char what[160];
+    snprintf(what, sizeof(what), "%s: swapchain", env->label);
+    snprintf(current_env, sizeof(current_env), "%s", what);
+    if (!env->can_present) {
+        printf("note: %s: the graphics family cannot present to the window, skipping\n", what);
+
+        return;
+    }
+
+    Swap swap;
+    if (!swap_create(env, &swap)) {
+        return;
+    }
+
+    GirVulkanContext *context = new_context(env, env->model);
+    SwapRun *run = calloc(1, sizeof(*run));
+    run->context = context;
+    if (context) {
+        run->driver = gir_vulkan_driver(context);
+    }
+
+    if (context && swap_import(context, &swap) && swap_build_present(run) &&
+        swap_build_failing(run)) {
+        const u32 frames_in_flight = 2;
+        const u32 executions =
+            3 * (swap.images > frames_in_flight ? swap.images : frames_in_flight);
+        printf("note: %s: %u images, %u frames\n", what, swap.images, executions);
+
+        // back to back, no idle in between
+        for (u32 i = 0; i < executions; ++i) {
+            const GirResult result = swap_present_frame(run, &swap);
+            CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
+            if (result != GIR_SUCCESS && result != GIR_SUBOPTIMAL) {
+                fprintf(
+                    stderr,
+                    "%s: present %u: %s (%d)\n",
+                    what,
+                    i,
+                    result_name(result),
+                    (int)result
+                );
+                break;
+            }
+        }
+
+        swap_verify(run, what);
+
+        // more failures than the swapchain has spare images, with presented frames between them
+        const u32 failures = swap.images + 2;
+        for (u32 i = 0; i < failures; ++i) {
+            const GirResult result = swap_fail_frame(run, &swap);
+            CHECK(result != GIR_SUCCESS && result != GIR_SUBOPTIMAL);
+            if (i == 0) {
+                printf("note: %s: a failed frame returns %s\n", what, result_name(result));
+            }
+
+            if (i % 2 == 0) {
+                const GirResult presented = swap_present_frame(run, &swap);
+                CHECK(presented == GIR_SUCCESS || presented == GIR_SUBOPTIMAL);
+            }
+        }
+
+        for (u32 i = 0; i < executions; ++i) {
+            const GirResult result = swap_present_frame(run, &swap);
+            CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
+            if (result != GIR_SUCCESS && result != GIR_SUBOPTIMAL) {
+                fprintf(stderr, "%s: present after failures %u: %s\n", what, i, result_name(result));
+                break;
+            }
+        }
+
+        swap_verify(run, what);
+
+        // resize, and present until the swapchain reports that it no longer matches
+        SetWindowPos(
+            env->window,
+            GIR_NULLPTR,
+            0,
+            0,
+            96,
+            80,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        );
+        GirResult seen = GIR_SUCCESS;
+        u32 after = 0;
+        for (; after < 30; ++after) {
+            seen = swap_present_frame(run, &swap);
+            if (seen != GIR_SUCCESS) {
+                break;
+            }
+        }
+
+        printf(
+            "note: %s: after a resize to 96x80 the %u. present returned %s\n",
+            what,
+            after + 1,
+            result_name(seen)
+        );
+        CHECK(seen == GIR_SUCCESS || seen == GIR_SUBOPTIMAL || seen == GIR_ERROR_OUT_OF_DATE);
+        swap_verify(run, what);
+
+        // release, destroy, create, import
+        swap_destroy(env, context, &swap);
+        if (swap_create(env, &swap) && swap_import(context, &swap)) {
+            printf(
+                "note: %s: recreated at %ux%u, %u images\n",
+                what,
+                swap.extent.width,
+                swap.extent.height,
+                swap.images
+            );
+            for (u32 i = 0; i < executions; ++i) {
+                const GirResult result = swap_present_frame(run, &swap);
+                CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
+                if (result != GIR_SUCCESS && result != GIR_SUBOPTIMAL) {
+                    fprintf(
+                        stderr,
+                        "%s: present after recreate %u: %s\n",
+                        what,
+                        i,
+                        result_name(result)
+                    );
+                    break;
+                }
+            }
+
+            swap_verify(run, what);
+        }
+    }
+
+    if (context) {
+        gir_vulkan_wait_idle(context);
+        swap_run_free(run);
+        swap_destroy(env, context, &swap);
+        gir_vulkan_context_free(context);
+    }
+
+    free(run);
+    // the next env starts from the window's original size
+    SetWindowPos(env->window, GIR_NULLPTR, 0, 0, 64, 64, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+#else
+
+static void
+test_swapchain(const Env *env) {
+    printf("note: %s: no window system support, skipping swapchain\n", env->label);
+}
+
+#endif
+
 static void
 test_env(const Env *env) {
     snprintf(current_env, sizeof(current_env), "%s", env->label);
@@ -2274,6 +2871,7 @@ test_env(const Env *env) {
     case_cross_queue(env, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
     case_back_to_back(env, 2);
     case_back_to_back(env, 3);
+    test_swapchain(env);
 }
 
 int

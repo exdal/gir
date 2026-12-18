@@ -247,7 +247,7 @@ gir_vulkan_wait_result(VkResult result) {
 }
 
 // Without timeline semaphores the frame's last batches signaled fences, which are reset for the
-// next submit, and its binary semaphores are free again once they are reached.
+// next submit.
 static GirResult
 gir_vulkan_wait_fences(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
@@ -274,8 +274,6 @@ gir_vulkan_wait_fences(GirDriverFrame *frame) {
     for (u32 i = 0; i < context->queues_len; ++i) {
         frame->is_fenced[i] = false;
     }
-
-    frame->semaphores_used = 0;
 
     return GIR_SUCCESS;
 }
@@ -333,6 +331,12 @@ gir_vulkan_begin_frame(void *user, GirDriverFrame **out) {
     frame->lists.data = GIR_NULLPTR;
     frame->lists.len = 0;
     frame->lists.cap = 0;
+    frame->semaphores_used = 0;
+    frame->acquires.data = GIR_NULLPTR;
+    frame->acquires.len = 0;
+    frame->acquires.cap = 0;
+    frame->is_suboptimal = false;
+    frame->present_result = GIR_SUCCESS;
     frame->result = GIR_SUCCESS;
     frame->is_recording = true;
     *out = frame;
@@ -817,9 +821,13 @@ gir_vulkan_add_barrier(
                                                                  : old_layout;
         }
 
+        // A transition after no access still has to follow a semaphore wait before it, such as an
+        // acquire's, which waits at the stages the image is used in next.
+        const VkPipelineStageFlags2 after_stages =
+            src_stages != VK_PIPELINE_STAGE_2_NONE ? src_stages : dst_stages;
         const VkImageMemoryBarrier2 image = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .srcStageMask = src_stages,
+            .srcStageMask = after_stages,
             .srcAccessMask = src_access,
             .dstStageMask = dst_stages,
             .dstAccessMask = dst_access,
@@ -1312,17 +1320,72 @@ gir_vulkan_batch_lists(
 }
 
 static GirResult
-gir_vulkan_check_submits(const GirSubmit *submits, u32 submits_len) {
+gir_vulkan_check_submits(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
     for (u32 s = 0; s < submits_len; ++s) {
         const GirSubmit *submit = &submits[s];
-        if (submit->acquire_waits_len != 0 || submit->presents_len != 0) {
-            return GIR_ERROR_UNSUPPORTED;
-        }
-
         for (u32 i = 0; i < submit->waits_len; ++i) {
             if (submit->waits[i].submit >= s) {
                 return GIR_ERROR_INVALID_PROGRAM;
             }
+        }
+
+        for (u32 i = 0; i < submit->acquire_waits_len; ++i) {
+            if (submit->acquire_waits[i].acquire >= frame->acquires.len) {
+                return GIR_ERROR_INVALID_PROGRAM;
+            }
+        }
+
+        for (u32 i = 0; i < submit->presents_len; ++i) {
+            if (!gir_vulkan_find_acquire(frame, &submit->presents[i])) {
+                return GIR_ERROR_INVALID_PROGRAM;
+            }
+        }
+    }
+
+    return GIR_SUCCESS;
+}
+
+// Puts the waits on the images the submit acquired, binary semaphores whatever the frame uses.
+static u32
+gir_vulkan_put_acquire_waits(
+    const GirDriverFrame *frame, const GirSubmit *submit, VkSemaphoreSubmitInfo *waits
+) {
+    for (u32 i = 0; i < submit->acquire_waits_len; ++i) {
+        const GirAcquireWait *wait = &submit->acquire_waits[i];
+        const VkSemaphore semaphore = frame->acquires.data[wait->acquire].semaphore;
+        waits[i] = gir_vulkan_semaphore_info(semaphore, 0, wait->access);
+    }
+
+    return submit->acquire_waits_len;
+}
+
+// Puts the signals the submit's presents wait on.
+static u32
+gir_vulkan_put_present_signals(const GirSubmit *submit, VkSemaphoreSubmitInfo *signals) {
+    for (u32 i = 0; i < submit->presents_len; ++i) {
+        const GirPresent *present = &submit->presents[i];
+        const GirVulkanSwapchain *swapchain = gir_vulkan_swapchain_of(&present->swapchain);
+        signals[i] = gir_vulkan_semaphore_info(
+            swapchain->presents[present->image_index],
+            0,
+            GIR_ACCESS_MEMORY_RW
+        );
+    }
+
+    return submit->presents_len;
+}
+
+// Once the submit's batch went out, its acquires are waited on and its images can be presented.
+static GirResult
+gir_vulkan_submitted(GirDriverFrame *frame, VkQueue queue, const GirSubmit *submit) {
+    for (u32 i = 0; i < submit->acquire_waits_len; ++i) {
+        frame->acquires.data[submit->acquire_waits[i].acquire].is_waited = true;
+    }
+
+    for (u32 i = 0; i < submit->presents_len; ++i) {
+        const GirResult result = gir_vulkan_present(frame, queue, &submit->presents[i]);
+        if (result != GIR_SUCCESS) {
+            return result;
         }
     }
 
@@ -1350,7 +1413,7 @@ gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32
         VkSemaphoreSubmitInfo *waits = push_array(
             scratch.arena,
             VkSemaphoreSubmitInfo,
-            submit->waits_len + GIR_VULKAN_QUEUES
+            submit->waits_len + submit->acquire_waits_len + GIR_VULKAN_QUEUES
         );
         u32 waits_len = 0;
         for (u32 i = 0; i < submit->waits_len; ++i) {
@@ -1362,6 +1425,8 @@ gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32
                 wait->access
             );
         }
+
+        waits_len += gir_vulkan_put_acquire_waits(frame, submit, &waits[waits_len]);
 
         if (is_first[queue]) {
             is_first[queue] = false;
@@ -1384,15 +1449,17 @@ gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32
             return ended;
         }
 
-        const VkSemaphoreSubmitInfo signal =
+        VkSemaphoreSubmitInfo *signals =
+            push_array(scratch.arena, VkSemaphoreSubmitInfo, submit->presents_len + 1);
+        signals[0] =
             gir_vulkan_semaphore_info(state->timeline, state->value + 1, GIR_ACCESS_MEMORY_RW);
         const GirVulkanBatch batch = {
             .waits_len = waits_len,
             .waits = waits,
             .lists_len = submit->command_lists_len,
             .lists = lists,
-            .signals_len = 1,
-            .signals = &signal,
+            .signals_len = 1 + gir_vulkan_put_present_signals(submit, &signals[1]),
+            .signals = signals,
         };
         const VkResult result =
             gir_vulkan_queue_submit(context, scratch.arena, state->queue, &batch, VK_NULL_HANDLE);
@@ -1403,13 +1470,17 @@ gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32
 
         values[s] = ++state->value;
         frame->reached[queue] = state->value;
+        const GirResult presented = gir_vulkan_submitted(frame, state->queue, submit);
+        if (presented != GIR_SUCCESS) {
+            return presented;
+        }
     }
 
     return GIR_SUCCESS;
 }
 
 // A binary semaphore of the frame, unsignaled and waited on by nothing.
-static GirResult
+GirResult
 gir_vulkan_frame_semaphore(GirDriverFrame *frame, VkSemaphore *semaphore) {
     if (frame->semaphores_used < frame->semaphores.len) {
         *semaphore = frame->semaphores.data[frame->semaphores_used++];
@@ -1452,8 +1523,8 @@ gir_vulkan_frame_fence(GirDriverFrame *frame, u32 queue, VkFence *fence) {
 
 // A submit that failed part way may leave semaphores signaled that nothing waits on, so the device
 // is let go idle and the frame's semaphores are made anew.
-static GirResult
-gir_vulkan_abandon_submits(GirDriverFrame *frame, GirResult result) {
+static void
+gir_vulkan_abandon_submits(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
     context->fn.vkDeviceWaitIdle(context->device);
     gir_vulkan_destroy_semaphores(frame);
@@ -1464,8 +1535,6 @@ gir_vulkan_abandon_submits(GirDriverFrame *frame, GirResult result) {
 
         frame->is_fenced[i] = false;
     }
-
-    return result;
 }
 
 static VkSemaphoreSubmitInfo
@@ -1553,10 +1622,11 @@ gir_vulkan_fence_queues(GirDriverFrame *frame, Arena *arena, const GIR_BOOL *is_
 }
 
 // A binary semaphore is waited on once, so every wait gets one of its own, which the submit it
-// waits on signals.
+// waits on signals. is_used marks the queues the submits went to.
 static GirResult
-gir_vulkan_submit_binary(
-    GirDriverFrame *frame, Arena *arena, const GirSubmit *submits, u32 submits_len
+gir_vulkan_submit_batches(
+    GirDriverFrame *frame, Arena *arena, const GirSubmit *submits, u32 submits_len,
+    GIR_BOOL *is_used
 ) {
     GirVulkanContext *context = frame->context;
     // the waits of submit s are at wait_starts[s] in the frame-wide order, so are their semaphores
@@ -1592,17 +1662,34 @@ gir_vulkan_submit_binary(
         }
     }
 
-    GIR_BOOL is_used[GIR_VULKAN_QUEUES] = {0};
     for (u32 s = 0; s < submits_len; ++s) {
         const GirSubmit *submit = &submits[s];
         const u32 queue = context->domain_queues[gir_vulkan_domain_index(submit->domain)];
-        VkSemaphoreSubmitInfo *waits =
-            push_array(arena, VkSemaphoreSubmitInfo, GIR_MAX(submit->waits_len, 1));
+        VkSemaphoreSubmitInfo *waits = push_array(
+            arena,
+            VkSemaphoreSubmitInfo,
+            GIR_MAX(submit->waits_len + submit->acquire_waits_len, 1)
+        );
         for (u32 i = 0; i < submit->waits_len; ++i) {
             waits[i] =
                 gir_vulkan_binary_info(semaphores[wait_starts[s] + i], submit->waits[i].access);
         }
 
+        const u32 submit_waits_len =
+            submit->waits_len +
+            gir_vulkan_put_acquire_waits(frame, submit, &waits[submit->waits_len]);
+        VkSemaphoreSubmitInfo *submit_signals = push_array(
+            arena,
+            VkSemaphoreSubmitInfo,
+            GIR_MAX(signals_len[s] + submit->presents_len, 1)
+        );
+        for (u32 i = 0; i < signals_len[s]; ++i) {
+            submit_signals[i] = signals[signal_starts[s] + i];
+        }
+
+        const u32 submit_signals_len =
+            signals_len[s] +
+            gir_vulkan_put_present_signals(submit, &submit_signals[signals_len[s]]);
         VkCommandBufferSubmitInfo *lists;
         const GirResult ended = gir_vulkan_batch_lists(frame, arena, submit, &lists);
         if (ended != GIR_SUCCESS) {
@@ -1610,81 +1697,160 @@ gir_vulkan_submit_binary(
         }
 
         const GirVulkanBatch batch = {
-            .waits_len = submit->waits_len,
+            .waits_len = submit_waits_len,
             .waits = waits,
             .lists_len = submit->command_lists_len,
             .lists = lists,
-            .signals_len = signals_len[s],
-            .signals = &signals[signal_starts[s]],
+            .signals_len = submit_signals_len,
+            .signals = submit_signals,
         };
-        const VkResult result = gir_vulkan_queue_submit(
-            context,
-            arena,
-            context->queues[queue].queue,
-            &batch,
-            VK_NULL_HANDLE
-        );
+        const VkQueue vk_queue = context->queues[queue].queue;
+        const VkResult result =
+            gir_vulkan_queue_submit(context, arena, vk_queue, &batch, VK_NULL_HANDLE);
         if (result != VK_SUCCESS) {
             return gir_vulkan_wait_result(result);
         }
 
         is_used[queue] = true;
+        const GirResult presented = gir_vulkan_submitted(frame, vk_queue, submit);
+        if (presented != GIR_SUCCESS) {
+            return presented;
+        }
+    }
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_vulkan_submit_binary(
+    GirDriverFrame *frame, Arena *arena, const GirSubmit *submits, u32 submits_len
+) {
+    GIR_BOOL is_used[GIR_VULKAN_QUEUES] = {0};
+    const GirResult result = gir_vulkan_submit_batches(frame, arena, submits, submits_len, is_used);
+    if (result != GIR_SUCCESS) {
+        return result;
     }
 
     return gir_vulkan_fence_queues(frame, arena, is_used);
+}
+
+// An image acquired and never presented would stay acquired, so a frame that fails presents its
+// images anyway, with whatever they hold. Nothing reports a failure here, the frame failed already.
+static void
+gir_vulkan_present_unpresented(GirDriverFrame *frame) {
+    GirVulkanContext *context = frame->context;
+    u32 len = 0;
+    for (u32 i = 0; i < frame->acquires.len; ++i) {
+        len += frame->acquires.data[i].is_presented ? 0 : 1;
+    }
+
+    GirCommandList list;
+    if (len == 0 || gir_vulkan_begin_commands(frame, GIR_DOMAIN_GRAPHICS, &list) != GIR_SUCCESS) {
+        return;
+    }
+
+    Arena *arena = frame->arena;
+    GirDriverBarrier *barriers = push_array(arena, GirDriverBarrier, len);
+    GirAcquireWait *waits = push_array(arena, GirAcquireWait, len);
+    GirPresent *presents = push_array(arena, GirPresent, len);
+    u32 waits_len = 0;
+    u32 presents_len = 0;
+    for (u32 i = 0; i < frame->acquires.len; ++i) {
+        const GirVulkanAcquire *acquire = &frame->acquires.data[i];
+        if (acquire->is_presented) {
+            continue;
+        }
+
+        if (!acquire->is_waited) {
+            waits[waits_len++] = (GirAcquireWait){.acquire = i, .access = GIR_ACCESS_PRESENT};
+        }
+
+        barriers[presents_len] = (GirDriverBarrier){
+            .target = GIR_BARRIER_TARGET_IMAGE,
+            .image = gir_vulkan_presentable(acquire->swapchain, acquire->image_index),
+            .src_access = GIR_ACCESS_NONE,
+            .dst_access = GIR_ACCESS_PRESENT,
+            .is_discard = true,
+        };
+        presents[presents_len++] = (GirPresent){
+            .swapchain = gir_vulkan_swapchain_external(acquire->swapchain),
+            .image_index = acquire->image_index,
+        };
+    }
+
+    gir_vulkan_cmd_barriers(frame, list, barriers, presents_len);
+    const GirSubmit submit = {
+        .domain = GIR_DOMAIN_GRAPHICS,
+        .command_lists_len = 1,
+        .command_lists = &list,
+        .acquire_waits_len = waits_len,
+        .acquire_waits = waits,
+        .presents_len = presents_len,
+        .presents = presents,
+    };
+    if (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) {
+        gir_vulkan_submit_timelines(frame, &submit, 1);
+
+        return;
+    }
+
+    // A submit that failed part way may have fenced some queues already, the device is let go idle
+    // after this then.
+    GIR_BOOL is_fenced = false;
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        is_fenced |= frame->is_fenced[i];
+    }
+
+    if (is_fenced) {
+        GIR_BOOL is_used[GIR_VULKAN_QUEUES] = {0};
+        gir_vulkan_submit_batches(frame, arena, &submit, 1, is_used);
+    } else {
+        gir_vulkan_submit_binary(frame, arena, &submit, 1);
+    }
 }
 
 static GirResult
 gir_vulkan_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
     GirVulkanContext *context = frame->context;
     frame->is_recording = false;
-    if (frame->result != GIR_SUCCESS) {
-        return frame->result;
+    GirResult result = frame->result;
+    if (result == GIR_SUCCESS) {
+        result = gir_vulkan_check_submits(frame, submits, submits_len);
     }
 
-    GirResult result = gir_vulkan_check_submits(submits, submits_len);
     if (result != GIR_SUCCESS) {
+        gir_vulkan_present_unpresented(frame);
+
         return result;
     }
 
-    if (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) {
-        return gir_vulkan_submit_timelines(frame, submits, submits_len);
+    const GIR_BOOL has_timelines = (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) != 0;
+    if (has_timelines) {
+        result = gir_vulkan_submit_timelines(frame, submits, submits_len);
+    } else {
+        result = gir_vulkan_submit_binary(frame, frame->arena, submits, submits_len);
     }
 
-    result = gir_vulkan_submit_binary(frame, frame->arena, submits, submits_len);
     if (result != GIR_SUCCESS) {
-        return gir_vulkan_abandon_submits(frame, result);
+        gir_vulkan_present_unpresented(frame);
+        if (!has_timelines) {
+            gir_vulkan_abandon_submits(frame);
+        }
+
+        return result;
     }
 
-    return GIR_SUCCESS;
+    if (frame->present_result != GIR_SUCCESS) {
+        return frame->present_result;
+    }
+
+    return frame->is_suboptimal ? GIR_SUBOPTIMAL : GIR_SUCCESS;
 }
 
 static void
 gir_vulkan_abort_frame(GirDriverFrame *frame) {
     frame->is_recording = false;
-}
-
-static GirResult
-gir_vulkan_unsupported_acquire(
-    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 *image_index
-) {
-    (void)frame;
-    (void)swapchain;
-    (void)image_index;
-
-    return GIR_ERROR_UNSUPPORTED;
-}
-
-static GirResult
-gir_vulkan_unsupported_swapchain_image(
-    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index, GirImage *image
-) {
-    (void)frame;
-    (void)swapchain;
-    (void)image_index;
-    (void)image;
-
-    return GIR_ERROR_UNSUPPORTED;
+    gir_vulkan_present_unpresented(frame);
 }
 
 static GirResult
@@ -1763,8 +1929,8 @@ gir_vulkan_driver_ops(GirDriver *driver) {
     driver->abort_frame = gir_vulkan_abort_frame;
     driver->create_buffer = gir_vulkan_frame_create_buffer;
     driver->create_image = gir_vulkan_frame_create_image;
-    driver->acquire_next_image = gir_vulkan_unsupported_acquire;
-    driver->swapchain_image = gir_vulkan_unsupported_swapchain_image;
+    driver->acquire_next_image = gir_vulkan_acquire_next_image;
+    driver->swapchain_image = gir_vulkan_swapchain_image;
     driver->create_query_pool = gir_vulkan_unsupported_query_pool;
     driver->begin_commands = gir_vulkan_begin_commands;
     driver->cmd_barriers = gir_vulkan_cmd_barriers;

@@ -18,6 +18,8 @@ enum GirResult {
     GIR_ERROR_UNSUPPORTED,
     GIR_ERROR_DRIVER,
     GIR_ERROR_INVALID_PIPELINE,
+    GIR_ERROR_OUT_OF_DATE,
+    GIR_SUBOPTIMAL,
 };
 typedef enum GirResult GirResult;
 

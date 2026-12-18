@@ -77,6 +77,26 @@ void *gir_vulkan_buffer_mapped(const GirBuffer *buffer);
 GirBuffer gir_vulkan_buffer(VkBuffer buffer, u64 offset, u64 size);
 GirImage gir_vulkan_image(VkImage image, const GirImageInfo *info);
 
+typedef struct GirVulkanSwapchainInfo GirVulkanSwapchainInfo;
+struct GirVulkanSwapchainInfo {
+    VkSwapchainKHR swapchain;
+    // what the swapchain was created with
+    GirFormat format;
+    GirExtent2D extent;
+    // 0 means 1
+    u32 layer_count;
+    GirImageUsage usage;
+};
+
+// A swapchain the application created, on a device with VK_KHR_swapchain enabled. Its images are
+// presented from the queue of the submit that presents them, which must support presenting to its
+// surface. To recreate it, release it and import the new one.
+GirResult gir_vulkan_import_swapchain(
+    GirVulkanContext *context, const GirVulkanSwapchainInfo *info, GirExternalSwapchain *swapchain
+);
+// Waits for the context's work to finish first. The application destroys the swapchain itself.
+void gir_vulkan_release_swapchain(GirVulkanContext *context, const GirExternalSwapchain *swapchain);
+
 VkBuffer gir_vulkan_buffer_handle(const GirBuffer *buffer);
 VkImage gir_vulkan_image_handle(const GirImage *image);
 VkFormat gir_vulkan_format(const GirVulkanContext *context, GirFormat format);
