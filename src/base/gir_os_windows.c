@@ -11,7 +11,7 @@ gir_get_system_info(void) {
         SYSTEM_INFO sys_info;
         GetSystemInfo(&sys_info);
 
-        MEMORYSTATUSEX mem_status = {sizeof(MEMORYSTATUSEX)};
+        MEMORYSTATUSEX mem_status = {sizeof(MEMORYSTATUSEX), .dwMemoryLoad = 0};
         GlobalMemoryStatusEx(&mem_status);
 
         gir_system_info.logical_processor_count = sys_info.dwNumberOfProcessors;
