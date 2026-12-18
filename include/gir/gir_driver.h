@@ -17,8 +17,21 @@ enum GirResult {
     GIR_ERROR_UNBOUND_VARIABLE,
     GIR_ERROR_UNSUPPORTED,
     GIR_ERROR_DRIVER,
+    GIR_ERROR_INVALID_PIPELINE,
 };
 typedef enum GirResult GirResult;
+
+// How a driver records work, fixed when it is created.
+enum GirExecutionModel {
+    GIR_EXECUTION_MODEL_NONE = 0,
+    // how passes render, a driver has exactly one
+    GIR_EXECUTION_MODEL_DYNAMIC_RENDERING = 1 << 0,
+    GIR_EXECUTION_MODEL_RENDER_PASS = 1 << 1,
+    // how pipelines read descriptors, a driver has one or both
+    GIR_EXECUTION_MODEL_DESCRIPTOR_SETS = 1 << 2,
+    GIR_EXECUTION_MODEL_BINDLESS = 1 << 3,
+};
+typedef enum GirExecutionModel GirExecutionModel;
 
 // Driver-defined state of one execution: its allocations, command lists and submits.
 typedef struct GirDriverFrame GirDriverFrame;
@@ -178,6 +191,13 @@ struct GirSubmit {
 typedef struct GirDriver GirDriver;
 struct GirDriver {
     void *user;
+    GirExecutionModel execution_model;
+    // The reflection of the pipelines the driver created, to pass to gir_module_compile.
+    GirPipelineBindings pipelines;
+
+    // A pipeline lives until it is destroyed, which no frame in flight may still use.
+    GirResult (*create_pipeline)(void *user, const GirPipelineInfo *info, GirPipelineId *pipeline);
+    void (*destroy_pipeline)(void *user, GirPipelineId pipeline);
 
     GirResult (*begin_frame)(void *user, GirDriverFrame **frame);
     // Submits run in order, a later one may wait on an earlier one of another domain. The frame

@@ -58,6 +58,69 @@ struct GirPipelineBindings {
     GIR_BOOL (*bindless_set)(const void *user, GirPipelineId pipeline, u32 *set);
 };
 
+typedef struct GirShaderInfo GirShaderInfo;
+struct GirShaderInfo {
+    // a single stage
+    GirShaderStage stage;
+    // in the form the driver takes, SPIR-V for Vulkan
+    const void *code;
+    usize code_size;
+    // GIR_NULLPTR is "main"
+    const char *entry_point;
+};
+
+typedef struct GirVertexBinding GirVertexBinding;
+struct GirVertexBinding {
+    u32 binding;
+    u32 stride;
+    GIR_BOOL is_per_instance;
+};
+
+typedef struct GirVertexAttribute GirVertexAttribute;
+struct GirVertexAttribute {
+    u32 location;
+    u32 binding;
+    GirFormat format;
+    u32 offset;
+};
+
+// A descriptor set the user creates and fills, which the driver only binds: a
+// VkDescriptorSetLayout and a VkDescriptorSet for Vulkan.
+typedef struct GirExternalDescriptorSet GirExternalDescriptorSet;
+struct GirExternalDescriptorSet {
+    u64 layout;
+    u64 handle;
+};
+
+// What a driver makes a pipeline from. The stages decide its kind: compute, or graphics otherwise.
+// The rest of the graphics state comes from each pass that binds the pipeline.
+typedef struct GirPipelineInfo GirPipelineInfo;
+struct GirPipelineInfo {
+    const char *name;
+    u32 shaders_len;
+    const GirShaderInfo *shaders;
+    // the driver fills in access from usage and stages
+    u32 bindings_len;
+    const GirDescriptorBinding *bindings;
+    // bytes, seen by every stage of the pipeline
+    u32 push_constant_size;
+    u32 vertex_bindings_len;
+    const GirVertexBinding *vertex_bindings;
+    u32 vertex_attributes_len;
+    const GirVertexAttribute *vertex_attributes;
+    // The workgroup size of a compute shader. Component i is the value of specialization constant
+    // local_size_spec_ids[i] instead when bit i of local_size_spec_mask is set and the pass
+    // specializes it.
+    u32 local_size[3];
+    u32 local_size_spec_mask;
+    u32 local_size_spec_ids[3];
+    // Needs GIR_EXECUTION_MODEL_BINDLESS. The set's bindings are among bindings as well, and a
+    // module may not write them.
+    GIR_BOOL has_bindless_set;
+    u32 bindless_set;
+    GirExternalDescriptorSet bindless;
+};
+
 enum GirIndexType {
     GIR_INDEX_TYPE_U32,
     GIR_INDEX_TYPE_U16,
