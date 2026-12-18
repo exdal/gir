@@ -208,6 +208,10 @@ static void
 gir_vulkan_release_pipeline(GirVulkanContext *context, GirVulkanPipeline *pipeline) {
     const VkDevice device = context->device;
     const GirVulkanFunctions *fn = &context->fn;
+    for (u32 i = 0; i < pipeline->variants.len; ++i) {
+        fn->vkDestroyPipeline(device, pipeline->variants.data[i].pipeline, GIR_NULLPTR);
+    }
+
     for (u32 i = 0; i < pipeline->shaders_len; ++i) {
         if (pipeline->shaders[i].module) {
             fn->vkDestroyShaderModule(device, pipeline->shaders[i].module, GIR_NULLPTR);
@@ -468,6 +472,250 @@ gir_vulkan_destroy_pipelines(GirVulkanContext *context) {
     for (u32 i = 0; i < context->pipelines.len; ++i) {
         if (context->pipelines.data[i].arena) {
             gir_vulkan_release_pipeline(context, &context->pipelines.data[i]);
+        }
+    }
+}
+
+static u32
+gir_vulkan_spec_size(GirSpecValueKind kind) {
+    return kind == GIR_SPEC_VALUE_F64 ? 8 : 4;
+}
+
+static GIR_BOOL
+gir_vulkan_spec_value_equal(const GirSpecValue *a, const GirSpecValue *b) {
+    if (a->kind != b->kind) {
+        return false;
+    }
+
+    switch (a->kind) {
+    case GIR_SPEC_VALUE_BOOL: return a->b == b->b;
+    case GIR_SPEC_VALUE_U32: return a->u32 == b->u32;
+    case GIR_SPEC_VALUE_I32: return a->i32 == b->i32;
+    case GIR_SPEC_VALUE_F32: return memcmp(&a->f32, &b->f32, sizeof a->f32) == 0;
+    case GIR_SPEC_VALUE_F64: return memcmp(&a->f64, &b->f64, sizeof a->f64) == 0;
+    }
+
+    return false;
+}
+
+static GIR_BOOL
+gir_vulkan_spec_equal(
+    const GirVulkanVariant *variant, const GirSpecEntry *specialization, u32 specialization_len
+) {
+    if (variant->specialization_len != specialization_len) {
+        return false;
+    }
+
+    for (u32 i = 0; i < specialization_len; ++i) {
+        const GirSpecEntry *a = &variant->specialization[i];
+        const GirSpecEntry *b = &specialization[i];
+        if (a->id != b->id || !gir_vulkan_spec_value_equal(&a->value, &b->value)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// packs the entries the way VkSpecializationInfo reads them, booleans as VkBool32
+static VkSpecializationInfo
+gir_vulkan_spec_info(Arena *arena, const GirSpecEntry *specialization, u32 specialization_len) {
+    VkSpecializationMapEntry *entries =
+        push_array(arena, VkSpecializationMapEntry, GIR_MAX(specialization_len, 1));
+    u8 *data = push_array(arena, u8, GIR_MAX(specialization_len, 1) * 8);
+    u32 size = 0;
+    for (u32 i = 0; i < specialization_len; ++i) {
+        const GirSpecValue *value = &specialization[i].value;
+        const u32 value_size = gir_vulkan_spec_size(value->kind);
+        entries[i] = (VkSpecializationMapEntry){
+            .constantID = specialization[i].id,
+            .offset = size,
+            .size = value_size,
+        };
+        switch (value->kind) {
+        case GIR_SPEC_VALUE_BOOL: {
+            const VkBool32 flag = value->b ? VK_TRUE : VK_FALSE;
+            memcpy(data + size, &flag, sizeof flag);
+        } break;
+        case GIR_SPEC_VALUE_U32: memcpy(data + size, &value->u32, sizeof value->u32); break;
+        case GIR_SPEC_VALUE_I32: memcpy(data + size, &value->i32, sizeof value->i32); break;
+        case GIR_SPEC_VALUE_F32: memcpy(data + size, &value->f32, sizeof value->f32); break;
+        case GIR_SPEC_VALUE_F64: memcpy(data + size, &value->f64, sizeof value->f64); break;
+        }
+
+        size += value_size;
+    }
+
+    return (VkSpecializationInfo){
+        .mapEntryCount = specialization_len,
+        .pMapEntries = entries,
+        .dataSize = size,
+        .pData = data,
+    };
+}
+
+static GirResult
+gir_vulkan_compute_variant(
+    GirVulkanContext *context, GirVulkanPipeline *pipeline, const GirSpecEntry *specialization,
+    u32 specialization_len, VkPipeline *out
+) {
+    for (u32 i = 0; i < pipeline->variants.len; ++i) {
+        const GirVulkanVariant *variant = &pipeline->variants.data[i];
+        if (gir_vulkan_spec_equal(variant, specialization, specialization_len)) {
+            *out = variant->pipeline;
+
+            return GIR_SUCCESS;
+        }
+    }
+
+    Temp scratch = temp_begin(pipeline->arena);
+    const VkSpecializationInfo spec =
+        gir_vulkan_spec_info(pipeline->arena, specialization, specialization_len);
+    const GirVulkanShader *shader = &pipeline->shaders[0];
+    const VkComputePipelineCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage =
+            {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = shader->stage,
+                .module = shader->module,
+                .pName = shader->entry_point,
+                .pSpecializationInfo = specialization_len != 0 ? &spec : GIR_NULLPTR,
+            },
+        .layout = pipeline->layout,
+    };
+    VkPipeline made;
+    const VkResult result = context->fn.vkCreateComputePipelines(
+        context->device,
+        VK_NULL_HANDLE,
+        1,
+        &info,
+        GIR_NULLPTR,
+        &made
+    );
+    temp_end(scratch);
+    if (result != VK_SUCCESS) {
+        return gir_vulkan_result(result);
+    }
+
+    const GirVulkanVariant variant = {
+        .specialization_len = specialization_len,
+        .specialization = gir_array_clone(
+            pipeline->arena,
+            specialization,
+            specialization_len,
+            sizeof *specialization
+        ),
+        .pipeline = made,
+    };
+    gir_array_push(pipeline->arena, &pipeline->variants, variant);
+    *out = made;
+
+    return GIR_SUCCESS;
+}
+
+// the core binds descriptors only for a pass that writes some, so the user's set goes with the
+// pipeline
+static void
+gir_vulkan_bind_bindless(
+    GirVulkanContext *context, VkCommandBuffer buffer, const GirVulkanPipeline *pipeline
+) {
+    if (!pipeline->has_bindless_set) {
+        return;
+    }
+
+    context->fn.vkCmdBindDescriptorSets(
+        buffer,
+        pipeline->bind_point,
+        pipeline->layout,
+        pipeline->bindless_set,
+        1,
+        &pipeline->bindless,
+        0,
+        GIR_NULLPTR
+    );
+}
+
+GirResult
+gir_vulkan_cmd_bind_pipeline(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId id,
+    const GirSpecEntry *specialization, u32 specialization_len
+) {
+    GirVulkanContext *context = frame->context;
+    GirVulkanPipeline *pipeline = gir_vulkan_pipeline(context, id);
+    if (!pipeline || pipeline->bind_point != VK_PIPELINE_BIND_POINT_COMPUTE ||
+        (specialization_len != 0 && !specialization)) {
+        return GIR_ERROR_INVALID_PIPELINE;
+    }
+
+    VkPipeline made;
+    const GirResult result =
+        gir_vulkan_compute_variant(context, pipeline, specialization, specialization_len, &made);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    const VkCommandBuffer buffer = gir_vulkan_command_buffer(frame, list);
+    context->fn.vkCmdBindPipeline(buffer, pipeline->bind_point, made);
+    gir_vulkan_bind_bindless(context, buffer, pipeline);
+
+    return GIR_SUCCESS;
+}
+
+void
+gir_vulkan_cmd_push_constants(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId id, u32 offset, const void *data,
+    u32 size
+) {
+    GirVulkanContext *context = frame->context;
+    const GirVulkanPipeline *pipeline = gir_vulkan_pipeline(context, id);
+    if (!pipeline || (u64)offset + size > pipeline->push_constant_size) {
+        gir_vulkan_fail(frame, GIR_ERROR_INVALID_PIPELINE);
+
+        return;
+    }
+
+    context->fn.vkCmdPushConstants(
+        gir_vulkan_command_buffer(frame, list),
+        pipeline->layout,
+        pipeline->push_constant_stages,
+        offset,
+        size,
+        data
+    );
+}
+
+void
+gir_vulkan_local_size(
+    GirDriverFrame *frame, GirPipelineId id, const GirSpecEntry *specialization,
+    u32 specialization_len, u32 size[3]
+) {
+    const GirVulkanPipeline *pipeline = gir_vulkan_pipeline(frame->context, id);
+    if (!pipeline) {
+        gir_vulkan_fail(frame, GIR_ERROR_INVALID_PIPELINE);
+
+        return;
+    }
+
+    for (u32 axis = 0; axis < 3; ++axis) {
+        size[axis] = pipeline->local_size[axis];
+        if ((pipeline->local_size_spec_mask & (1u << axis)) == 0) {
+            continue;
+        }
+
+        for (u32 i = 0; i < specialization_len; ++i) {
+            const GirSpecEntry *entry = &specialization[i];
+            if (entry->id != pipeline->local_size_spec_ids[axis]) {
+                continue;
+            }
+
+            if (entry->value.kind == GIR_SPEC_VALUE_U32) {
+                size[axis] = entry->value.u32;
+            }
+
+            if (entry->value.kind == GIR_SPEC_VALUE_I32 && entry->value.i32 > 0) {
+                size[axis] = (u32)entry->value.i32;
+            }
         }
     }
 }

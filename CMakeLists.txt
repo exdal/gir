@@ -43,6 +43,7 @@ target_compile_options(gir PRIVATE ${GIR_WARNINGS})
 
 add_library(gir_vulkan STATIC
     src/drivers/vulkan/gir_vulkan_context.c
+    src/drivers/vulkan/gir_vulkan_descriptor.c
     src/drivers/vulkan/gir_vulkan_driver.c
     src/drivers/vulkan/gir_vulkan_memory.c
     src/drivers/vulkan/gir_vulkan_pipeline.c
@@ -60,3 +61,30 @@ foreach(name test_foundation test_module test_ir test_access test_pass test_cont
     target_compile_options(${name} PRIVATE ${GIR_WARNINGS})
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
+
+find_package(Vulkan COMPONENTS glslc)
+if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
+    file(GLOB GIR_TEST_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.comp)
+    set(GIR_TEST_SPIRV)
+    foreach(shader ${GIR_TEST_SHADERS})
+        get_filename_component(shader_name ${shader} NAME_WE)
+        set(spirv ${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader_name}.spv)
+        add_custom_command(
+            OUTPUT ${spirv}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
+            COMMAND Vulkan::glslc --target-env=vulkan1.3 -o ${spirv} ${shader}
+            DEPENDS ${shader}
+            VERBATIM)
+        list(APPEND GIR_TEST_SPIRV ${spirv})
+    endforeach()
+    add_custom_target(test_vulkan_shaders DEPENDS ${GIR_TEST_SPIRV})
+
+    add_executable(test_vulkan tests/test_vulkan.c)
+    add_dependencies(test_vulkan test_vulkan_shaders)
+    target_compile_definitions(test_vulkan PRIVATE _CRT_SECURE_NO_WARNINGS GIR_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
+    target_link_libraries(test_vulkan PRIVATE gir_vulkan gir Vulkan::Vulkan)
+    target_compile_options(test_vulkan PRIVATE ${GIR_WARNINGS})
+    add_test(NAME test_vulkan COMMAND test_vulkan)
+else()
+    message(STATUS "Vulkan or glslc not found, skipping test_vulkan")
+endif()

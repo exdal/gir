@@ -56,6 +56,20 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkDestroyDescriptorSetLayout);
     GIR_VK_DEVICE(fn, device, vkCreatePipelineLayout);
     GIR_VK_DEVICE(fn, device, vkDestroyPipelineLayout);
+    GIR_VK_DEVICE(fn, device, vkCreateComputePipelines);
+    GIR_VK_DEVICE(fn, device, vkDestroyPipeline);
+    GIR_VK_DEVICE(fn, device, vkCreateDescriptorPool);
+    GIR_VK_DEVICE(fn, device, vkDestroyDescriptorPool);
+    GIR_VK_DEVICE(fn, device, vkResetDescriptorPool);
+    GIR_VK_DEVICE(fn, device, vkAllocateDescriptorSets);
+    GIR_VK_DEVICE(fn, device, vkUpdateDescriptorSets);
+    GIR_VK_DEVICE(fn, device, vkCreateImageView);
+    GIR_VK_DEVICE(fn, device, vkDestroyImageView);
+    GIR_VK_DEVICE(fn, device, vkCmdBindPipeline);
+    GIR_VK_DEVICE(fn, device, vkCmdBindDescriptorSets);
+    GIR_VK_DEVICE(fn, device, vkCmdPushConstants);
+    GIR_VK_DEVICE(fn, device, vkCmdDispatch);
+    GIR_VK_DEVICE(fn, device, vkCmdDispatchIndirect);
     const GIR_BOOL is_complete =
         fn->vkDeviceWaitIdle && fn->vkCreateSemaphore && fn->vkDestroySemaphore &&
         fn->vkWaitSemaphores && fn->vkQueueSubmit2 && fn->vkCreateCommandPool &&
@@ -74,10 +88,14 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
         return false;
     }
 
-    const GIR_BOOL has_pipelines = fn->vkCreateShaderModule && fn->vkDestroyShaderModule &&
-                                   fn->vkCreateDescriptorSetLayout &&
-                                   fn->vkDestroyDescriptorSetLayout && fn->vkCreatePipelineLayout &&
-                                   fn->vkDestroyPipelineLayout;
+    const GIR_BOOL has_pipelines =
+        fn->vkCreateShaderModule && fn->vkDestroyShaderModule && fn->vkCreateDescriptorSetLayout &&
+        fn->vkDestroyDescriptorSetLayout && fn->vkCreatePipelineLayout &&
+        fn->vkDestroyPipelineLayout && fn->vkCreateComputePipelines && fn->vkDestroyPipeline &&
+        fn->vkCreateDescriptorPool && fn->vkDestroyDescriptorPool && fn->vkResetDescriptorPool &&
+        fn->vkAllocateDescriptorSets && fn->vkUpdateDescriptorSets && fn->vkCreateImageView &&
+        fn->vkDestroyImageView && fn->vkCmdBindPipeline && fn->vkCmdBindDescriptorSets &&
+        fn->vkCmdPushConstants && fn->vkCmdDispatch && fn->vkCmdDispatchIndirect;
     if (!has_pipelines) {
         return false;
     }

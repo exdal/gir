@@ -15,7 +15,7 @@ gir_vulkan_vk_image(const GirImageView *view) {
     return (VkImage)(uintptr_t)view->image.external.handle;
 }
 
-static VkCommandBuffer
+VkCommandBuffer
 gir_vulkan_command_buffer(GirDriverFrame *frame, GirCommandList list) {
     return frame->lists.data[list].buffer;
 }
@@ -78,7 +78,57 @@ gir_vulkan_mip_extent(const GirImage *image, u32 level) {
     };
 }
 
-static void
+GirResult
+gir_vulkan_image_view(
+    GirDriverFrame *frame, const GirImageView *image, VkImageAspectFlags aspect, VkImageView *view
+) {
+    GirVulkanContext *context = frame->context;
+    const GirFormat format =
+        image->format != GIR_FORMAT_UNDEFINED ? image->format : image->image.format;
+    const u32 layers = gir_vulkan_view_layers(image);
+    GirVulkanView made = {
+        .image = gir_vulkan_vk_image(image),
+        .format = gir_vulkan_format(context, format),
+        .type = gir_vulkan_view_type(image->view_type, image->image.image_type, layers),
+        .range = {
+            .aspectMask = aspect,
+            .baseMipLevel = image->range.base_level,
+            .levelCount = gir_vulkan_view_levels(image),
+            .baseArrayLayer = image->range.base_layer,
+            .layerCount = layers,
+        },
+    };
+    for (u32 i = 0; i < frame->views.len; ++i) {
+        const GirVulkanView *cached = &frame->views.data[i];
+        if (cached->image == made.image && cached->format == made.format &&
+            cached->type == made.type &&
+            memcmp(&cached->range, &made.range, sizeof made.range) == 0) {
+            *view = cached->view;
+
+            return GIR_SUCCESS;
+        }
+    }
+
+    const VkImageViewCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = made.image,
+        .viewType = made.type,
+        .format = made.format,
+        .subresourceRange = made.range,
+    };
+    const VkResult result =
+        context->fn.vkCreateImageView(context->device, &info, GIR_NULLPTR, &made.view);
+    if (result != VK_SUCCESS) {
+        return gir_vulkan_result(result);
+    }
+
+    gir_array_push(frame->arena, &frame->views, made);
+    *view = made.view;
+
+    return GIR_SUCCESS;
+}
+
+void
 gir_vulkan_fail(GirDriverFrame *frame, GirResult result) {
     if (frame->result == GIR_SUCCESS) {
         frame->result = result;
@@ -97,6 +147,13 @@ gir_vulkan_frame_init(GirVulkanContext *context, GirDriverFrame *frame) {
 static void
 gir_vulkan_destroy_frame_resources(GirDriverFrame *frame, GIR_BOOL is_everything) {
     GirVulkanContext *context = frame->context;
+    for (u32 i = 0; i < frame->views.len; ++i) {
+        context->fn.vkDestroyImageView(context->device, frame->views.data[i].view, GIR_NULLPTR);
+    }
+
+    frame->views.data = GIR_NULLPTR;
+    frame->views.len = 0;
+    frame->views.cap = 0;
     for (u32 i = 0; i < frame->dropped_images.len; ++i) {
         gir_vulkan_destroy_resource(context, frame->dropped_images.data[i]);
     }
@@ -140,6 +197,7 @@ void
 gir_vulkan_frame_destroy(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
     gir_vulkan_destroy_frame_resources(frame, true);
+    gir_vulkan_destroy_descriptors(frame);
     for (u32 i = 0; i < frame->pools_len; ++i) {
         context->fn.vkDestroyCommandPool(context->device, frame->pools[i].pool, GIR_NULLPTR);
     }
@@ -198,6 +256,7 @@ gir_vulkan_begin_frame(void *user, GirDriverFrame **out) {
         frame->pools[i].used = 0;
     }
 
+    gir_vulkan_reset_descriptors(frame);
     arena_clear(frame->arena);
     frame->lists.data = GIR_NULLPTR;
     frame->lists.len = 0;
@@ -922,6 +981,22 @@ gir_vulkan_cmd_resolve_image(
     );
 }
 
+static void
+gir_vulkan_cmd_dispatch(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z) {
+    frame->context->fn.vkCmdDispatch(gir_vulkan_command_buffer(frame, list), x, y, z);
+}
+
+static void
+gir_vulkan_cmd_dispatch_indirect(
+    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset
+) {
+    frame->context->fn.vkCmdDispatchIndirect(
+        gir_vulkan_command_buffer(frame, list),
+        gir_vulkan_vk_buffer(buffer),
+        buffer->offset + offset
+    );
+}
+
 static u64
 gir_vulkan_buffer_address(GirDriverFrame *frame, const GirBuffer *buffer) {
     GirVulkanContext *context = frame->context;
@@ -1137,20 +1212,6 @@ gir_vulkan_unsupported_query_pool(
 }
 
 static void
-gir_vulkan_unsupported_local_size(
-    GirDriverFrame *frame, GirPipelineId pipeline, const GirSpecEntry *specialization,
-    u32 specialization_len, u32 size[3]
-) {
-    (void)pipeline;
-    (void)specialization;
-    (void)specialization_len;
-    size[0] = 1;
-    size[1] = 1;
-    size[2] = 1;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
 gir_vulkan_unsupported_rendering(
     GirDriverFrame *frame, GirCommandList list, const GirRenderingInfo *info
 ) {
@@ -1174,47 +1235,6 @@ gir_vulkan_unsupported_graphics_pipeline(
     (void)state;
 
     return GIR_ERROR_UNSUPPORTED;
-}
-
-static GirResult
-gir_vulkan_unsupported_pipeline(
-    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
-    const GirSpecEntry *specialization, u32 specialization_len
-) {
-    (void)frame;
-    (void)list;
-    (void)pipeline;
-    (void)specialization;
-    (void)specialization_len;
-
-    return GIR_ERROR_UNSUPPORTED;
-}
-
-static GirResult
-gir_vulkan_unsupported_descriptors(
-    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
-    const GirDriverDescriptor *descriptors, u32 descriptors_len
-) {
-    (void)frame;
-    (void)list;
-    (void)pipeline;
-    (void)descriptors;
-    (void)descriptors_len;
-
-    return GIR_ERROR_UNSUPPORTED;
-}
-
-static void
-gir_vulkan_unsupported_push_constants(
-    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline, u32 offset,
-    const void *data, u32 size
-) {
-    (void)list;
-    (void)pipeline;
-    (void)offset;
-    (void)data;
-    (void)size;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
 }
 
 static void
@@ -1321,16 +1341,6 @@ gir_vulkan_unsupported_mesh_indirect(
     gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
 }
 
-static void
-gir_vulkan_unsupported_dispatch_indirect(
-    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset
-) {
-    (void)list;
-    (void)buffer;
-    (void)offset;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
 static GirResult
 gir_vulkan_unsupported_build(
     GirDriverFrame *frame, GirCommandList list, const void *builds, u32 build_index,
@@ -1391,16 +1401,16 @@ gir_vulkan_driver_ops(GirDriver *driver) {
     driver->cmd_copy_image_to_buffer = gir_vulkan_cmd_copy_image_to_buffer;
     driver->cmd_copy_image = gir_vulkan_cmd_copy_image;
     driver->cmd_resolve_image = gir_vulkan_cmd_resolve_image;
-    driver->local_size = gir_vulkan_unsupported_local_size;
+    driver->local_size = gir_vulkan_local_size;
     driver->buffer_address = gir_vulkan_buffer_address;
     driver->cmd_begin_label = gir_vulkan_cmd_begin_label;
     driver->cmd_end_label = gir_vulkan_cmd_end_label;
     driver->cmd_begin_rendering = gir_vulkan_unsupported_rendering;
     driver->cmd_end_rendering = gir_vulkan_unsupported_list;
     driver->cmd_bind_graphics_pipeline = gir_vulkan_unsupported_graphics_pipeline;
-    driver->cmd_bind_pipeline = gir_vulkan_unsupported_pipeline;
-    driver->cmd_set_descriptors = gir_vulkan_unsupported_descriptors;
-    driver->cmd_push_constants = gir_vulkan_unsupported_push_constants;
+    driver->cmd_bind_pipeline = gir_vulkan_cmd_bind_pipeline;
+    driver->cmd_set_descriptors = gir_vulkan_cmd_set_descriptors;
+    driver->cmd_push_constants = gir_vulkan_cmd_push_constants;
     driver->cmd_set_viewports = gir_vulkan_unsupported_viewports;
     driver->cmd_set_scissors = gir_vulkan_unsupported_scissors;
     driver->cmd_bind_vertex_buffers = gir_vulkan_unsupported_vertex_buffers;
@@ -1410,8 +1420,8 @@ gir_vulkan_driver_ops(GirDriver *driver) {
     driver->cmd_draw_indirect = gir_vulkan_unsupported_draw_indirect;
     driver->cmd_draw_mesh_tasks = gir_vulkan_unsupported_groups;
     driver->cmd_draw_mesh_tasks_indirect = gir_vulkan_unsupported_mesh_indirect;
-    driver->cmd_dispatch = gir_vulkan_unsupported_groups;
-    driver->cmd_dispatch_indirect = gir_vulkan_unsupported_dispatch_indirect;
+    driver->cmd_dispatch = gir_vulkan_cmd_dispatch;
+    driver->cmd_dispatch_indirect = gir_vulkan_cmd_dispatch_indirect;
     driver->cmd_trace_rays = gir_vulkan_unsupported_groups;
     driver->cmd_build_acceleration_structure = gir_vulkan_unsupported_build;
     driver->cmd_write_acceleration_structure_properties = gir_vulkan_unsupported_properties;

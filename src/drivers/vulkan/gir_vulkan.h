@@ -61,6 +61,20 @@ struct GirVulkanFunctions {
     PFN_vkDestroyDescriptorSetLayout vkDestroyDescriptorSetLayout;
     PFN_vkCreatePipelineLayout vkCreatePipelineLayout;
     PFN_vkDestroyPipelineLayout vkDestroyPipelineLayout;
+    PFN_vkCreateComputePipelines vkCreateComputePipelines;
+    PFN_vkDestroyPipeline vkDestroyPipeline;
+    PFN_vkCreateDescriptorPool vkCreateDescriptorPool;
+    PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool;
+    PFN_vkResetDescriptorPool vkResetDescriptorPool;
+    PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets;
+    PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets;
+    PFN_vkCreateImageView vkCreateImageView;
+    PFN_vkDestroyImageView vkDestroyImageView;
+    PFN_vkCmdBindPipeline vkCmdBindPipeline;
+    PFN_vkCmdBindDescriptorSets vkCmdBindDescriptorSets;
+    PFN_vkCmdPushConstants vkCmdPushConstants;
+    PFN_vkCmdDispatch vkCmdDispatch;
+    PFN_vkCmdDispatchIndirect vkCmdDispatchIndirect;
 
     // null without GIR_VULKAN_FEATURE_DEBUG_UTILS
     PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
@@ -159,6 +173,15 @@ struct GirVulkanCachedImage {
     GIR_BOOL is_used;
 };
 
+typedef struct GirVulkanView GirVulkanView;
+struct GirVulkanView {
+    VkImage image;
+    VkFormat format;
+    VkImageViewType type;
+    VkImageSubresourceRange range;
+    VkImageView view;
+};
+
 struct GirDriverFrame {
     GirVulkanContext *context;
     // cleared when the frame is begun again
@@ -175,6 +198,12 @@ struct GirDriverFrame {
     GIR_ARRAY(GirVulkanCachedImage) images;
     // images too unusual to cache, destroyed when the frame is reused
     GIR_ARRAY(GirVulkanResource *) dropped_images;
+    // made while recording, destroyed when the frame is reused
+    GIR_ARRAY(GirVulkanView) views;
+    // reset when the frame is reused, sets come from the one at descriptor_pool and those before it
+    // are full
+    GIR_ARRAY(VkDescriptorPool) descriptor_pools;
+    u32 descriptor_pool;
     // set by commands that cannot report an error themselves
     GirResult result;
     GIR_BOOL is_recording;
@@ -185,6 +214,14 @@ struct GirVulkanShader {
     VkShaderModule module;
     VkShaderStageFlagBits stage;
     const char *entry_point;
+};
+
+// A VkPipeline made from a GirVulkanPipeline for one specialization.
+typedef struct GirVulkanVariant GirVulkanVariant;
+struct GirVulkanVariant {
+    u32 specialization_len;
+    GirSpecEntry *specialization;
+    VkPipeline pipeline;
 };
 
 // A pipeline as create_pipeline made it. Its VkPipelines are made when a pass binds it.
@@ -216,6 +253,7 @@ struct GirVulkanPipeline {
     u32 local_size[3];
     u32 local_size_spec_mask;
     u32 local_size_spec_ids[3];
+    GIR_ARRAY(GirVulkanVariant) variants;
 };
 
 struct GirVulkanContext {
@@ -263,6 +301,8 @@ VkPipelineStageFlags2 gir_vulkan_stages(GirAccess access);
 VkAccessFlags2 gir_vulkan_access(GirAccess access);
 VkShaderStageFlags gir_vulkan_shader_stages(GirShaderStage stages);
 VkDescriptorType gir_vulkan_descriptor_type(GirDescriptorType type);
+VkImageViewType
+gir_vulkan_view_type(GirImageViewType type, GirImageType image_type, u32 layer_count);
 
 GirResult gir_vulkan_result(VkResult result);
 void gir_vulkan_name(GirVulkanContext *context, VkObjectType type, u64 handle, const char *name);
@@ -271,6 +311,32 @@ void gir_vulkan_name(GirVulkanContext *context, VkObjectType type, u64 handle, c
 GirVulkanPipeline *gir_vulkan_pipeline(const GirVulkanContext *context, GirPipelineId id);
 void gir_vulkan_pipeline_ops(GirVulkanContext *context, GirDriver *driver);
 void gir_vulkan_destroy_pipelines(GirVulkanContext *context);
+GirResult gir_vulkan_cmd_bind_pipeline(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+    const GirSpecEntry *specialization, u32 specialization_len
+);
+void gir_vulkan_cmd_push_constants(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline, u32 offset,
+    const void *data, u32 size
+);
+void gir_vulkan_local_size(
+    GirDriverFrame *frame, GirPipelineId pipeline, const GirSpecEntry *specialization,
+    u32 specialization_len, u32 size[3]
+);
+
+GirResult gir_vulkan_cmd_set_descriptors(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+    const GirDriverDescriptor *descriptors, u32 descriptors_len
+);
+void gir_vulkan_reset_descriptors(GirDriverFrame *frame);
+void gir_vulkan_destroy_descriptors(GirDriverFrame *frame);
+
+VkCommandBuffer gir_vulkan_command_buffer(GirDriverFrame *frame, GirCommandList list);
+void gir_vulkan_fail(GirDriverFrame *frame, GirResult result);
+// A view of image for this frame, of aspect within the image's own aspects.
+GirResult gir_vulkan_image_view(
+    GirDriverFrame *frame, const GirImageView *image, VkImageAspectFlags aspect, VkImageView *view
+);
 
 GirVulkanResource *gir_vulkan_new_resource(GirVulkanContext *context);
 void gir_vulkan_release_resource(GirVulkanContext *context, GirVulkanResource *resource);

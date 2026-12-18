@@ -397,3 +397,26 @@ gir_vulkan_descriptor_type(GirDescriptorType type) {
 
     return VK_DESCRIPTOR_TYPE_MAX_ENUM;
 }
+
+VkImageViewType
+gir_vulkan_view_type(GirImageViewType type, GirImageType image_type, u32 layer_count) {
+    switch (type) {
+    case GIR_IMAGE_VIEW_TYPE_1D: return VK_IMAGE_VIEW_TYPE_1D;
+    case GIR_IMAGE_VIEW_TYPE_2D: return VK_IMAGE_VIEW_TYPE_2D;
+    case GIR_IMAGE_VIEW_TYPE_3D: return VK_IMAGE_VIEW_TYPE_3D;
+    case GIR_IMAGE_VIEW_TYPE_CUBE: return VK_IMAGE_VIEW_TYPE_CUBE;
+    case GIR_IMAGE_VIEW_TYPE_1D_ARRAY: return VK_IMAGE_VIEW_TYPE_1D_ARRAY;
+    case GIR_IMAGE_VIEW_TYPE_2D_ARRAY: return VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    case GIR_IMAGE_VIEW_TYPE_CUBE_ARRAY: return VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+    case GIR_IMAGE_VIEW_TYPE_AUTO: break;
+    }
+
+    switch (image_type) {
+    case GIR_IMAGE_TYPE_1D:
+        return layer_count > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D;
+    case GIR_IMAGE_TYPE_3D: return VK_IMAGE_VIEW_TYPE_3D;
+    case GIR_IMAGE_TYPE_2D: break;
+    }
+
+    return layer_count > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+}

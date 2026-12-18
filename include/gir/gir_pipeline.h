@@ -99,7 +99,8 @@ struct GirPipelineInfo {
     const char *name;
     u32 shaders_len;
     const GirShaderInfo *shaders;
-    // the driver fills in access from usage and stages
+    // The driver fills in access from usage and stages. Outside the bindless set a binding holds
+    // one descriptor, as a module writes one per binding.
     u32 bindings_len;
     const GirDescriptorBinding *bindings;
     // bytes, seen by every stage of the pipeline
