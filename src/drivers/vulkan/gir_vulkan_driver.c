@@ -1,0 +1,1419 @@
+#include "drivers/vulkan/gir_vulkan.h"
+
+#include <stdint.h>
+#include <string.h>
+
+#define GIR_VULKAN_UPDATE_CHUNK 65536
+
+static VkBuffer
+gir_vulkan_vk_buffer(const GirBuffer *buffer) {
+    return (VkBuffer)(uintptr_t)buffer->external.handle;
+}
+
+static VkImage
+gir_vulkan_vk_image(const GirImageView *view) {
+    return (VkImage)(uintptr_t)view->image.external.handle;
+}
+
+static VkCommandBuffer
+gir_vulkan_command_buffer(GirDriverFrame *frame, GirCommandList list) {
+    return frame->lists.data[list].buffer;
+}
+
+static u32
+gir_vulkan_remaining(u32 count, u32 total, u32 base) {
+    if (count != GIR_REMAINING) {
+        return count;
+    }
+
+    return total > base ? total - base : 0;
+}
+
+static u32
+gir_vulkan_view_levels(const GirImageView *view) {
+    return gir_vulkan_remaining(
+        view->range.level_count,
+        view->image.base_level + view->image.level_count,
+        view->range.base_level
+    );
+}
+
+static u32
+gir_vulkan_view_layers(const GirImageView *view) {
+    return gir_vulkan_remaining(
+        view->range.layer_count,
+        view->image.base_layer + view->image.layer_count,
+        view->range.base_layer
+    );
+}
+
+static VkImageSubresourceRange
+gir_vulkan_view_range(const GirImageView *view) {
+    return (VkImageSubresourceRange){
+        .aspectMask = gir_vulkan_aspect(view->image.format),
+        .baseMipLevel = view->range.base_level,
+        .levelCount = view->range.level_count,
+        .baseArrayLayer = view->range.base_layer,
+        .layerCount = view->range.layer_count,
+    };
+}
+
+static VkImageSubresourceLayers
+gir_vulkan_view_layers_at(const GirImageView *view, u32 level, u32 layer, u32 layer_count) {
+    return (VkImageSubresourceLayers){
+        .aspectMask = gir_vulkan_aspect(view->image.format),
+        .mipLevel = view->range.base_level + level,
+        .baseArrayLayer = view->range.base_layer + layer,
+        .layerCount = layer_count == GIR_REMAINING ? gir_vulkan_view_layers(view) - layer
+                                                   : layer_count,
+    };
+}
+
+static VkExtent3D
+gir_vulkan_mip_extent(const GirImage *image, u32 level) {
+    return (VkExtent3D){
+        GIR_MAX(image->extent.width >> level, 1),
+        GIR_MAX(image->extent.height >> level, 1),
+        GIR_MAX(image->extent.depth >> level, 1),
+    };
+}
+
+static void
+gir_vulkan_fail(GirDriverFrame *frame, GirResult result) {
+    if (frame->result == GIR_SUCCESS) {
+        frame->result = result;
+    }
+}
+
+void
+gir_vulkan_frame_init(GirVulkanContext *context, GirDriverFrame *frame) {
+    *frame = (GirDriverFrame){
+        .context = context,
+        .arena = ARENA_ALLOC(),
+        .cache_arena = ARENA_ALLOC(),
+    };
+}
+
+static void
+gir_vulkan_destroy_frame_resources(GirDriverFrame *frame, GIR_BOOL is_everything) {
+    GirVulkanContext *context = frame->context;
+    for (u32 i = 0; i < frame->dropped_images.len; ++i) {
+        gir_vulkan_destroy_resource(context, frame->dropped_images.data[i]);
+    }
+
+    frame->dropped_images.data = GIR_NULLPTR;
+    frame->dropped_images.len = 0;
+    frame->dropped_images.cap = 0;
+
+    u32 kept = 0;
+    for (u32 i = 0; i < frame->segments.len; ++i) {
+        GirVulkanSegment *segment = &frame->segments.data[i];
+        const GIR_BOOL is_idle = segment->last_use + GIR_VULKAN_IDLE_FRAMES < frame->index;
+        if (is_everything || is_idle) {
+            gir_virtual_block_free(segment->linear);
+            gir_vulkan_destroy_resource(context, segment->resource);
+            continue;
+        }
+
+        gir_virtual_block_clear(segment->linear);
+        frame->segments.data[kept++] = *segment;
+    }
+
+    frame->segments.len = kept;
+    kept = 0;
+    for (u32 i = 0; i < frame->images.len; ++i) {
+        GirVulkanCachedImage *image = &frame->images.data[i];
+        const GIR_BOOL is_idle = image->last_use + GIR_VULKAN_IDLE_FRAMES < frame->index;
+        if (is_everything || is_idle) {
+            gir_vulkan_destroy_resource(context, image->resource);
+            continue;
+        }
+
+        image->is_used = false;
+        frame->images.data[kept++] = *image;
+    }
+
+    frame->images.len = kept;
+}
+
+void
+gir_vulkan_frame_destroy(GirDriverFrame *frame) {
+    GirVulkanContext *context = frame->context;
+    gir_vulkan_destroy_frame_resources(frame, true);
+    for (u32 i = 0; i < frame->pools_len; ++i) {
+        context->fn.vkDestroyCommandPool(context->device, frame->pools[i].pool, GIR_NULLPTR);
+    }
+
+    arena_release(frame->arena);
+    arena_release(frame->cache_arena);
+}
+
+static GirResult
+gir_vulkan_wait_reached(GirDriverFrame *frame) {
+    GirVulkanContext *context = frame->context;
+    VkSemaphore semaphores[GIR_VULKAN_QUEUES];
+    uint64_t values[GIR_VULKAN_QUEUES];
+    u32 len = 0;
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        if (frame->reached[i] != 0) {
+            semaphores[len] = context->queues[i].timeline;
+            values[len] = frame->reached[i];
+            ++len;
+        }
+    }
+
+    if (len == 0) {
+        return GIR_SUCCESS;
+    }
+
+    const VkSemaphoreWaitInfo info = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+        .semaphoreCount = len,
+        .pSemaphores = semaphores,
+        .pValues = values,
+    };
+    const VkResult result = context->fn.vkWaitSemaphores(context->device, &info, UINT64_MAX);
+    switch (result) {
+    case VK_SUCCESS: return GIR_SUCCESS;
+    case VK_ERROR_DEVICE_LOST: return GIR_ERROR_DEVICE_LOST;
+    default:;
+    }
+
+    return GIR_ERROR_DRIVER;
+}
+
+static GirResult
+gir_vulkan_begin_frame(void *user, GirDriverFrame **out) {
+    GirVulkanContext *context = user;
+    GirDriverFrame *frame = &context->frames[context->frame_counter % context->frames_len];
+    const GirResult waited = gir_vulkan_wait_reached(frame);
+    if (waited != GIR_SUCCESS) {
+        return waited;
+    }
+
+    frame->index = context->frame_counter++;
+    gir_vulkan_destroy_frame_resources(frame, false);
+    for (u32 i = 0; i < frame->pools_len; ++i) {
+        context->fn.vkResetCommandPool(context->device, frame->pools[i].pool, 0);
+        frame->pools[i].used = 0;
+    }
+
+    arena_clear(frame->arena);
+    frame->lists.data = GIR_NULLPTR;
+    frame->lists.len = 0;
+    frame->lists.cap = 0;
+    frame->result = GIR_SUCCESS;
+    frame->is_recording = true;
+    *out = frame;
+
+    return GIR_SUCCESS;
+}
+
+static u64
+gir_vulkan_transient_alignment(const GirVulkanContext *context, u64 alignment) {
+    const VkPhysicalDeviceLimits *limits = &context->limits;
+    u64 result = GIR_MAX(alignment, 4);
+    result = GIR_MAX(result, limits->minStorageBufferOffsetAlignment);
+    result = GIR_MAX(result, limits->minUniformBufferOffsetAlignment);
+    result = GIR_MAX(result, limits->minTexelBufferOffsetAlignment);
+    result = GIR_MAX(result, context->scratch_alignment);
+
+    return result;
+}
+
+static GirResult
+gir_vulkan_new_segment(GirDriverFrame *frame, GirMemoryLocation location, u64 size) {
+    GirVulkanContext *context = frame->context;
+    const GirBufferUsage every_usage =
+        GIR_BUFFER_USAGE_TRANSFER_SRC | GIR_BUFFER_USAGE_TRANSFER_DST | GIR_BUFFER_USAGE_UNIFORM |
+        GIR_BUFFER_USAGE_STORAGE | GIR_BUFFER_USAGE_UNIFORM_TEXEL |
+        GIR_BUFFER_USAGE_STORAGE_TEXEL | GIR_BUFFER_USAGE_INDEX | GIR_BUFFER_USAGE_VERTEX |
+        GIR_BUFFER_USAGE_INDIRECT;
+    GirVulkanResource *resource;
+    const GirResult result = gir_vulkan_create_buffer_resource(
+        context,
+        size,
+        gir_vulkan_buffer_usage(context, every_usage),
+        location,
+        "gir transient buffers",
+        &resource
+    );
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    const GirVulkanSegment segment = {
+        .resource = resource,
+        .linear = gir_virtual_block_new(size, GIR_VIRTUAL_ALGORITHM_LINEAR),
+        .location = location,
+        .last_use = frame->index,
+    };
+    gir_array_push(frame->cache_arena, &frame->segments, segment);
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_vulkan_create_transient_buffer(
+    GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer
+) {
+    const GirMemoryLocation location =
+        info->location == GIR_MEMORY_LOCATION_UNKNOWN ? GIR_MEMORY_LOCATION_GPU_ONLY
+                                                      : info->location;
+    const GirVirtualAllocationInfo request = {
+        .size = GIR_MAX(info->size, 1),
+        .alignment = gir_vulkan_transient_alignment(frame->context, info->alignment),
+    };
+    for (u32 pass = 0; pass < 2; ++pass) {
+        for (u32 i = 0; i < frame->segments.len; ++i) {
+            GirVulkanSegment *segment = &frame->segments.data[i];
+            GirVirtualAllocation allocation;
+            u64 offset;
+            const GIR_BOOL is_placed =
+                segment->location == location &&
+                gir_virtual_allocate(segment->linear, &request, &allocation, &offset);
+            if (!is_placed) {
+                continue;
+            }
+
+            segment->last_use = frame->index;
+            *buffer = (GirBuffer){
+                .external = {
+                    .handle = (u64)(uintptr_t)segment->resource->buffer,
+                    .driver_data = (u64)(uintptr_t)segment->resource,
+                },
+                .offset = offset,
+                .size = info->size,
+            };
+
+            return GIR_SUCCESS;
+        }
+
+        if (pass == 0) {
+            const u64 size = GIR_MAX(
+                GIR_VULKAN_SEGMENT_SIZE,
+                GIR_ALIGN_UP(request.size, GIR_VULKAN_SEGMENT_SIZE)
+            );
+            const GirResult result = gir_vulkan_new_segment(frame, location, size);
+            if (result != GIR_SUCCESS) {
+                return result;
+            }
+        }
+    }
+
+    return GIR_ERROR_OUT_OF_MEMORY;
+}
+
+static GirResult
+gir_vulkan_frame_create_buffer(
+    GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer
+) {
+    return gir_vulkan_create_transient_buffer(frame, info, buffer);
+}
+
+static GIR_BOOL
+gir_vulkan_image_key(const GirImageInfo *info, GirVulkanImageKey *key) {
+    if (info->view_formats_len > GIR_VULKAN_VIEW_FORMATS) {
+        return false;
+    }
+
+    *key = (GirVulkanImageKey){
+        .extent = info->extent,
+        .format = info->format,
+        .usage = info->usage,
+        .image_type = info->image_type,
+        .flags = info->flags,
+        .mip_levels = info->mip_levels,
+        .array_layers = info->array_layers,
+        .samples = info->samples,
+        .location = info->location,
+        .view_formats_len = info->view_formats_len,
+        .is_concurrent = info->is_concurrent,
+    };
+    for (u32 i = 0; i < info->view_formats_len; ++i) {
+        key->view_formats[i] = info->view_formats[i];
+    }
+
+    return true;
+}
+
+static GIR_BOOL
+gir_vulkan_image_key_equal(const GirVulkanImageKey *a, const GirVulkanImageKey *b) {
+    if (a->extent.width != b->extent.width || a->extent.height != b->extent.height ||
+        a->extent.depth != b->extent.depth || a->format != b->format || a->usage != b->usage ||
+        a->image_type != b->image_type || a->flags != b->flags ||
+        a->mip_levels != b->mip_levels || a->array_layers != b->array_layers ||
+        a->samples != b->samples || a->location != b->location ||
+        a->view_formats_len != b->view_formats_len || a->is_concurrent != b->is_concurrent) {
+        return false;
+    }
+
+    for (u32 i = 0; i < a->view_formats_len; ++i) {
+        if (a->view_formats[i] != b->view_formats[i]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static void
+gir_vulkan_set_image(GirImage *image, const GirVulkanResource *resource) {
+    image->external.handle = (u64)(uintptr_t)resource->image;
+    image->external.driver_data = (u64)(uintptr_t)resource;
+}
+
+static GirResult
+gir_vulkan_frame_create_image(GirDriverFrame *frame, const GirImageInfo *info, GirImage *image) {
+    GirVulkanImageKey key;
+    const GIR_BOOL is_cacheable = gir_vulkan_image_key(info, &key);
+    if (is_cacheable) {
+        for (u32 i = 0; i < frame->images.len; ++i) {
+            GirVulkanCachedImage *cached = &frame->images.data[i];
+            if (!cached->is_used && gir_vulkan_image_key_equal(&cached->key, &key)) {
+                cached->is_used = true;
+                cached->last_use = frame->index;
+                gir_vulkan_set_image(image, cached->resource);
+
+                return GIR_SUCCESS;
+            }
+        }
+    }
+
+    GirVulkanResource *resource;
+    const GirResult result = gir_vulkan_create_image_resource(frame->context, info, &resource);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    if (is_cacheable) {
+        const GirVulkanCachedImage cached = {
+            .key = key,
+            .resource = resource,
+            .last_use = frame->index,
+            .is_used = true,
+        };
+        gir_array_push(frame->cache_arena, &frame->images, cached);
+    } else {
+        gir_array_push(frame->arena, &frame->dropped_images, resource);
+    }
+
+    gir_vulkan_set_image(image, resource);
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_vulkan_command_pool(GirDriverFrame *frame, u32 family, GirVulkanCommandPool **out) {
+    for (u32 i = 0; i < frame->pools_len; ++i) {
+        if (frame->pools[i].family == family) {
+            *out = &frame->pools[i];
+            return GIR_SUCCESS;
+        }
+    }
+
+    GirVulkanContext *context = frame->context;
+    const VkCommandPoolCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+        .queueFamilyIndex = family,
+    };
+    GirVulkanCommandPool *pool = &frame->pools[frame->pools_len];
+    *pool = (GirVulkanCommandPool){.family = family};
+    if (context->fn.vkCreateCommandPool(context->device, &info, GIR_NULLPTR, &pool->pool) !=
+        VK_SUCCESS) {
+        return GIR_ERROR_DRIVER;
+    }
+
+    ++frame->pools_len;
+    *out = pool;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_vulkan_begin_commands(GirDriverFrame *frame, GirDomainFlag domain, GirCommandList *list) {
+    GirVulkanContext *context = frame->context;
+    const u32 queue = context->domain_queues[gir_vulkan_domain_index(domain)];
+    GirVulkanCommandPool *pool;
+    GirResult result = gir_vulkan_command_pool(frame, context->queues[queue].family, &pool);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    if (pool->used == pool->buffers.len) {
+        const VkCommandBufferAllocateInfo info = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = pool->pool,
+            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1,
+        };
+        VkCommandBuffer buffer;
+        if (context->fn.vkAllocateCommandBuffers(context->device, &info, &buffer) != VK_SUCCESS) {
+            return GIR_ERROR_DRIVER;
+        }
+
+        gir_array_push(frame->cache_arena, &pool->buffers, buffer);
+    }
+
+    const VkCommandBuffer buffer = pool->buffers.data[pool->used++];
+    const VkCommandBufferBeginInfo begin = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    if (context->fn.vkBeginCommandBuffer(buffer, &begin) != VK_SUCCESS) {
+        return GIR_ERROR_DRIVER;
+    }
+
+    const GirVulkanList recorded = {.buffer = buffer, .queue = queue, .domain = domain};
+    *list = frame->lists.len;
+    gir_array_push(frame->arena, &frame->lists, recorded);
+
+    return GIR_SUCCESS;
+}
+
+static u32
+gir_vulkan_owner_family(GirVulkanContext *context, GirDomainFlag owner) {
+    return gir_vulkan_domain_queue(context, owner)->family;
+}
+
+typedef struct GirVulkanBarriers GirVulkanBarriers;
+struct GirVulkanBarriers {
+    VkCommandBuffer command_buffer;
+    GirVulkanContext *context;
+    VkMemoryBarrier2 memory;
+    VkBufferMemoryBarrier2 *buffers;
+    u32 buffers_len;
+    VkImageMemoryBarrier2 *images;
+    u32 images_len;
+};
+
+static void
+gir_vulkan_flush_barriers(GirVulkanBarriers *barriers) {
+    const GIR_BOOL is_memory = barriers->memory.srcStageMask != VK_PIPELINE_STAGE_2_NONE ||
+                               barriers->memory.dstStageMask != VK_PIPELINE_STAGE_2_NONE;
+    if (!is_memory && barriers->buffers_len == 0 && barriers->images_len == 0) {
+        return;
+    }
+
+    const VkDependencyInfo info = {
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .memoryBarrierCount = is_memory ? 1 : 0,
+        .pMemoryBarriers = &barriers->memory,
+        .bufferMemoryBarrierCount = barriers->buffers_len,
+        .pBufferMemoryBarriers = barriers->buffers,
+        .imageMemoryBarrierCount = barriers->images_len,
+        .pImageMemoryBarriers = barriers->images,
+    };
+    barriers->context->fn.vkCmdPipelineBarrier2(barriers->command_buffer, &info);
+    barriers->memory.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+    barriers->memory.srcAccessMask = VK_ACCESS_2_NONE;
+    barriers->memory.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+    barriers->memory.dstAccessMask = VK_ACCESS_2_NONE;
+    barriers->buffers_len = 0;
+    barriers->images_len = 0;
+}
+
+static GIR_BOOL
+gir_vulkan_ranges_overlap(const VkImageSubresourceRange *a, const VkImageSubresourceRange *b) {
+    const u64 a_levels = a->levelCount == VK_REMAINING_MIP_LEVELS ? UINT32_MAX : a->levelCount;
+    const u64 b_levels = b->levelCount == VK_REMAINING_MIP_LEVELS ? UINT32_MAX : b->levelCount;
+    const u64 a_layers =
+        a->layerCount == VK_REMAINING_ARRAY_LAYERS ? UINT32_MAX : a->layerCount;
+    const u64 b_layers =
+        b->layerCount == VK_REMAINING_ARRAY_LAYERS ? UINT32_MAX : b->layerCount;
+
+    return (a->aspectMask & b->aspectMask) != 0 &&
+           (u64)a->baseMipLevel < (u64)b->baseMipLevel + b_levels &&
+           (u64)b->baseMipLevel < (u64)a->baseMipLevel + a_levels &&
+           (u64)a->baseArrayLayer < (u64)b->baseArrayLayer + b_layers &&
+           (u64)b->baseArrayLayer < (u64)a->baseArrayLayer + a_layers;
+}
+
+// An ownership transfer between queues of one family is no transfer: the release is dropped and
+// the acquire is an ordinary barrier after the queue wait.
+static void
+gir_vulkan_add_barrier(
+    GirVulkanBarriers *barriers, const GirVulkanList *list, const GirDriverBarrier *barrier
+) {
+    GirVulkanContext *context = barriers->context;
+    const GIR_BOOL is_owned =
+        barrier->src_owner != GIR_DOMAIN_NONE && barrier->dst_owner != GIR_DOMAIN_NONE;
+    u32 src_family = VK_QUEUE_FAMILY_IGNORED;
+    u32 dst_family = VK_QUEUE_FAMILY_IGNORED;
+    GIR_BOOL is_release = false;
+    GIR_BOOL is_acquire = false;
+    if (is_owned) {
+        src_family = gir_vulkan_owner_family(context, barrier->src_owner);
+        dst_family = gir_vulkan_owner_family(context, barrier->dst_owner);
+        is_release = list->domain == barrier->src_owner;
+        if (src_family == dst_family) {
+            if (is_release) {
+                return;
+            }
+
+            src_family = VK_QUEUE_FAMILY_IGNORED;
+            dst_family = VK_QUEUE_FAMILY_IGNORED;
+        } else {
+            is_acquire = !is_release;
+        }
+    }
+
+    VkPipelineStageFlags2 src_stages = gir_vulkan_stages(barrier->src_access);
+    VkAccessFlags2 src_access = gir_vulkan_access(barrier->src_access);
+    VkPipelineStageFlags2 dst_stages = gir_vulkan_stages(barrier->dst_access);
+    VkAccessFlags2 dst_access = gir_vulkan_access(barrier->dst_access);
+    if (is_release) {
+        dst_stages = VK_PIPELINE_STAGE_2_NONE;
+        dst_access = VK_ACCESS_2_NONE;
+    }
+
+    if (is_acquire) {
+        src_access = VK_ACCESS_2_NONE;
+    }
+
+    const GIR_BOOL is_transfer = src_family != dst_family;
+    switch (barrier->target) {
+    case GIR_BARRIER_TARGET_MEMORY: {
+        barriers->memory.srcStageMask |= src_stages;
+        barriers->memory.srcAccessMask |= src_access;
+        barriers->memory.dstStageMask |= dst_stages;
+        barriers->memory.dstAccessMask |= dst_access;
+    } break;
+    case GIR_BARRIER_TARGET_BUFFER: {
+        if (!is_transfer) {
+            barriers->memory.srcStageMask |= src_stages;
+            barriers->memory.srcAccessMask |= src_access;
+            barriers->memory.dstStageMask |= dst_stages;
+            barriers->memory.dstAccessMask |= dst_access;
+            break;
+        }
+
+        barriers->buffers[barriers->buffers_len++] = (VkBufferMemoryBarrier2){
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+            .srcStageMask = src_stages,
+            .srcAccessMask = src_access,
+            .dstStageMask = dst_stages,
+            .dstAccessMask = dst_access,
+            .srcQueueFamilyIndex = src_family,
+            .dstQueueFamilyIndex = dst_family,
+            .buffer = gir_vulkan_vk_buffer(&barrier->buffer),
+            .offset = barrier->buffer.offset,
+            .size = barrier->buffer.size ? barrier->buffer.size : VK_WHOLE_SIZE,
+        };
+    } break;
+    case GIR_BARRIER_TARGET_IMAGE: {
+        const VkImageLayout old_layout = barrier->is_discard
+                                             ? VK_IMAGE_LAYOUT_UNDEFINED
+                                             : gir_vulkan_layout(barrier->src_access);
+        VkImageLayout new_layout = gir_vulkan_layout(barrier->dst_access);
+        if (new_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            new_layout = old_layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL
+                                                                 : old_layout;
+        }
+
+        const VkImageMemoryBarrier2 image = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = src_stages,
+            .srcAccessMask = src_access,
+            .dstStageMask = dst_stages,
+            .dstAccessMask = dst_access,
+            .oldLayout = old_layout,
+            .newLayout = new_layout,
+            .srcQueueFamilyIndex = src_family,
+            .dstQueueFamilyIndex = dst_family,
+            .image = gir_vulkan_vk_image(&barrier->image),
+            .subresourceRange = gir_vulkan_view_range(&barrier->image),
+        };
+
+        // overlapping transitions are ordered by separate calls
+        for (u32 i = 0; i < barriers->images_len; ++i) {
+            const VkImageMemoryBarrier2 *held = &barriers->images[i];
+            if (held->image == image.image &&
+                gir_vulkan_ranges_overlap(&held->subresourceRange, &image.subresourceRange)) {
+                gir_vulkan_flush_barriers(barriers);
+                break;
+            }
+        }
+
+        barriers->images[barriers->images_len++] = image;
+    } break;
+    }
+}
+
+static void
+gir_vulkan_cmd_barriers(
+    GirDriverFrame *frame, GirCommandList list, const GirDriverBarrier *barriers,
+    u32 barriers_len
+) {
+    Temp scratch = temp_begin(frame->arena);
+    GirVulkanBarriers batch = {
+        .command_buffer = gir_vulkan_command_buffer(frame, list),
+        .context = frame->context,
+        .memory = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2},
+        .buffers = push_array(scratch.arena, VkBufferMemoryBarrier2, barriers_len),
+        .images = push_array(scratch.arena, VkImageMemoryBarrier2, barriers_len),
+    };
+    const GirVulkanList *recorded = &frame->lists.data[list];
+    for (u32 i = 0; i < barriers_len; ++i) {
+        gir_vulkan_add_barrier(&batch, recorded, &barriers[i]);
+    }
+
+    gir_vulkan_flush_barriers(&batch);
+    temp_end(scratch);
+}
+
+static void
+gir_vulkan_cmd_clear_image(
+    GirDriverFrame *frame, GirCommandList list, const GirImageView *image,
+    const GirClearValue *value
+) {
+    GirVulkanContext *context = frame->context;
+    const VkImageSubresourceRange range = gir_vulkan_view_range(image);
+    const VkCommandBuffer command_buffer = gir_vulkan_command_buffer(frame, list);
+    if (range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
+        VkClearColorValue color;
+        memcpy(&color, value->color_u32, sizeof color);
+        context->fn.vkCmdClearColorImage(
+            command_buffer,
+            gir_vulkan_vk_image(image),
+            VK_IMAGE_LAYOUT_GENERAL,
+            &color,
+            1,
+            &range
+        );
+        return;
+    }
+
+    const VkClearDepthStencilValue depth = {
+        .depth = value->depth_stencil.depth,
+        .stencil = value->depth_stencil.stencil,
+    };
+    context->fn.vkCmdClearDepthStencilImage(
+        command_buffer,
+        gir_vulkan_vk_image(image),
+        VK_IMAGE_LAYOUT_GENERAL,
+        &depth,
+        1,
+        &range
+    );
+}
+
+static VkOffset3D
+gir_vulkan_extent_offset(VkExtent3D extent) {
+    return (VkOffset3D){(i32)extent.width, (i32)extent.height, (i32)extent.depth};
+}
+
+static void
+gir_vulkan_cmd_blit_image(
+    GirDriverFrame *frame, GirCommandList list, const GirImageView *src, const GirImageView *dst,
+    GirFilter filter
+) {
+    Temp scratch = temp_begin(frame->arena);
+    const u32 levels = GIR_MIN(gir_vulkan_view_levels(src), gir_vulkan_view_levels(dst));
+    const u32 layers = GIR_MIN(gir_vulkan_view_layers(src), gir_vulkan_view_layers(dst));
+    VkImageBlit *regions = push_array(scratch.arena, VkImageBlit, levels);
+    for (u32 level = 0; level < levels; ++level) {
+        const VkExtent3D src_extent =
+            gir_vulkan_mip_extent(&src->image, src->range.base_level + level);
+        const VkExtent3D dst_extent =
+            gir_vulkan_mip_extent(&dst->image, dst->range.base_level + level);
+        regions[level] = (VkImageBlit){
+            .srcSubresource = gir_vulkan_view_layers_at(src, level, 0, layers),
+            .srcOffsets = {{0, 0, 0}, gir_vulkan_extent_offset(src_extent)},
+            .dstSubresource = gir_vulkan_view_layers_at(dst, level, 0, layers),
+            .dstOffsets = {{0, 0, 0}, gir_vulkan_extent_offset(dst_extent)},
+        };
+    }
+
+    if (levels != 0) {
+        frame->context->fn.vkCmdBlitImage(
+            gir_vulkan_command_buffer(frame, list),
+            gir_vulkan_vk_image(src),
+            VK_IMAGE_LAYOUT_GENERAL,
+            gir_vulkan_vk_image(dst),
+            VK_IMAGE_LAYOUT_GENERAL,
+            levels,
+            regions,
+            filter == GIR_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST
+        );
+    }
+
+    temp_end(scratch);
+}
+
+static void
+gir_vulkan_cmd_copy_buffer(
+    GirDriverFrame *frame, GirCommandList list, const GirBuffer *src, const GirBuffer *dst,
+    const GirBufferCopy *region
+) {
+    const VkBufferCopy copy = {
+        .srcOffset = src->offset + region->src_offset,
+        .dstOffset = dst->offset + region->dst_offset,
+        .size = region->size,
+    };
+    frame->context->fn.vkCmdCopyBuffer(
+        gir_vulkan_command_buffer(frame, list),
+        gir_vulkan_vk_buffer(src),
+        gir_vulkan_vk_buffer(dst),
+        1,
+        &copy
+    );
+}
+
+static void
+gir_vulkan_cmd_fill_buffer(
+    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset, u64 size,
+    u32 data
+) {
+    frame->context->fn.vkCmdFillBuffer(
+        gir_vulkan_command_buffer(frame, list),
+        gir_vulkan_vk_buffer(buffer),
+        buffer->offset + offset,
+        size,
+        data
+    );
+}
+
+static void
+gir_vulkan_cmd_update_buffer(
+    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset,
+    const void *data, u32 size
+) {
+    const u8 *bytes = data;
+    for (u32 done = 0; done < size;) {
+        const u32 chunk = GIR_MIN(size - done, GIR_VULKAN_UPDATE_CHUNK);
+        frame->context->fn.vkCmdUpdateBuffer(
+            gir_vulkan_command_buffer(frame, list),
+            gir_vulkan_vk_buffer(buffer),
+            buffer->offset + offset + done,
+            chunk,
+            bytes + done
+        );
+        done += chunk;
+    }
+}
+
+static VkBufferImageCopy
+gir_vulkan_buffer_image_copy(
+    const GirBuffer *buffer, const GirImageView *image, const GirBufferImageCopy *region
+) {
+    VkImageSubresourceLayers layers =
+        gir_vulkan_view_layers_at(image, region->mip_level, region->base_layer, region->layer_count);
+    if (region->layer_count == 0) {
+        layers.layerCount = gir_vulkan_view_layers(image) - region->base_layer;
+    }
+
+    if (region->aspect != GIR_ASPECT_NONE) {
+        layers.aspectMask = 0;
+        layers.aspectMask |= (region->aspect & GIR_ASPECT_COLOR) ? VK_IMAGE_ASPECT_COLOR_BIT : 0;
+        layers.aspectMask |= (region->aspect & GIR_ASPECT_DEPTH) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0;
+        layers.aspectMask |=
+            (region->aspect & GIR_ASPECT_STENCIL) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0;
+    } else if (layers.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+        layers.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    }
+
+    VkExtent3D extent = {
+        region->image_extent.width,
+        region->image_extent.height,
+        region->image_extent.depth,
+    };
+    if (extent.width == 0 || extent.height == 0 || extent.depth == 0) {
+        extent = gir_vulkan_mip_extent(&image->image, layers.mipLevel);
+    }
+
+    return (VkBufferImageCopy){
+        .bufferOffset = buffer->offset + region->buffer_offset,
+        .bufferRowLength = region->buffer_row_length,
+        .bufferImageHeight = region->buffer_image_height,
+        .imageSubresource = layers,
+        .imageOffset = {region->image_offset.x, region->image_offset.y, region->image_offset.z},
+        .imageExtent = extent,
+    };
+}
+
+static void
+gir_vulkan_cmd_copy_buffer_to_image(
+    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, const GirImageView *image,
+    const GirBufferImageCopy *region
+) {
+    const VkBufferImageCopy copy = gir_vulkan_buffer_image_copy(buffer, image, region);
+    frame->context->fn.vkCmdCopyBufferToImage(
+        gir_vulkan_command_buffer(frame, list),
+        gir_vulkan_vk_buffer(buffer),
+        gir_vulkan_vk_image(image),
+        VK_IMAGE_LAYOUT_GENERAL,
+        1,
+        &copy
+    );
+}
+
+static void
+gir_vulkan_cmd_copy_image_to_buffer(
+    GirDriverFrame *frame, GirCommandList list, const GirImageView *image, const GirBuffer *buffer,
+    const GirBufferImageCopy *region
+) {
+    const VkBufferImageCopy copy = gir_vulkan_buffer_image_copy(buffer, image, region);
+    frame->context->fn.vkCmdCopyImageToBuffer(
+        gir_vulkan_command_buffer(frame, list),
+        gir_vulkan_vk_image(image),
+        VK_IMAGE_LAYOUT_GENERAL,
+        gir_vulkan_vk_buffer(buffer),
+        1,
+        &copy
+    );
+}
+
+static VkExtent3D
+gir_vulkan_copy_extent(const GirImageView *src, const GirImageCopy *region) {
+    if (region->extent.width != 0 && region->extent.height != 0 && region->extent.depth != 0) {
+        return (VkExtent3D){region->extent.width, region->extent.height, region->extent.depth};
+    }
+
+    return gir_vulkan_mip_extent(&src->image, src->range.base_level + region->src_mip);
+}
+
+static void
+gir_vulkan_cmd_copy_image(
+    GirDriverFrame *frame, GirCommandList list, const GirImageView *src, const GirImageView *dst,
+    const GirImageCopy *region
+) {
+    const u32 layers = region->layer_count ? region->layer_count : gir_vulkan_view_layers(src);
+    const VkImageCopy copy = {
+        .srcSubresource = gir_vulkan_view_layers_at(src, region->src_mip, region->src_layer, layers),
+        .srcOffset = {region->src_offset.x, region->src_offset.y, region->src_offset.z},
+        .dstSubresource = gir_vulkan_view_layers_at(dst, region->dst_mip, region->dst_layer, layers),
+        .dstOffset = {region->dst_offset.x, region->dst_offset.y, region->dst_offset.z},
+        .extent = gir_vulkan_copy_extent(src, region),
+    };
+    frame->context->fn.vkCmdCopyImage(
+        gir_vulkan_command_buffer(frame, list),
+        gir_vulkan_vk_image(src),
+        VK_IMAGE_LAYOUT_GENERAL,
+        gir_vulkan_vk_image(dst),
+        VK_IMAGE_LAYOUT_GENERAL,
+        1,
+        &copy
+    );
+}
+
+static void
+gir_vulkan_cmd_resolve_image(
+    GirDriverFrame *frame, GirCommandList list, const GirImageView *src, const GirImageView *dst,
+    const GirImageCopy *region
+) {
+    const u32 layers = region->layer_count ? region->layer_count : gir_vulkan_view_layers(src);
+    const VkImageResolve resolve = {
+        .srcSubresource = gir_vulkan_view_layers_at(src, region->src_mip, region->src_layer, layers),
+        .srcOffset = {region->src_offset.x, region->src_offset.y, region->src_offset.z},
+        .dstSubresource = gir_vulkan_view_layers_at(dst, region->dst_mip, region->dst_layer, layers),
+        .dstOffset = {region->dst_offset.x, region->dst_offset.y, region->dst_offset.z},
+        .extent = gir_vulkan_copy_extent(src, region),
+    };
+    frame->context->fn.vkCmdResolveImage(
+        gir_vulkan_command_buffer(frame, list),
+        gir_vulkan_vk_image(src),
+        VK_IMAGE_LAYOUT_GENERAL,
+        gir_vulkan_vk_image(dst),
+        VK_IMAGE_LAYOUT_GENERAL,
+        1,
+        &resolve
+    );
+}
+
+static u64
+gir_vulkan_buffer_address(GirDriverFrame *frame, const GirBuffer *buffer) {
+    GirVulkanContext *context = frame->context;
+    if (!context->fn.vkGetBufferDeviceAddress) {
+        gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+        return 0;
+    }
+
+    const VkBufferDeviceAddressInfo info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+        .buffer = gir_vulkan_vk_buffer(buffer),
+    };
+
+    return context->fn.vkGetBufferDeviceAddress(context->device, &info) + buffer->offset;
+}
+
+static void
+gir_vulkan_cmd_begin_label(GirDriverFrame *frame, GirCommandList list, const char *name) {
+    GirVulkanContext *context = frame->context;
+    if (!context->fn.vkCmdBeginDebugUtilsLabelEXT) {
+        return;
+    }
+
+    const VkDebugUtilsLabelEXT label = {
+        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+        .pLabelName = name,
+    };
+    context->fn.vkCmdBeginDebugUtilsLabelEXT(gir_vulkan_command_buffer(frame, list), &label);
+}
+
+static void
+gir_vulkan_cmd_end_label(GirDriverFrame *frame, GirCommandList list) {
+    GirVulkanContext *context = frame->context;
+    if (context->fn.vkCmdEndDebugUtilsLabelEXT) {
+        context->fn.vkCmdEndDebugUtilsLabelEXT(gir_vulkan_command_buffer(frame, list));
+    }
+}
+
+static GirResult
+gir_vulkan_end_list(GirDriverFrame *frame, GirCommandList list) {
+    GirVulkanList *recorded = &frame->lists.data[list];
+    if (recorded->is_ended) {
+        return GIR_SUCCESS;
+    }
+
+    recorded->is_ended = true;
+    if (frame->context->fn.vkEndCommandBuffer(recorded->buffer) != VK_SUCCESS) {
+        return GIR_ERROR_DRIVER;
+    }
+
+    return GIR_SUCCESS;
+}
+
+static VkSemaphoreSubmitInfo
+gir_vulkan_semaphore_info(VkSemaphore semaphore, u64 value, GirAccess access) {
+    return (VkSemaphoreSubmitInfo){
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+        .semaphore = semaphore,
+        .value = value,
+        .stageMask = gir_vulkan_stages(access),
+    };
+}
+
+// Each queue's first submit also waits on where the other queues stood, so executions stay in
+// order across queues.
+static GirResult
+gir_vulkan_submit(
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, u64 *values,
+    const u64 *start, GIR_BOOL *is_first
+) {
+    GirVulkanContext *context = frame->context;
+    for (u32 s = 0; s < submits_len; ++s) {
+        const GirSubmit *submit = &submits[s];
+        if (submit->acquire_waits_len != 0 || submit->presents_len != 0) {
+            return GIR_ERROR_UNSUPPORTED;
+        }
+
+        const u32 queue = context->domain_queues[gir_vulkan_domain_index(submit->domain)];
+        GirVulkanQueueState *state = &context->queues[queue];
+        Temp scratch = temp_begin(frame->arena);
+        VkSemaphoreSubmitInfo *waits = push_array(
+            scratch.arena,
+            VkSemaphoreSubmitInfo,
+            submit->waits_len + GIR_VULKAN_QUEUES
+        );
+        u32 waits_len = 0;
+        for (u32 i = 0; i < submit->waits_len; ++i) {
+            const GirSubmitWait *wait = &submit->waits[i];
+            if (wait->submit >= s) {
+                temp_end(scratch);
+                return GIR_ERROR_INVALID_PROGRAM;
+            }
+
+            const GirDomainFlag domain = submits[wait->submit].domain;
+            waits[waits_len++] = gir_vulkan_semaphore_info(
+                gir_vulkan_domain_queue(context, domain)->timeline,
+                values[wait->submit],
+                wait->access
+            );
+        }
+
+        if (is_first[queue]) {
+            is_first[queue] = false;
+            for (u32 other = 0; other < context->queues_len; ++other) {
+                if (other != queue && start[other] != 0) {
+                    waits[waits_len++] = gir_vulkan_semaphore_info(
+                        context->queues[other].timeline,
+                        start[other],
+                        GIR_ACCESS_MEMORY_RW
+                    );
+                }
+            }
+        }
+
+        VkCommandBufferSubmitInfo *lists =
+            push_array(scratch.arena, VkCommandBufferSubmitInfo, submit->command_lists_len + 1);
+        for (u32 i = 0; i < submit->command_lists_len; ++i) {
+            const GirCommandList list = submit->command_lists[i];
+            const GirResult ended = gir_vulkan_end_list(frame, list);
+            if (ended != GIR_SUCCESS) {
+                temp_end(scratch);
+                return ended;
+            }
+
+            lists[i] = (VkCommandBufferSubmitInfo){
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+                .commandBuffer = frame->lists.data[list].buffer,
+            };
+        }
+
+        const VkSemaphoreSubmitInfo signal =
+            gir_vulkan_semaphore_info(state->timeline, state->value + 1, GIR_ACCESS_MEMORY_RW);
+        const VkSubmitInfo2 info = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+            .waitSemaphoreInfoCount = waits_len,
+            .pWaitSemaphoreInfos = waits,
+            .commandBufferInfoCount = submit->command_lists_len,
+            .pCommandBufferInfos = lists,
+            .signalSemaphoreInfoCount = 1,
+            .pSignalSemaphoreInfos = &signal,
+        };
+        const VkResult result = context->fn.vkQueueSubmit2(state->queue, 1, &info, VK_NULL_HANDLE);
+        temp_end(scratch);
+        if (result != VK_SUCCESS) {
+            return result == VK_ERROR_DEVICE_LOST ? GIR_ERROR_DEVICE_LOST : GIR_ERROR_DRIVER;
+        }
+
+        values[s] = ++state->value;
+        frame->reached[queue] = state->value;
+    }
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_vulkan_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
+    GirVulkanContext *context = frame->context;
+    frame->is_recording = false;
+    if (frame->result != GIR_SUCCESS) {
+        return frame->result;
+    }
+
+    u64 start[GIR_VULKAN_QUEUES] = {0};
+    GIR_BOOL is_first[GIR_VULKAN_QUEUES] = {0};
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        start[i] = context->queues[i].value;
+        is_first[i] = true;
+    }
+
+    u64 *values = push_array(frame->arena, u64, submits_len + 1);
+
+    return gir_vulkan_submit(frame, submits, submits_len, values, start, is_first);
+}
+
+static void
+gir_vulkan_abort_frame(GirDriverFrame *frame) {
+    frame->is_recording = false;
+}
+
+static GirResult
+gir_vulkan_unsupported_acquire(
+    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 *image_index
+) {
+    (void)frame;
+    (void)swapchain;
+    (void)image_index;
+
+    return GIR_ERROR_UNSUPPORTED;
+}
+
+static GirResult
+gir_vulkan_unsupported_swapchain_image(
+    GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index, GirImage *image
+) {
+    (void)frame;
+    (void)swapchain;
+    (void)image_index;
+    (void)image;
+
+    return GIR_ERROR_UNSUPPORTED;
+}
+
+static GirResult
+gir_vulkan_unsupported_query_pool(
+    GirDriverFrame *frame, GirQueryType type, u32 count, GirQueryPool *pool
+) {
+    (void)frame;
+    (void)type;
+    (void)count;
+    (void)pool;
+
+    return GIR_ERROR_UNSUPPORTED;
+}
+
+static void
+gir_vulkan_unsupported_local_size(
+    GirDriverFrame *frame, GirPipelineId pipeline, const GirSpecEntry *specialization,
+    u32 specialization_len, u32 size[3]
+) {
+    (void)pipeline;
+    (void)specialization;
+    (void)specialization_len;
+    size[0] = 1;
+    size[1] = 1;
+    size[2] = 1;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_rendering(
+    GirDriverFrame *frame, GirCommandList list, const GirRenderingInfo *info
+) {
+    (void)list;
+    (void)info;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_list(GirDriverFrame *frame, GirCommandList list) {
+    (void)list;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static GirResult
+gir_vulkan_unsupported_graphics_pipeline(
+    GirDriverFrame *frame, GirCommandList list, const GirGraphicsPipelineState *state
+) {
+    (void)frame;
+    (void)list;
+    (void)state;
+
+    return GIR_ERROR_UNSUPPORTED;
+}
+
+static GirResult
+gir_vulkan_unsupported_pipeline(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+    const GirSpecEntry *specialization, u32 specialization_len
+) {
+    (void)frame;
+    (void)list;
+    (void)pipeline;
+    (void)specialization;
+    (void)specialization_len;
+
+    return GIR_ERROR_UNSUPPORTED;
+}
+
+static GirResult
+gir_vulkan_unsupported_descriptors(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
+    const GirDriverDescriptor *descriptors, u32 descriptors_len
+) {
+    (void)frame;
+    (void)list;
+    (void)pipeline;
+    (void)descriptors;
+    (void)descriptors_len;
+
+    return GIR_ERROR_UNSUPPORTED;
+}
+
+static void
+gir_vulkan_unsupported_push_constants(
+    GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline, u32 offset,
+    const void *data, u32 size
+) {
+    (void)list;
+    (void)pipeline;
+    (void)offset;
+    (void)data;
+    (void)size;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_viewports(
+    GirDriverFrame *frame, GirCommandList list, u32 first, const GirResolvedViewport *viewports,
+    u32 viewports_len
+) {
+    (void)list;
+    (void)first;
+    (void)viewports;
+    (void)viewports_len;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_scissors(
+    GirDriverFrame *frame, GirCommandList list, u32 first, const GirRect2D *scissors,
+    u32 scissors_len
+) {
+    (void)list;
+    (void)first;
+    (void)scissors;
+    (void)scissors_len;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_vertex_buffers(
+    GirDriverFrame *frame, GirCommandList list, u32 first_binding, const GirBuffer *buffers,
+    const u64 *offsets, u32 buffers_len
+) {
+    (void)list;
+    (void)first_binding;
+    (void)buffers;
+    (void)offsets;
+    (void)buffers_len;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_index_buffer(
+    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset,
+    GirIndexType index_type
+) {
+    (void)list;
+    (void)buffer;
+    (void)offset;
+    (void)index_type;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_draw(
+    GirDriverFrame *frame, GirCommandList list, u32 vertex_count, u32 instance_count,
+    u32 first_vertex, u32 first_instance
+) {
+    (void)list;
+    (void)vertex_count;
+    (void)instance_count;
+    (void)first_vertex;
+    (void)first_instance;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_draw_indexed(
+    GirDriverFrame *frame, GirCommandList list, u32 index_count, u32 instance_count,
+    u32 first_index, i32 vertex_offset, u32 first_instance
+) {
+    (void)list;
+    (void)index_count;
+    (void)instance_count;
+    (void)first_index;
+    (void)vertex_offset;
+    (void)first_instance;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_draw_indirect(
+    GirDriverFrame *frame, GirCommandList list, GIR_BOOL is_indexed, const GirIndirectDraw *draw
+) {
+    (void)list;
+    (void)is_indexed;
+    (void)draw;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_groups(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z) {
+    (void)list;
+    (void)x;
+    (void)y;
+    (void)z;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_mesh_indirect(
+    GirDriverFrame *frame, GirCommandList list, const GirIndirectDraw *draw
+) {
+    (void)list;
+    (void)draw;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_dispatch_indirect(
+    GirDriverFrame *frame, GirCommandList list, const GirBuffer *buffer, u64 offset
+) {
+    (void)list;
+    (void)buffer;
+    (void)offset;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static GirResult
+gir_vulkan_unsupported_build(
+    GirDriverFrame *frame, GirCommandList list, const void *builds, u32 build_index,
+    const GirAccelerationStructurePatch *patches, u32 patches_len
+) {
+    (void)frame;
+    (void)list;
+    (void)builds;
+    (void)build_index;
+    (void)patches;
+    (void)patches_len;
+
+    return GIR_ERROR_UNSUPPORTED;
+}
+
+static void
+gir_vulkan_unsupported_properties(
+    GirDriverFrame *frame, GirCommandList list, const GirExternalAccelerationStructure *structure,
+    const GirQueryPool *pool, u32 query
+) {
+    (void)list;
+    (void)structure;
+    (void)pool;
+    (void)query;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+static void
+gir_vulkan_unsupported_copy_structure(
+    GirDriverFrame *frame, GirCommandList list, const GirExternalAccelerationStructure *src,
+    const GirExternalAccelerationStructure *dst, GirAccelerationStructureCopyMode mode
+) {
+    (void)list;
+    (void)src;
+    (void)dst;
+    (void)mode;
+    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+}
+
+void
+gir_vulkan_driver_ops(GirDriver *driver) {
+    driver->begin_frame = gir_vulkan_begin_frame;
+    driver->submit_frame = gir_vulkan_submit_frame;
+    driver->abort_frame = gir_vulkan_abort_frame;
+    driver->create_buffer = gir_vulkan_frame_create_buffer;
+    driver->create_image = gir_vulkan_frame_create_image;
+    driver->acquire_next_image = gir_vulkan_unsupported_acquire;
+    driver->swapchain_image = gir_vulkan_unsupported_swapchain_image;
+    driver->create_query_pool = gir_vulkan_unsupported_query_pool;
+    driver->begin_commands = gir_vulkan_begin_commands;
+    driver->cmd_barriers = gir_vulkan_cmd_barriers;
+    driver->cmd_clear_image = gir_vulkan_cmd_clear_image;
+    driver->cmd_blit_image = gir_vulkan_cmd_blit_image;
+    driver->cmd_copy_buffer = gir_vulkan_cmd_copy_buffer;
+    driver->cmd_fill_buffer = gir_vulkan_cmd_fill_buffer;
+    driver->cmd_update_buffer = gir_vulkan_cmd_update_buffer;
+    driver->cmd_copy_buffer_to_image = gir_vulkan_cmd_copy_buffer_to_image;
+    driver->cmd_copy_image_to_buffer = gir_vulkan_cmd_copy_image_to_buffer;
+    driver->cmd_copy_image = gir_vulkan_cmd_copy_image;
+    driver->cmd_resolve_image = gir_vulkan_cmd_resolve_image;
+    driver->local_size = gir_vulkan_unsupported_local_size;
+    driver->buffer_address = gir_vulkan_buffer_address;
+    driver->cmd_begin_label = gir_vulkan_cmd_begin_label;
+    driver->cmd_end_label = gir_vulkan_cmd_end_label;
+    driver->cmd_begin_rendering = gir_vulkan_unsupported_rendering;
+    driver->cmd_end_rendering = gir_vulkan_unsupported_list;
+    driver->cmd_bind_graphics_pipeline = gir_vulkan_unsupported_graphics_pipeline;
+    driver->cmd_bind_pipeline = gir_vulkan_unsupported_pipeline;
+    driver->cmd_set_descriptors = gir_vulkan_unsupported_descriptors;
+    driver->cmd_push_constants = gir_vulkan_unsupported_push_constants;
+    driver->cmd_set_viewports = gir_vulkan_unsupported_viewports;
+    driver->cmd_set_scissors = gir_vulkan_unsupported_scissors;
+    driver->cmd_bind_vertex_buffers = gir_vulkan_unsupported_vertex_buffers;
+    driver->cmd_bind_index_buffer = gir_vulkan_unsupported_index_buffer;
+    driver->cmd_draw = gir_vulkan_unsupported_draw;
+    driver->cmd_draw_indexed = gir_vulkan_unsupported_draw_indexed;
+    driver->cmd_draw_indirect = gir_vulkan_unsupported_draw_indirect;
+    driver->cmd_draw_mesh_tasks = gir_vulkan_unsupported_groups;
+    driver->cmd_draw_mesh_tasks_indirect = gir_vulkan_unsupported_mesh_indirect;
+    driver->cmd_dispatch = gir_vulkan_unsupported_groups;
+    driver->cmd_dispatch_indirect = gir_vulkan_unsupported_dispatch_indirect;
+    driver->cmd_trace_rays = gir_vulkan_unsupported_groups;
+    driver->cmd_build_acceleration_structure = gir_vulkan_unsupported_build;
+    driver->cmd_write_acceleration_structure_properties = gir_vulkan_unsupported_properties;
+    driver->cmd_copy_acceleration_structure = gir_vulkan_unsupported_copy_structure;
+}

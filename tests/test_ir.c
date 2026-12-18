@@ -1,4 +1,4 @@
-#include "gir_module.h"
+#include "ir/gir_module.h"
 
 #include "test.h"
 #include <string.h>

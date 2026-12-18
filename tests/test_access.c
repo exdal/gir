@@ -1,4 +1,4 @@
-#include "gir_access.h"
+#include "ir/gir_access.h"
 
 #include "test.h"
 

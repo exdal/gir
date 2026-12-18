@@ -49,7 +49,7 @@ SpacesInContainerLiterals: false
 
 IncludeBlocks: Regroup
 IncludeCategories:
-    - Regex: '"gir.*'
+    - Regex: '^"(gir|base/|ir/|compiler/|exec/|drivers/)'
       Priority: 1
     - Regex: '.*\/.*'
       Priority: 2

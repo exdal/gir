@@ -1,5 +1,5 @@
-#include "gir_module.h"
-#include "gir_program.h"
+#include "compiler/gir_program.h"
+#include "ir/gir_module.h"
 
 #include "test.h"
 

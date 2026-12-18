@@ -1,6 +1,6 @@
-#include "gir_array.h"
-#include "gir_hash.h"
-#include "gir_map.h"
+#include "base/gir_array.h"
+#include "base/gir_hash.h"
+#include "base/gir_map.h"
 
 #include "test.h"
 #include <string.h>
