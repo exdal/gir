@@ -3,6 +3,63 @@
 #define GIR_VK_INSTANCE(fn, get, instance, name) ((fn)->name = (PFN_##name)(get)((instance), #name))
 #define GIR_VK_DEVICE(fn, device, name)                                                            \
     ((fn)->name = (PFN_##name)(fn)->vkGetDeviceProcAddr((device), #name))
+// the core name first, then the extension's, which shares its signature
+#define GIR_VK_DEVICE_OR(fn, device, name, alias)                                                  \
+    (GIR_VK_DEVICE(fn, device, name),                                                              \
+     (fn)->name =                                                                                  \
+         (fn)->name ? (fn)->name : (PFN_##name)(fn)->vkGetDeviceProcAddr((device), #alias))
+
+// Commands of a newer Vulkan or of an extension. Those of a feature the context was given must be
+// there, the count draws may be missing.
+static GIR_BOOL
+gir_vulkan_load_features(GirVulkanContext *context) {
+    GirVulkanFunctions *fn = &context->fn;
+    const VkDevice device = context->device;
+    const GirVulkanFeature features = context->features;
+    if (features & GIR_VULKAN_FEATURE_SYNCHRONIZATION_2) {
+        GIR_VK_DEVICE_OR(fn, device, vkQueueSubmit2, vkQueueSubmit2KHR);
+        GIR_VK_DEVICE_OR(fn, device, vkCmdPipelineBarrier2, vkCmdPipelineBarrier2KHR);
+        if (!fn->vkQueueSubmit2 || !fn->vkCmdPipelineBarrier2) {
+            return false;
+        }
+    }
+
+    if (features & GIR_VULKAN_FEATURE_RENDER_PASS_2) {
+        GIR_VK_DEVICE_OR(fn, device, vkCreateRenderPass2, vkCreateRenderPass2KHR);
+        GIR_VK_DEVICE_OR(fn, device, vkCmdBeginRenderPass2, vkCmdBeginRenderPass2KHR);
+        GIR_VK_DEVICE_OR(fn, device, vkCmdEndRenderPass2, vkCmdEndRenderPass2KHR);
+        if (!fn->vkCreateRenderPass2 || !fn->vkCmdBeginRenderPass2 || !fn->vkCmdEndRenderPass2) {
+            return false;
+        }
+    }
+
+    if (features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) {
+        GIR_VK_DEVICE_OR(fn, device, vkWaitSemaphores, vkWaitSemaphoresKHR);
+        if (!fn->vkWaitSemaphores) {
+            return false;
+        }
+    }
+
+    if (context->execution_model & GIR_EXECUTION_MODEL_DYNAMIC_RENDERING) {
+        GIR_VK_DEVICE_OR(fn, device, vkCmdBeginRendering, vkCmdBeginRenderingKHR);
+        GIR_VK_DEVICE_OR(fn, device, vkCmdEndRendering, vkCmdEndRenderingKHR);
+        if (!fn->vkCmdBeginRendering || !fn->vkCmdEndRendering) {
+            return false;
+        }
+    }
+
+    if (features & GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS) {
+        GIR_VK_DEVICE_OR(fn, device, vkGetBufferDeviceAddress, vkGetBufferDeviceAddressKHR);
+        if (!fn->vkGetBufferDeviceAddress) {
+            return false;
+        }
+    }
+
+    GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndirectCount, vkCmdDrawIndirectCountKHR);
+    GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndexedIndirectCount, vkCmdDrawIndexedIndirectCountKHR);
+
+    return true;
+}
 
 static GIR_BOOL
 gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
@@ -20,8 +77,7 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkDeviceWaitIdle);
     GIR_VK_DEVICE(fn, device, vkCreateSemaphore);
     GIR_VK_DEVICE(fn, device, vkDestroySemaphore);
-    GIR_VK_DEVICE(fn, device, vkWaitSemaphores);
-    GIR_VK_DEVICE(fn, device, vkQueueSubmit2);
+    GIR_VK_DEVICE(fn, device, vkQueueSubmit);
     GIR_VK_DEVICE(fn, device, vkCreateCommandPool);
     GIR_VK_DEVICE(fn, device, vkDestroyCommandPool);
     GIR_VK_DEVICE(fn, device, vkResetCommandPool);
@@ -39,7 +95,7 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkMapMemory);
     GIR_VK_DEVICE(fn, device, vkBindBufferMemory);
     GIR_VK_DEVICE(fn, device, vkBindImageMemory);
-    GIR_VK_DEVICE(fn, device, vkCmdPipelineBarrier2);
+    GIR_VK_DEVICE(fn, device, vkCmdPipelineBarrier);
     GIR_VK_DEVICE(fn, device, vkCmdCopyBuffer);
     GIR_VK_DEVICE(fn, device, vkCmdFillBuffer);
     GIR_VK_DEVICE(fn, device, vkCmdUpdateBuffer);
@@ -71,14 +127,12 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkCmdDispatch);
     GIR_VK_DEVICE(fn, device, vkCmdDispatchIndirect);
     GIR_VK_DEVICE(fn, device, vkCreateGraphicsPipelines);
-    GIR_VK_DEVICE(fn, device, vkCreateRenderPass2);
+    GIR_VK_DEVICE(fn, device, vkCreateRenderPass);
     GIR_VK_DEVICE(fn, device, vkDestroyRenderPass);
     GIR_VK_DEVICE(fn, device, vkCreateFramebuffer);
     GIR_VK_DEVICE(fn, device, vkDestroyFramebuffer);
-    GIR_VK_DEVICE(fn, device, vkCmdBeginRenderPass2);
-    GIR_VK_DEVICE(fn, device, vkCmdEndRenderPass2);
-    GIR_VK_DEVICE(fn, device, vkCmdBeginRendering);
-    GIR_VK_DEVICE(fn, device, vkCmdEndRendering);
+    GIR_VK_DEVICE(fn, device, vkCmdBeginRenderPass);
+    GIR_VK_DEVICE(fn, device, vkCmdEndRenderPass);
     GIR_VK_DEVICE(fn, device, vkCmdSetViewport);
     GIR_VK_DEVICE(fn, device, vkCmdSetScissor);
     GIR_VK_DEVICE(fn, device, vkCmdSetDepthBias);
@@ -88,22 +142,20 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkCmdDrawIndexed);
     GIR_VK_DEVICE(fn, device, vkCmdDrawIndirect);
     GIR_VK_DEVICE(fn, device, vkCmdDrawIndexedIndirect);
-    GIR_VK_DEVICE(fn, device, vkCmdDrawIndirectCount);
-    GIR_VK_DEVICE(fn, device, vkCmdDrawIndexedIndirectCount);
     const GIR_BOOL is_complete =
         fn->vkDeviceWaitIdle && fn->vkCreateSemaphore && fn->vkDestroySemaphore &&
-        fn->vkWaitSemaphores && fn->vkQueueSubmit2 && fn->vkCreateCommandPool &&
-        fn->vkDestroyCommandPool && fn->vkResetCommandPool && fn->vkAllocateCommandBuffers &&
-        fn->vkBeginCommandBuffer && fn->vkEndCommandBuffer && fn->vkCreateBuffer &&
-        fn->vkDestroyBuffer && fn->vkCreateImage && fn->vkDestroyImage &&
-        fn->vkGetBufferMemoryRequirements && fn->vkGetImageMemoryRequirements &&
-        fn->vkAllocateMemory && fn->vkFreeMemory && fn->vkMapMemory && fn->vkBindBufferMemory &&
-        fn->vkBindImageMemory && fn->vkCmdPipelineBarrier2 && fn->vkCmdCopyBuffer &&
-        fn->vkCmdFillBuffer && fn->vkCmdUpdateBuffer && fn->vkCmdCopyImage &&
-        fn->vkCmdBlitImage && fn->vkCmdResolveImage && fn->vkCmdCopyBufferToImage &&
-        fn->vkCmdCopyImageToBuffer && fn->vkCmdClearColorImage &&
-        fn->vkCmdClearDepthStencilImage && fn->vkGetPhysicalDeviceProperties2 &&
-        fn->vkGetPhysicalDeviceMemoryProperties && fn->vkGetPhysicalDeviceFormatProperties;
+        fn->vkQueueSubmit && fn->vkCreateCommandPool && fn->vkDestroyCommandPool &&
+        fn->vkResetCommandPool && fn->vkAllocateCommandBuffers && fn->vkBeginCommandBuffer &&
+        fn->vkEndCommandBuffer && fn->vkCreateBuffer && fn->vkDestroyBuffer && fn->vkCreateImage &&
+        fn->vkDestroyImage && fn->vkGetBufferMemoryRequirements &&
+        fn->vkGetImageMemoryRequirements && fn->vkAllocateMemory && fn->vkFreeMemory &&
+        fn->vkMapMemory && fn->vkBindBufferMemory && fn->vkBindImageMemory &&
+        fn->vkCmdPipelineBarrier && fn->vkCmdCopyBuffer && fn->vkCmdFillBuffer &&
+        fn->vkCmdUpdateBuffer && fn->vkCmdCopyImage && fn->vkCmdBlitImage &&
+        fn->vkCmdResolveImage && fn->vkCmdCopyBufferToImage && fn->vkCmdCopyImageToBuffer &&
+        fn->vkCmdClearColorImage && fn->vkCmdClearDepthStencilImage &&
+        fn->vkGetPhysicalDeviceProperties2 && fn->vkGetPhysicalDeviceMemoryProperties &&
+        fn->vkGetPhysicalDeviceFormatProperties;
     if (!is_complete) {
         return false;
     }
@@ -116,22 +168,18 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
         fn->vkAllocateDescriptorSets && fn->vkUpdateDescriptorSets && fn->vkCreateImageView &&
         fn->vkDestroyImageView && fn->vkCmdBindPipeline && fn->vkCmdBindDescriptorSets &&
         fn->vkCmdPushConstants && fn->vkCmdDispatch && fn->vkCmdDispatchIndirect &&
-        fn->vkCreateGraphicsPipelines && fn->vkCreateRenderPass2 && fn->vkDestroyRenderPass &&
-        fn->vkCreateFramebuffer && fn->vkDestroyFramebuffer && fn->vkCmdBeginRenderPass2 &&
-        fn->vkCmdEndRenderPass2 && fn->vkCmdBeginRendering && fn->vkCmdEndRendering &&
-        fn->vkCmdSetViewport && fn->vkCmdSetScissor && fn->vkCmdSetDepthBias &&
-        fn->vkCmdBindVertexBuffers && fn->vkCmdBindIndexBuffer && fn->vkCmdDraw &&
-        fn->vkCmdDrawIndexed && fn->vkCmdDrawIndirect && fn->vkCmdDrawIndexedIndirect &&
-        fn->vkCmdDrawIndirectCount && fn->vkCmdDrawIndexedIndirectCount;
+        fn->vkCreateGraphicsPipelines && fn->vkCreateRenderPass && fn->vkDestroyRenderPass &&
+        fn->vkCreateFramebuffer && fn->vkDestroyFramebuffer && fn->vkCmdBeginRenderPass &&
+        fn->vkCmdEndRenderPass && fn->vkCmdSetViewport && fn->vkCmdSetScissor &&
+        fn->vkCmdSetDepthBias && fn->vkCmdBindVertexBuffers && fn->vkCmdBindIndexBuffer &&
+        fn->vkCmdDraw && fn->vkCmdDrawIndexed && fn->vkCmdDrawIndirect &&
+        fn->vkCmdDrawIndexedIndirect;
     if (!has_pipelines) {
         return false;
     }
 
-    if (context->features & GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS) {
-        GIR_VK_DEVICE(fn, device, vkGetBufferDeviceAddress);
-        if (!fn->vkGetBufferDeviceAddress) {
-            return false;
-        }
+    if (!gir_vulkan_load_features(context)) {
+        return false;
     }
 
     if (context->features & GIR_VULKAN_FEATURE_DEBUG_UTILS) {
@@ -272,6 +320,11 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
 
     GirExecutionModel execution_model;
     if (!gir_vulkan_execution_model(info->execution_model, &execution_model)) {
+        return GIR_ERROR_UNSUPPORTED;
+    }
+
+    // frames are paced by timeline semaphores, nothing else yet
+    if ((info->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) == 0) {
         return GIR_ERROR_UNSUPPORTED;
     }
 

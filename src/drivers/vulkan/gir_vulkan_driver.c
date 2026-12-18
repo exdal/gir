@@ -551,12 +551,80 @@ typedef struct GirVulkanBarriers GirVulkanBarriers;
 struct GirVulkanBarriers {
     VkCommandBuffer command_buffer;
     GirVulkanContext *context;
+    Arena *arena;
     VkMemoryBarrier2 memory;
     VkBufferMemoryBarrier2 *buffers;
     u32 buffers_len;
     VkImageMemoryBarrier2 *images;
     u32 images_len;
 };
+
+// The original command takes one pair of stage masks for all its barriers, so it waits on the
+// stages of every barrier.
+static void
+gir_vulkan_pipeline_barrier1(const GirVulkanBarriers *barriers, GIR_BOOL is_memory) {
+    VkPipelineStageFlags2 src_stages = 0;
+    VkPipelineStageFlags2 dst_stages = 0;
+    const VkMemoryBarrier memory = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = gir_vulkan_access1(barriers->memory.srcAccessMask),
+        .dstAccessMask = gir_vulkan_access1(barriers->memory.dstAccessMask),
+    };
+    if (is_memory) {
+        src_stages |= barriers->memory.srcStageMask;
+        dst_stages |= barriers->memory.dstStageMask;
+    }
+
+    VkBufferMemoryBarrier *buffers =
+        push_array(barriers->arena, VkBufferMemoryBarrier, GIR_MAX(barriers->buffers_len, 1));
+    for (u32 i = 0; i < barriers->buffers_len; ++i) {
+        const VkBufferMemoryBarrier2 *buffer = &barriers->buffers[i];
+        src_stages |= buffer->srcStageMask;
+        dst_stages |= buffer->dstStageMask;
+        buffers[i] = (VkBufferMemoryBarrier){
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask = gir_vulkan_access1(buffer->srcAccessMask),
+            .dstAccessMask = gir_vulkan_access1(buffer->dstAccessMask),
+            .srcQueueFamilyIndex = buffer->srcQueueFamilyIndex,
+            .dstQueueFamilyIndex = buffer->dstQueueFamilyIndex,
+            .buffer = buffer->buffer,
+            .offset = buffer->offset,
+            .size = buffer->size,
+        };
+    }
+
+    VkImageMemoryBarrier *images =
+        push_array(barriers->arena, VkImageMemoryBarrier, GIR_MAX(barriers->images_len, 1));
+    for (u32 i = 0; i < barriers->images_len; ++i) {
+        const VkImageMemoryBarrier2 *image = &barriers->images[i];
+        src_stages |= image->srcStageMask;
+        dst_stages |= image->dstStageMask;
+        images[i] = (VkImageMemoryBarrier){
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = gir_vulkan_access1(image->srcAccessMask),
+            .dstAccessMask = gir_vulkan_access1(image->dstAccessMask),
+            .oldLayout = image->oldLayout,
+            .newLayout = image->newLayout,
+            .srcQueueFamilyIndex = image->srcQueueFamilyIndex,
+            .dstQueueFamilyIndex = image->dstQueueFamilyIndex,
+            .image = image->image,
+            .subresourceRange = image->subresourceRange,
+        };
+    }
+
+    barriers->context->fn.vkCmdPipelineBarrier(
+        barriers->command_buffer,
+        gir_vulkan_stages1(src_stages, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+        gir_vulkan_stages1(dst_stages, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
+        0,
+        is_memory ? 1 : 0,
+        &memory,
+        barriers->buffers_len,
+        buffers,
+        barriers->images_len,
+        images
+    );
+}
 
 static void
 gir_vulkan_flush_barriers(GirVulkanBarriers *barriers) {
@@ -566,16 +634,21 @@ gir_vulkan_flush_barriers(GirVulkanBarriers *barriers) {
         return;
     }
 
-    const VkDependencyInfo info = {
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .memoryBarrierCount = is_memory ? 1 : 0,
-        .pMemoryBarriers = &barriers->memory,
-        .bufferMemoryBarrierCount = barriers->buffers_len,
-        .pBufferMemoryBarriers = barriers->buffers,
-        .imageMemoryBarrierCount = barriers->images_len,
-        .pImageMemoryBarriers = barriers->images,
-    };
-    barriers->context->fn.vkCmdPipelineBarrier2(barriers->command_buffer, &info);
+    if (barriers->context->features & GIR_VULKAN_FEATURE_SYNCHRONIZATION_2) {
+        const VkDependencyInfo info = {
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .memoryBarrierCount = is_memory ? 1 : 0,
+            .pMemoryBarriers = &barriers->memory,
+            .bufferMemoryBarrierCount = barriers->buffers_len,
+            .pBufferMemoryBarriers = barriers->buffers,
+            .imageMemoryBarrierCount = barriers->images_len,
+            .pImageMemoryBarriers = barriers->images,
+        };
+        barriers->context->fn.vkCmdPipelineBarrier2(barriers->command_buffer, &info);
+    } else {
+        gir_vulkan_pipeline_barrier1(barriers, is_memory);
+    }
+
     barriers->memory.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
     barriers->memory.srcAccessMask = VK_ACCESS_2_NONE;
     barriers->memory.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
@@ -673,10 +746,11 @@ gir_vulkan_add_barrier(
         };
     } break;
     case GIR_BARRIER_TARGET_IMAGE: {
-        const VkImageLayout old_layout = barrier->is_discard
-                                             ? VK_IMAGE_LAYOUT_UNDEFINED
-                                             : gir_vulkan_layout(barrier->src_access);
-        VkImageLayout new_layout = gir_vulkan_layout(barrier->dst_access);
+        const VkImageSubresourceRange range = gir_vulkan_view_range(&barrier->image);
+        const VkImageLayout old_layout =
+            barrier->is_discard ? VK_IMAGE_LAYOUT_UNDEFINED
+                                : gir_vulkan_layout(barrier->src_access, range.aspectMask);
+        VkImageLayout new_layout = gir_vulkan_layout(barrier->dst_access, range.aspectMask);
         if (new_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
             new_layout = old_layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL
                                                                  : old_layout;
@@ -693,7 +767,7 @@ gir_vulkan_add_barrier(
             .srcQueueFamilyIndex = src_family,
             .dstQueueFamilyIndex = dst_family,
             .image = gir_vulkan_vk_image(&barrier->image),
-            .subresourceRange = gir_vulkan_view_range(&barrier->image),
+            .subresourceRange = range,
         };
 
         // overlapping transitions are ordered by separate calls
@@ -720,6 +794,7 @@ gir_vulkan_cmd_barriers(
     GirVulkanBarriers batch = {
         .command_buffer = gir_vulkan_command_buffer(frame, list),
         .context = frame->context,
+        .arena = scratch.arena,
         .memory = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2},
         .buffers = push_array(scratch.arena, VkBufferMemoryBarrier2, barriers_len),
         .images = push_array(scratch.arena, VkImageMemoryBarrier2, barriers_len),
@@ -1071,6 +1146,64 @@ gir_vulkan_semaphore_info(VkSemaphore semaphore, u64 value, GirAccess access) {
     };
 }
 
+// Sends one batch with the command of synchronization2, or the original one with the timeline
+// values chained.
+static VkResult
+gir_vulkan_queue_submit(
+    GirVulkanContext *context, Arena *arena, VkQueue queue, const VkSemaphoreSubmitInfo *waits,
+    u32 waits_len, const VkCommandBufferSubmitInfo *lists, u32 lists_len,
+    const VkSemaphoreSubmitInfo *signal
+) {
+    if (context->features & GIR_VULKAN_FEATURE_SYNCHRONIZATION_2) {
+        const VkSubmitInfo2 info = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+            .waitSemaphoreInfoCount = waits_len,
+            .pWaitSemaphoreInfos = waits,
+            .commandBufferInfoCount = lists_len,
+            .pCommandBufferInfos = lists,
+            .signalSemaphoreInfoCount = 1,
+            .pSignalSemaphoreInfos = signal,
+        };
+
+        return context->fn.vkQueueSubmit2(queue, 1, &info, VK_NULL_HANDLE);
+    }
+
+    VkSemaphore *semaphores = push_array(arena, VkSemaphore, GIR_MAX(waits_len, 1));
+    u64 *values = push_array(arena, u64, GIR_MAX(waits_len, 1));
+    VkPipelineStageFlags *stages = push_array(arena, VkPipelineStageFlags, GIR_MAX(waits_len, 1));
+    for (u32 i = 0; i < waits_len; ++i) {
+        semaphores[i] = waits[i].semaphore;
+        values[i] = waits[i].value;
+        stages[i] = gir_vulkan_stages1(waits[i].stageMask, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    }
+
+    VkCommandBuffer *buffers = push_array(arena, VkCommandBuffer, GIR_MAX(lists_len, 1));
+    for (u32 i = 0; i < lists_len; ++i) {
+        buffers[i] = lists[i].commandBuffer;
+    }
+
+    const VkTimelineSemaphoreSubmitInfo timeline = {
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .waitSemaphoreValueCount = waits_len,
+        .pWaitSemaphoreValues = values,
+        .signalSemaphoreValueCount = 1,
+        .pSignalSemaphoreValues = &signal->value,
+    };
+    const VkSubmitInfo info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .pNext = &timeline,
+        .waitSemaphoreCount = waits_len,
+        .pWaitSemaphores = semaphores,
+        .pWaitDstStageMask = stages,
+        .commandBufferCount = lists_len,
+        .pCommandBuffers = buffers,
+        .signalSemaphoreCount = 1,
+        .pSignalSemaphores = &signal->semaphore,
+    };
+
+    return context->fn.vkQueueSubmit(queue, 1, &info, VK_NULL_HANDLE);
+}
+
 // Each queue's first submit also waits on where the other queues stood, so executions stay in
 // order across queues.
 static GirResult
@@ -1140,16 +1273,16 @@ gir_vulkan_submit(
 
         const VkSemaphoreSubmitInfo signal =
             gir_vulkan_semaphore_info(state->timeline, state->value + 1, GIR_ACCESS_MEMORY_RW);
-        const VkSubmitInfo2 info = {
-            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-            .waitSemaphoreInfoCount = waits_len,
-            .pWaitSemaphoreInfos = waits,
-            .commandBufferInfoCount = submit->command_lists_len,
-            .pCommandBufferInfos = lists,
-            .signalSemaphoreInfoCount = 1,
-            .pSignalSemaphoreInfos = &signal,
-        };
-        const VkResult result = context->fn.vkQueueSubmit2(state->queue, 1, &info, VK_NULL_HANDLE);
+        const VkResult result = gir_vulkan_queue_submit(
+            context,
+            scratch.arena,
+            state->queue,
+            waits,
+            waits_len,
+            lists,
+            submit->command_lists_len,
+            &signal
+        );
         temp_end(scratch);
         if (result != VK_SUCCESS) {
             return result == VK_ERROR_DEVICE_LOST ? GIR_ERROR_DEVICE_LOST : GIR_ERROR_DRIVER;

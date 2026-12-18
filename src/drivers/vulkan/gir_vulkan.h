@@ -21,10 +21,9 @@ struct GirVulkanFunctions {
     PFN_vkGetPhysicalDeviceFormatProperties vkGetPhysicalDeviceFormatProperties;
 
     PFN_vkDeviceWaitIdle vkDeviceWaitIdle;
+    PFN_vkQueueSubmit vkQueueSubmit;
     PFN_vkCreateSemaphore vkCreateSemaphore;
     PFN_vkDestroySemaphore vkDestroySemaphore;
-    PFN_vkWaitSemaphores vkWaitSemaphores;
-    PFN_vkQueueSubmit2 vkQueueSubmit2;
     PFN_vkCreateCommandPool vkCreateCommandPool;
     PFN_vkDestroyCommandPool vkDestroyCommandPool;
     PFN_vkResetCommandPool vkResetCommandPool;
@@ -42,9 +41,8 @@ struct GirVulkanFunctions {
     PFN_vkMapMemory vkMapMemory;
     PFN_vkBindBufferMemory vkBindBufferMemory;
     PFN_vkBindImageMemory vkBindImageMemory;
-    PFN_vkGetBufferDeviceAddress vkGetBufferDeviceAddress;
 
-    PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2;
+    PFN_vkCmdPipelineBarrier vkCmdPipelineBarrier;
     PFN_vkCmdCopyBuffer vkCmdCopyBuffer;
     PFN_vkCmdFillBuffer vkCmdFillBuffer;
     PFN_vkCmdUpdateBuffer vkCmdUpdateBuffer;
@@ -76,14 +74,12 @@ struct GirVulkanFunctions {
     PFN_vkCmdDispatch vkCmdDispatch;
     PFN_vkCmdDispatchIndirect vkCmdDispatchIndirect;
     PFN_vkCreateGraphicsPipelines vkCreateGraphicsPipelines;
-    PFN_vkCreateRenderPass2 vkCreateRenderPass2;
+    PFN_vkCreateRenderPass vkCreateRenderPass;
     PFN_vkDestroyRenderPass vkDestroyRenderPass;
     PFN_vkCreateFramebuffer vkCreateFramebuffer;
     PFN_vkDestroyFramebuffer vkDestroyFramebuffer;
-    PFN_vkCmdBeginRenderPass2 vkCmdBeginRenderPass2;
-    PFN_vkCmdEndRenderPass2 vkCmdEndRenderPass2;
-    PFN_vkCmdBeginRendering vkCmdBeginRendering;
-    PFN_vkCmdEndRendering vkCmdEndRendering;
+    PFN_vkCmdBeginRenderPass vkCmdBeginRenderPass;
+    PFN_vkCmdEndRenderPass vkCmdEndRenderPass;
     PFN_vkCmdSetViewport vkCmdSetViewport;
     PFN_vkCmdSetScissor vkCmdSetScissor;
     PFN_vkCmdSetDepthBias vkCmdSetDepthBias;
@@ -93,6 +89,23 @@ struct GirVulkanFunctions {
     PFN_vkCmdDrawIndexed vkCmdDrawIndexed;
     PFN_vkCmdDrawIndirect vkCmdDrawIndirect;
     PFN_vkCmdDrawIndexedIndirect vkCmdDrawIndexedIndirect;
+
+    // Loaded under the core name or the extension's, null without what they need. These need
+    // GIR_VULKAN_FEATURE_SYNCHRONIZATION_2:
+    PFN_vkQueueSubmit2 vkQueueSubmit2;
+    PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2;
+    // GIR_VULKAN_FEATURE_RENDER_PASS_2
+    PFN_vkCreateRenderPass2 vkCreateRenderPass2;
+    PFN_vkCmdBeginRenderPass2 vkCmdBeginRenderPass2;
+    PFN_vkCmdEndRenderPass2 vkCmdEndRenderPass2;
+    // GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE
+    PFN_vkWaitSemaphores vkWaitSemaphores;
+    // GIR_EXECUTION_MODEL_DYNAMIC_RENDERING
+    PFN_vkCmdBeginRendering vkCmdBeginRendering;
+    PFN_vkCmdEndRendering vkCmdEndRendering;
+    // GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS
+    PFN_vkGetBufferDeviceAddress vkGetBufferDeviceAddress;
+    // Vulkan 1.2 or VK_KHR_draw_indirect_count, which the device may lack
     PFN_vkCmdDrawIndirectCount vkCmdDrawIndirectCount;
     PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCount;
 
@@ -348,7 +361,11 @@ void gir_vulkan_free_blocks(GirVulkanContext *context);
 VkBufferUsageFlags gir_vulkan_buffer_usage(const GirVulkanContext *context, GirBufferUsage usage);
 VkImageUsageFlags gir_vulkan_image_usage(GirImageUsage usage);
 VkImageAspectFlags gir_vulkan_aspect(GirFormat format);
-VkImageLayout gir_vulkan_layout(GirAccess access);
+VkImageLayout gir_vulkan_layout(GirAccess access, VkImageAspectFlags aspect);
+// The flags of synchronization2 as the original ones, which name some of them together. Empty
+// flags become none.
+VkPipelineStageFlags gir_vulkan_stages1(VkPipelineStageFlags2 stages, VkPipelineStageFlags none);
+VkAccessFlags gir_vulkan_access1(VkAccessFlags2 access);
 VkPipelineStageFlags2 gir_vulkan_stages(GirAccess access);
 VkAccessFlags2 gir_vulkan_access(GirAccess access);
 VkShaderStageFlags gir_vulkan_shader_stages(GirShaderStage stages);

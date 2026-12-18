@@ -70,10 +70,16 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
     foreach(shader ${GIR_TEST_SHADERS})
         get_filename_component(shader_name ${shader} NAME)
         set(spirv ${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader_name}.spv)
+        # Vulkan 1.1 devices only take SPIR-V 1.3, and LocalSizeId needs SPIR-V 1.5
+        if(shader_name MATCHES "^add_spec")
+            set(shader_env vulkan1.3)
+        else()
+            set(shader_env vulkan1.1)
+        endif()
         add_custom_command(
             OUTPUT ${spirv}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
-            COMMAND Vulkan::glslc --target-env=vulkan1.3 -o ${spirv} ${shader}
+            COMMAND Vulkan::glslc --target-env=${shader_env} -o ${spirv} ${shader}
             DEPENDS ${shader}
             VERBATIM)
         list(APPEND GIR_TEST_SPIRV ${spirv})

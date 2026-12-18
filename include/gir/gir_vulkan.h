@@ -7,8 +7,8 @@
 
 typedef struct GirVulkanContext GirVulkanContext;
 
-// What the device was created with, beyond the required Vulkan 1.3 synchronization2 and
-// timelineSemaphore features, and dynamicRendering under GIR_EXECUTION_MODEL_DYNAMIC_RENDERING.
+// What the device was created with. It needs Vulkan 1.1, and dynamicRendering (Vulkan 1.3 or
+// VK_KHR_dynamic_rendering) under GIR_EXECUTION_MODEL_DYNAMIC_RENDERING.
 // The driver does not check the optional core features a program or its shaders use, such as
 // wideLines, multiDrawIndirect, drawIndirectCount, indexTypeUint8, multiview, tessellationShader,
 // or maintenance4 for LocalSizeId: the device needs them enabled.
@@ -20,6 +20,13 @@ enum GirVulkanFeature {
     GIR_VULKAN_FEATURE_MESH_SHADER = 1 << 2,
     GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE = 1 << 3,
     GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE = 1 << 4,
+    // synchronization2, from Vulkan 1.3 or VK_KHR_synchronization2. Without it barriers and submits
+    // use the original commands.
+    GIR_VULKAN_FEATURE_SYNCHRONIZATION_2 = 1 << 5,
+    // Vulkan 1.2 or VK_KHR_create_renderpass2. Without it render passes use the original commands.
+    GIR_VULKAN_FEATURE_RENDER_PASS_2 = 1 << 6,
+    // timelineSemaphore, from Vulkan 1.2 or VK_KHR_timeline_semaphore
+    GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE = 1 << 7,
 };
 typedef enum GirVulkanFeature GirVulkanFeature;
 

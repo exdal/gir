@@ -1,5 +1,7 @@
 #include "drivers/vulkan/gir_vulkan.h"
 
+#include <stdint.h>
+
 static const VkFormat gir_vulkan_formats[GIR_FORMAT_COUNT] = {
     [GIR_FORMAT_UNDEFINED] = VK_FORMAT_UNDEFINED,
 
@@ -196,9 +198,10 @@ gir_vulkan_image_usage(GirImageUsage usage) {
 
 // Core sync merges reads of different kinds into one image state, and a command only knows its
 // own access. Only pure attachment writes and present get a layout of their own, so every access
-// an image state can hold maps to the layout the image is in.
+// an image state can hold maps to the layout the image is in. Attachment layouts are named by
+// aspect, which needs no synchronization2.
 VkImageLayout
-gir_vulkan_layout(GirAccess access) {
+gir_vulkan_layout(GirAccess access, VkImageAspectFlags aspect) {
     access &= ~GIR_ACCESS_NONE;
     if (access == GIR_ACCESS_EMPTY) {
         return VK_IMAGE_LAYOUT_UNDEFINED;
@@ -209,10 +212,38 @@ gir_vulkan_layout(GirAccess access) {
     }
 
     if ((access & ~GIR_VULKAN_ATTACHMENT_ACCESS) == 0 && (access & GIR_VULKAN_ATTACHMENT_WRITES)) {
-        return VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
+        return (aspect & VK_IMAGE_ASPECT_COLOR_BIT) != 0
+                   ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                   : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     }
 
     return VK_IMAGE_LAYOUT_GENERAL;
+}
+
+// Flags below bit 32 mean the same in both, the ones above split older ones apart.
+VkPipelineStageFlags
+gir_vulkan_stages1(VkPipelineStageFlags2 stages, VkPipelineStageFlags none) {
+    const VkPipelineStageFlags2 transfer =
+        VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_RESOLVE_BIT |
+        VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+    const VkPipelineStageFlags2 vertex_input =
+        VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
+    VkPipelineStageFlags flags = (VkPipelineStageFlags)(stages & UINT32_MAX);
+    flags |= (stages & transfer) != 0 ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0;
+    flags |= (stages & vertex_input) != 0 ? VK_PIPELINE_STAGE_VERTEX_INPUT_BIT : 0;
+
+    return flags != 0 ? flags : none;
+}
+
+VkAccessFlags
+gir_vulkan_access1(VkAccessFlags2 access) {
+    const VkAccessFlags2 reads =
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    VkAccessFlags flags = (VkAccessFlags)(access & UINT32_MAX);
+    flags |= (access & reads) != 0 ? VK_ACCESS_SHADER_READ_BIT : 0;
+    flags |= (access & VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT) != 0 ? VK_ACCESS_SHADER_WRITE_BIT : 0;
+
+    return flags;
 }
 
 typedef struct GirVulkanAccessMapping GirVulkanAccessMapping;

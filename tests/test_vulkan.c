@@ -29,8 +29,24 @@ debug_callback(
     return VK_FALSE;
 }
 
+// Which device an Env runs on, and with which of the newer Vulkan paths.
+enum EnvKind {
+    // Vulkan 1.3 with synchronization2 and dynamic rendering
+    ENV_DYNAMIC_RENDERING,
+    // Vulkan 1.3 with synchronization2 and no dynamic rendering, for the render pass model
+    ENV_RENDER_PASS,
+    // Vulkan 1.1 with only timeline semaphores: render pass 1 and synchronization 1
+    ENV_LEGACY,
+    // Vulkan 1.3 with dynamic rendering and no synchronization2
+    ENV_DYNAMIC_RENDERING_SYNC1,
+};
+typedef enum EnvKind EnvKind;
+
 typedef struct Env Env;
 struct Env {
+    EnvKind kind;
+    const char *label;
+    GirExecutionModel model;
     VkInstance instance;
     VkDebugUtilsMessengerEXT messenger;
     PFN_vkDestroyDebugUtilsMessengerEXT destroy_messenger;
@@ -86,11 +102,25 @@ has_instance_extension(const char *name) {
     return found;
 }
 
+static GIR_BOOL
+has_device_extension(VkPhysicalDevice device, const char *name) {
+    u32 len = 0;
+    vkEnumerateDeviceExtensionProperties(device, GIR_NULLPTR, &len, GIR_NULLPTR);
+    VkExtensionProperties *extensions = calloc(len ? len : 1, sizeof(*extensions));
+    vkEnumerateDeviceExtensionProperties(device, GIR_NULLPTR, &len, extensions);
+    GIR_BOOL found = false;
+    for (u32 i = 0; i < len; ++i) {
+        found |= strcmp(extensions[i].extensionName, name) == 0;
+    }
+
+    free(extensions);
+
+    return found;
+}
+
 // Picks a device with the required features and a graphics queue, preferring a discrete one.
 static GIR_BOOL
-pick_device(
-    Env *env, GIR_BOOL needs_dynamic_rendering, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4
-) {
+pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
     u32 len = 0;
     vkEnumeratePhysicalDevices(env->instance, &len, GIR_NULLPTR);
     if (len == 0) {
@@ -104,24 +134,46 @@ pick_device(
     for (u32 i = 0; i < len; ++i) {
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(devices[i], &properties);
-        if (properties.apiVersion < VK_API_VERSION_1_3) {
-            continue;
+        GIR_BOOL is_capable = false;
+        GIR_BOOL is_bda = false;
+        GIR_BOOL is_maintenance4 = false;
+        if (env->kind == ENV_LEGACY) {
+            // Vulkan 1.1 only has the feature structs of its own version and of extensions
+            VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+            };
+            VkPhysicalDeviceFeatures2 features = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                .pNext = &timeline,
+            };
+            if (properties.apiVersion >= VK_API_VERSION_1_1 &&
+                has_device_extension(devices[i], VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) {
+                vkGetPhysicalDeviceFeatures2(devices[i], &features);
+                is_capable = timeline.timelineSemaphore;
+            }
+        } else if (properties.apiVersion >= VK_API_VERSION_1_3) {
+            VkPhysicalDeviceVulkan13Features features13 = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+            };
+            VkPhysicalDeviceVulkan12Features features12 = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                .pNext = &features13,
+            };
+            VkPhysicalDeviceFeatures2 features = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                .pNext = &features12,
+            };
+            vkGetPhysicalDeviceFeatures2(devices[i], &features);
+            const GIR_BOOL needs_dynamic_rendering = env->kind != ENV_RENDER_PASS;
+            const GIR_BOOL needs_sync2 = env->kind != ENV_DYNAMIC_RENDERING_SYNC1;
+            is_capable = features12.timelineSemaphore &&
+                         (!needs_sync2 || features13.synchronization2) &&
+                         (!needs_dynamic_rendering || features13.dynamicRendering);
+            is_bda = features12.bufferDeviceAddress;
+            is_maintenance4 = features13.maintenance4;
         }
 
-        VkPhysicalDeviceVulkan13Features features13 = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        };
-        VkPhysicalDeviceVulkan12Features features12 = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-            .pNext = &features13,
-        };
-        VkPhysicalDeviceFeatures2 features = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = &features12,
-        };
-        vkGetPhysicalDeviceFeatures2(devices[i], &features);
-        if (!features12.timelineSemaphore || !features13.synchronization2 ||
-            (needs_dynamic_rendering && !features13.dynamicRendering)) {
+        if (!is_capable) {
             continue;
         }
 
@@ -147,8 +199,8 @@ pick_device(
         found_discrete = is_discrete;
         env->physical_device = devices[i];
         env->family = family;
-        *has_bda = features12.bufferDeviceAddress;
-        *has_maintenance4 = features13.maintenance4;
+        *has_bda = is_bda;
+        *has_maintenance4 = is_maintenance4;
     }
 
     free(devices);
@@ -160,8 +212,20 @@ pick_device(
 // catch any use of dynamic rendering under it.
 // 0: ready, 1: nothing to test with
 static int
-env_init(Env *env, GIR_BOOL has_dynamic_rendering) {
-    *env = (Env){0};
+env_init(Env *env, EnvKind kind) {
+    *env = (Env){.kind = kind};
+    const GIR_BOOL is_legacy = kind == ENV_LEGACY;
+    const GIR_BOOL has_dynamic_rendering = kind != ENV_RENDER_PASS && !is_legacy;
+    switch (kind) {
+    case ENV_DYNAMIC_RENDERING: env->label = "dynamic rendering"; break;
+    case ENV_RENDER_PASS: env->label = "render pass"; break;
+    case ENV_LEGACY: env->label = "legacy (Vulkan 1.1, render pass 1, sync 1)"; break;
+    case ENV_DYNAMIC_RENDERING_SYNC1: env->label = "dynamic rendering, sync 1"; break;
+    }
+
+    env->model = has_dynamic_rendering
+                     ? GIR_EXECUTION_MODEL_DYNAMIC_RENDERING | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS
+                     : GIR_EXECUTION_MODEL_RENDER_PASS | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS;
     GIR_BOOL has_validation = has_instance_layer("VK_LAYER_KHRONOS_validation");
     const GIR_BOOL has_debug_utils = has_instance_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     if (!has_validation) {
@@ -178,7 +242,7 @@ env_init(Env *env, GIR_BOOL has_dynamic_rendering) {
     const VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "test_vulkan",
-        .apiVersion = VK_API_VERSION_1_3,
+        .apiVersion = is_legacy ? VK_API_VERSION_1_1 : VK_API_VERSION_1_3,
     };
     const VkInstanceCreateInfo instance_info = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -210,7 +274,7 @@ env_init(Env *env, GIR_BOOL has_dynamic_rendering) {
 
     GIR_BOOL has_bda = false;
     GIR_BOOL has_maintenance4 = false;
-    if (!pick_device(env, has_dynamic_rendering, &has_bda, &has_maintenance4)) {
+    if (!pick_device(env, &has_bda, &has_maintenance4)) {
         return 1;
     }
 
@@ -223,7 +287,7 @@ env_init(Env *env, GIR_BOOL has_dynamic_rendering) {
     };
     VkPhysicalDeviceVulkan13Features features13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .synchronization2 = VK_TRUE,
+        .synchronization2 = kind == ENV_DYNAMIC_RENDERING_SYNC1 ? VK_FALSE : VK_TRUE,
         .dynamicRendering = has_dynamic_rendering ? VK_TRUE : VK_FALSE,
         // LocalSizeId, which specialized local sizes compile to
         .maintenance4 = has_maintenance4 ? VK_TRUE : VK_FALSE,
@@ -234,11 +298,18 @@ env_init(Env *env, GIR_BOOL has_dynamic_rendering) {
         .timelineSemaphore = VK_TRUE,
         .bufferDeviceAddress = has_bda ? VK_TRUE : VK_FALSE,
     };
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+        .timelineSemaphore = VK_TRUE,
+    };
+    const char *device_extensions[] = {VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME};
     const VkDeviceCreateInfo device_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = &features12,
+        .pNext = is_legacy ? (const void *)&timeline : (const void *)&features12,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = is_legacy ? 1 : 0,
+        .ppEnabledExtensionNames = device_extensions,
     };
     if (vkCreateDevice(env->physical_device, &device_info, GIR_NULLPTR, &env->device) !=
         VK_SUCCESS) {
@@ -248,6 +319,16 @@ env_init(Env *env, GIR_BOOL has_dynamic_rendering) {
     }
 
     vkGetDeviceQueue(env->device, env->family, 0, &env->queue);
+    // what the device was created with, and so what the driver may call
+    env->features |= GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE;
+    if (kind != ENV_LEGACY) {
+        env->features |= GIR_VULKAN_FEATURE_RENDER_PASS_2;
+    }
+
+    if (kind != ENV_LEGACY && kind != ENV_DYNAMIC_RENDERING_SYNC1) {
+        env->features |= GIR_VULKAN_FEATURE_SYNCHRONIZATION_2;
+    }
+
     if (has_bda) {
         env->features |= GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS;
     }
@@ -587,8 +668,10 @@ typedef enum DispatchKind DispatchKind;
 
 // Adds a push constant to the first ELEMENTS values of a longer buffer, dispatched in four ways.
 static void
-run_add(const Env *env, GirExecutionModel model, DispatchKind kind, const char *what) {
-    GirVulkanContext *context = new_context(env, model);
+run_add(const Env *env, DispatchKind kind, const char *name) {
+    char what[128];
+    snprintf(what, sizeof(what), "%s: %s", env->label, name);
+    GirVulkanContext *context = new_context(env, env->model);
     if (!context) {
         return;
     }
@@ -696,36 +779,36 @@ run_add(const Env *env, GirExecutionModel model, DispatchKind kind, const char *
 }
 
 static void
-test_compute_dispatch(const Env *env, const Env *render_pass_env) {
-    run_add(env, GIR_EXECUTION_MODEL_NONE, DISPATCH_INVOCATIONS, "invocations, default model");
-    run_add(
-        render_pass_env,
-        GIR_EXECUTION_MODEL_RENDER_PASS | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS,
-        DISPATCH_INVOCATIONS,
-        "invocations, render pass model"
-    );
+test_compute_dispatch(const Env *env) {
+    run_add(env, DISPATCH_INVOCATIONS, "invocations");
 }
 
 static void
 test_explicit_groups(const Env *env) {
-    run_add(env, GIR_EXECUTION_MODEL_NONE, DISPATCH_GROUPS, "explicit groups");
+    run_add(env, DISPATCH_GROUPS, "explicit groups");
 }
 
 static void
 test_specialized_local_size(const Env *env) {
-    run_add(env, GIR_EXECUTION_MODEL_NONE, DISPATCH_SPECIALIZED, "specialized local size");
+    if (env->kind == ENV_LEGACY) {
+        printf("note: %s: skipping specialized local size, it needs maintenance4\n", env->label);
+
+        return;
+    }
+
+    run_add(env, DISPATCH_SPECIALIZED, "specialized local size");
 }
 
 static void
 test_indirect_dispatch(const Env *env) {
-    run_add(env, GIR_EXECUTION_MODEL_NONE, DISPATCH_INDIRECT, "indirect dispatch");
+    run_add(env, DISPATCH_INDIRECT, "indirect dispatch");
 }
 
 #define IMAGE_SIZE 16u
 
 static void
 test_storage_image(const Env *env) {
-    GirVulkanContext *context = new_context(env, GIR_EXECUTION_MODEL_NONE);
+    GirVulkanContext *context = new_context(env, env->model);
     if (!context) {
         return;
     }
@@ -1042,11 +1125,7 @@ bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver
 
 static void
 test_bindless(const Env *env) {
-    GirVulkanContext *context = new_context(
-        env,
-        GIR_EXECUTION_MODEL_DYNAMIC_RENDERING | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS |
-            GIR_EXECUTION_MODEL_BINDLESS
-    );
+    GirVulkanContext *context = new_context(env, env->model | GIR_EXECUTION_MODEL_BINDLESS);
     if (!context) {
         return;
     }
@@ -1892,7 +1971,9 @@ case_static_viewport(
 }
 
 static void
-test_graphics(const Env *env, GirExecutionModel model, const char *label) {
+test_graphics(const Env *env) {
+    const GirExecutionModel model = env->model;
+    const char *label = env->label;
     case_triangle(env, model, label, GIR_FRONT_FACE_CLOCKWISE, true, 0);
     case_triangle(env, model, label, GIR_FRONT_FACE_COUNTER_CLOCKWISE, false, 0);
     case_triangle(env, model, label, GIR_FRONT_FACE_CLOCKWISE, true, 256);
@@ -1926,34 +2007,52 @@ test_graphics(const Env *env, GirExecutionModel model, const char *label) {
     case_static_viewport(env, model, label, TARGET_SIZE / 2);
 }
 
+static void
+test_env(const Env *env) {
+    printf("env: %s\n", env->label);
+    test_compute_dispatch(env);
+    test_explicit_groups(env);
+    test_specialized_local_size(env);
+    test_indirect_dispatch(env);
+    test_storage_image(env);
+    test_bindless(env);
+    test_graphics(env);
+}
+
 int
 main(void) {
-    Env env = {0};
-    Env render_pass_env = {0};
-    if (env_init(&env, true) != 0 || env_init(&render_pass_env, false) != 0) {
-        printf("SKIP: no usable Vulkan instance or device\n");
-        env_free(&env);
-        env_free(&render_pass_env);
-
-        return 0;
+    const EnvKind kinds[] = {
+        ENV_DYNAMIC_RENDERING,
+        ENV_RENDER_PASS,
+        ENV_LEGACY,
+        ENV_DYNAMIC_RENDERING_SYNC1,
+    };
+    Env envs[ARRAY_LEN(kinds)] = {{0}};
+    GIR_BOOL is_ready[ARRAY_LEN(kinds)] = {false};
+    for (u32 i = 0; i < ARRAY_LEN(kinds); ++i) {
+        is_ready[i] = env_init(&envs[i], kinds[i]) == 0;
+        if (!is_ready[i]) {
+            printf("note: env %u cannot run on this machine\n", i);
+        }
     }
 
-    test_execution_model_bitmask(&env);
-    test_pipeline_registry(&env);
-    test_compute_dispatch(&env, &render_pass_env);
-    test_explicit_groups(&env);
-    test_specialized_local_size(&env);
-    test_indirect_dispatch(&env);
-    test_storage_image(&env);
-    test_bindless(&env);
-    test_graphics(&env, GIR_EXECUTION_MODEL_NONE, "dynamic rendering");
-    test_graphics(
-        &render_pass_env,
-        GIR_EXECUTION_MODEL_RENDER_PASS | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS,
-        "render pass"
-    );
-    env_free(&env);
-    env_free(&render_pass_env);
+    // the first environment is the baseline, without it there is nothing to compare against
+    if (!is_ready[0]) {
+        printf("SKIP: no usable Vulkan instance or device\n");
+    } else {
+        test_execution_model_bitmask(&envs[0]);
+        test_pipeline_registry(&envs[0]);
+        for (u32 i = 0; i < ARRAY_LEN(kinds); ++i) {
+            if (is_ready[i]) {
+                test_env(&envs[i]);
+            }
+        }
+    }
+
+    for (u32 i = 0; i < ARRAY_LEN(kinds); ++i) {
+        env_free(&envs[i]);
+    }
+
     if (validation_errors) {
         fprintf(stderr, "%d validation errors\n", validation_errors);
     }

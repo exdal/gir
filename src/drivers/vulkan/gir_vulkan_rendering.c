@@ -14,6 +14,118 @@ struct GirVulkanPassAttachment {
     VkImageAspectFlags aspect;
 };
 
+// a format without stencil has no stencil to load or store
+static VkAttachmentLoadOp
+gir_vulkan_stencil_load(const GirVulkanPassAttachment *attachment) {
+    return (attachment->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0
+               ? attachment->load_op
+               : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+}
+
+static VkAttachmentStoreOp
+gir_vulkan_stencil_store(const GirVulkanPassAttachment *attachment) {
+    return (attachment->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0
+               ? attachment->store_op
+               : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+}
+
+static VkResult
+gir_vulkan_create_render_pass2(
+    GirVulkanContext *context, Arena *arena, const GirVulkanPassAttachment *attachments,
+    u32 colors_len, GIR_BOOL has_depth, u32 view_mask, VkRenderPass *out
+) {
+    const u32 len = colors_len + (has_depth ? 1 : 0);
+    VkAttachmentDescription2 *descriptions =
+        push_array(arena, VkAttachmentDescription2, GIR_MAX(len, 1));
+    VkAttachmentReference2 *references = push_array(arena, VkAttachmentReference2, GIR_MAX(len, 1));
+    for (u32 i = 0; i < len; ++i) {
+        const GirVulkanPassAttachment *attachment = &attachments[i];
+        descriptions[i] = (VkAttachmentDescription2){
+            .sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
+            .format = attachment->format,
+            .samples = attachment->samples,
+            .loadOp = attachment->load_op,
+            .storeOp = attachment->store_op,
+            .stencilLoadOp = gir_vulkan_stencil_load(attachment),
+            .stencilStoreOp = gir_vulkan_stencil_store(attachment),
+            .initialLayout = attachment->layout,
+            .finalLayout = attachment->layout,
+        };
+        references[i] = (VkAttachmentReference2){
+            .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
+            .attachment = i,
+            .layout = attachment->layout,
+            .aspectMask = attachment->aspect,
+        };
+    }
+
+    const VkSubpassDescription2 subpass = {
+        .sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2,
+        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .viewMask = view_mask,
+        .colorAttachmentCount = colors_len,
+        .pColorAttachments = references,
+        .pDepthStencilAttachment = has_depth ? &references[colors_len] : GIR_NULLPTR,
+    };
+    const VkRenderPassCreateInfo2 info = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2,
+        .attachmentCount = len,
+        .pAttachments = descriptions,
+        .subpassCount = 1,
+        .pSubpasses = &subpass,
+    };
+
+    return context->fn.vkCreateRenderPass2(context->device, &info, GIR_NULLPTR, out);
+}
+
+// the original command, which takes the view mask in a chained struct
+static VkResult
+gir_vulkan_create_render_pass1(
+    GirVulkanContext *context, Arena *arena, const GirVulkanPassAttachment *attachments,
+    u32 colors_len, GIR_BOOL has_depth, u32 view_mask, VkRenderPass *out
+) {
+    const u32 len = colors_len + (has_depth ? 1 : 0);
+    VkAttachmentDescription *descriptions =
+        push_array(arena, VkAttachmentDescription, GIR_MAX(len, 1));
+    VkAttachmentReference *references = push_array(arena, VkAttachmentReference, GIR_MAX(len, 1));
+    for (u32 i = 0; i < len; ++i) {
+        const GirVulkanPassAttachment *attachment = &attachments[i];
+        descriptions[i] = (VkAttachmentDescription){
+            .format = attachment->format,
+            .samples = attachment->samples,
+            .loadOp = attachment->load_op,
+            .storeOp = attachment->store_op,
+            .stencilLoadOp = gir_vulkan_stencil_load(attachment),
+            .stencilStoreOp = gir_vulkan_stencil_store(attachment),
+            .initialLayout = attachment->layout,
+            .finalLayout = attachment->layout,
+        };
+        references[i] = (VkAttachmentReference){.attachment = i, .layout = attachment->layout};
+    }
+
+    const VkSubpassDescription subpass = {
+        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .colorAttachmentCount = colors_len,
+        .pColorAttachments = references,
+        .pDepthStencilAttachment = has_depth ? &references[colors_len] : GIR_NULLPTR,
+    };
+    const VkRenderPassMultiviewCreateInfo multiview = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
+        .subpassCount = 1,
+        .pViewMasks = &view_mask,
+    };
+    const VkRenderPassCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        .pNext = view_mask != 0 ? &multiview : GIR_NULLPTR,
+        .attachmentCount = len,
+        .pAttachments = descriptions,
+        .subpassCount = 1,
+        .pSubpasses = &subpass,
+    };
+
+    return context->fn.vkCreateRenderPass(context->device, &info, GIR_NULLPTR, out);
+}
+
 // The attachments are the colors, then the depth one if has_depth. The pass has one subpass that
 // keeps every attachment in its layout, barriers outside the pass move them between layouts.
 static GirResult
@@ -49,48 +161,29 @@ gir_vulkan_render_pass(
         }
     }
 
-    VkAttachmentDescription2 *descriptions =
-        push_array(arena, VkAttachmentDescription2, GIR_MAX(len, 1));
-    VkAttachmentReference2 *references = push_array(arena, VkAttachmentReference2, GIR_MAX(len, 1));
-    for (u32 i = 0; i < len; ++i) {
-        const GirVulkanPassAttachment *attachment = &attachments[i];
-        const GIR_BOOL has_stencil = (attachment->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
-        descriptions[i] = (VkAttachmentDescription2){
-            .sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
-            .format = attachment->format,
-            .samples = attachment->samples,
-            .loadOp = attachment->load_op,
-            .storeOp = attachment->store_op,
-            .stencilLoadOp = has_stencil ? attachment->load_op : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            .stencilStoreOp = has_stencil ? attachment->store_op : VK_ATTACHMENT_STORE_OP_DONT_CARE,
-            .initialLayout = attachment->layout,
-            .finalLayout = attachment->layout,
-        };
-        references[i] = (VkAttachmentReference2){
-            .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
-            .attachment = i,
-            .layout = attachment->layout,
-            .aspectMask = attachment->aspect,
-        };
+    VkResult result;
+    if (context->features & GIR_VULKAN_FEATURE_RENDER_PASS_2) {
+        result = gir_vulkan_create_render_pass2(
+            context,
+            arena,
+            attachments,
+            colors_len,
+            has_depth,
+            view_mask,
+            out
+        );
+    } else {
+        result = gir_vulkan_create_render_pass1(
+            context,
+            arena,
+            attachments,
+            colors_len,
+            has_depth,
+            view_mask,
+            out
+        );
     }
 
-    const VkSubpassDescription2 subpass = {
-        .sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2,
-        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-        .viewMask = view_mask,
-        .colorAttachmentCount = colors_len,
-        .pColorAttachments = references,
-        .pDepthStencilAttachment = has_depth ? &references[colors_len] : GIR_NULLPTR,
-    };
-    const VkRenderPassCreateInfo2 info = {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2,
-        .attachmentCount = len,
-        .pAttachments = descriptions,
-        .subpassCount = 1,
-        .pSubpasses = &subpass,
-    };
-    const VkResult result =
-        context->fn.vkCreateRenderPass2(context->device, &info, GIR_NULLPTR, out);
     if (result != VK_SUCCESS) {
         return gir_vulkan_result(result);
     }
@@ -215,15 +308,18 @@ gir_vulkan_attachment(
         return result;
     }
 
+    // An attachment only read keeps what a store would write over. Dynamic rendering comes with
+    // the store op that does nothing, a render pass may not have it.
     const GirAccess written = GIR_ACCESS_COLOR_WRITE | GIR_ACCESS_DEPTH_STENCIL_WRITE;
+    const GIR_BOOL has_store_none =
+        (frame->context->execution_model & GIR_EXECUTION_MODEL_DYNAMIC_RENDERING) != 0;
+    const GIR_BOOL is_stored = (source->access & written) != 0 || !has_store_none;
     *attachment = (GirVulkanPassAttachment){
         .format = gir_vulkan_format(frame->context, format),
         .samples = gir_vulkan_samples(source->image.image.samples),
         .load_op = gir_vulkan_load_op(source->load_op),
-        // an attachment only read keeps what the store would write over
-        .store_op = (source->access & written) != 0 ? VK_ATTACHMENT_STORE_OP_STORE
-                                                    : VK_ATTACHMENT_STORE_OP_NONE,
-        .layout = gir_vulkan_layout(source->access),
+        .store_op = is_stored ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_NONE,
+        .layout = gir_vulkan_layout(source->access, aspect),
         .aspect = aspect,
     };
     *clear = gir_vulkan_clear_value(&source->clear, aspect);
@@ -413,12 +509,17 @@ gir_vulkan_open_render_pass(
         .clearValueCount = len,
         .pClearValues = clears,
     };
-    const VkSubpassBeginInfo subpass = {
-        .sType = VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO,
-        .contents = VK_SUBPASS_CONTENTS_INLINE,
-    };
     GirVulkanList *recorded = &frame->lists.data[list];
-    context->fn.vkCmdBeginRenderPass2(recorded->buffer, &begin, &subpass);
+    if (context->features & GIR_VULKAN_FEATURE_RENDER_PASS_2) {
+        const VkSubpassBeginInfo subpass = {
+            .sType = VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO,
+            .contents = VK_SUBPASS_CONTENTS_INLINE,
+        };
+        context->fn.vkCmdBeginRenderPass2(recorded->buffer, &begin, &subpass);
+    } else {
+        context->fn.vkCmdBeginRenderPass(recorded->buffer, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    }
+
     recorded->is_rendering = true;
 
     return GIR_SUCCESS;
@@ -441,8 +542,14 @@ gir_vulkan_end_render_pass(GirDriverFrame *frame, GirCommandList list) {
         return;
     }
 
-    const VkSubpassEndInfo end = {.sType = VK_STRUCTURE_TYPE_SUBPASS_END_INFO};
-    frame->context->fn.vkCmdEndRenderPass2(recorded->buffer, &end);
+    const GirVulkanContext *context = frame->context;
+    if (context->features & GIR_VULKAN_FEATURE_RENDER_PASS_2) {
+        const VkSubpassEndInfo end = {.sType = VK_STRUCTURE_TYPE_SUBPASS_END_INFO};
+        context->fn.vkCmdEndRenderPass2(recorded->buffer, &end);
+    } else {
+        context->fn.vkCmdEndRenderPass(recorded->buffer);
+    }
+
     recorded->is_rendering = false;
 }
 
@@ -573,6 +680,13 @@ gir_vulkan_cmd_draw_indirect(
     const VkBuffer commands = gir_vulkan_buffer_handle(&draw->buffer);
     const u64 offset = draw->buffer.offset + draw->offset;
     if (draw->has_count_buffer) {
+        // a device of Vulkan 1.1 may lack the count draws
+        if (!fn->vkCmdDrawIndirectCount || !fn->vkCmdDrawIndexedIndirectCount) {
+            gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+
+            return;
+        }
+
         const VkBuffer count = gir_vulkan_buffer_handle(&draw->count_buffer);
         const u64 count_offset = draw->count_buffer.offset + draw->count_offset;
         if (is_indexed) {

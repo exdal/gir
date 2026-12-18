@@ -183,13 +183,9 @@ gir_vulkan_write_descriptor(
     case GIR_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
     case GIR_DESCRIPTOR_TYPE_STORAGE_IMAGE:
     case GIR_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
+        const VkImageAspectFlags aspect = gir_vulkan_descriptor_aspect(&descriptor->image);
         VkImageView view;
-        const GirResult result = gir_vulkan_image_view(
-            frame,
-            &descriptor->image,
-            gir_vulkan_descriptor_aspect(&descriptor->image),
-            &view
-        );
+        const GirResult result = gir_vulkan_image_view(frame, &descriptor->image, aspect, &view);
         if (result != GIR_SUCCESS) {
             return result;
         }
@@ -198,7 +194,7 @@ gir_vulkan_write_descriptor(
         writes->images[i] = (VkDescriptorImageInfo){
             .sampler = is_combined ? sampler : VK_NULL_HANDLE,
             .imageView = view,
-            .imageLayout = gir_vulkan_layout(descriptor->access),
+            .imageLayout = gir_vulkan_layout(descriptor->access, aspect),
         };
         write->pImageInfo = &writes->images[i];
     } break;
