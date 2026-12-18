@@ -42,8 +42,11 @@ gir_vulkan_check_shaders(
     GirShaderStage seen = GIR_SHADER_STAGE_NONE;
     for (u32 i = 0; i < info->shaders_len; i++) {
         const GirShaderInfo *shader = &info->shaders[i];
-        if (!gir_vulkan_is_one_stage(shader->stage) || (seen & shader->stage) != 0 ||
-            !shader->code || shader->code_size == 0 || shader->code_size % 4 != 0) {
+        // a ray tracing pipeline may have several shaders of a stage
+        const GIR_BOOL is_repeated =
+            (seen & shader->stage) != 0 && (shader->stage & GIR_VULKAN_RAY_TRACING_STAGES) == 0;
+        if (!gir_vulkan_is_one_stage(shader->stage) || is_repeated || !shader->code ||
+            shader->code_size == 0 || shader->code_size % 4 != 0) {
             return GIR_ERROR_INVALID_PIPELINE;
         }
 
@@ -52,7 +55,14 @@ gir_vulkan_check_shaders(
 
     *stages = seen;
     if ((seen & GIR_VULKAN_RAY_TRACING_STAGES) != 0) {
-        return GIR_ERROR_UNSUPPORTED;
+        *bind_point = VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR;
+        if ((seen & ~GIR_VULKAN_RAY_TRACING_STAGES) != 0) {
+            return GIR_ERROR_INVALID_PIPELINE;
+        }
+
+        return (context->features & GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE) != 0
+                   ? GIR_SUCCESS
+                   : GIR_ERROR_UNSUPPORTED;
     }
 
     if ((seen & GIR_SHADER_STAGE_COMPUTE) != 0) {
@@ -165,6 +175,74 @@ gir_vulkan_check_vertex_input(
     return true;
 }
 
+// the stage a group's shader field must be, or GIR_SHADER_UNUSED when the field may be left out
+static GIR_BOOL
+gir_vulkan_check_group_shader(
+    const GirPipelineInfo *info, u32 index, GirShaderStage allowed, GIR_BOOL is_optional
+) {
+    if (index == GIR_SHADER_UNUSED) {
+        return is_optional;
+    }
+
+    return index < info->shaders_len && (info->shaders[index].stage & allowed) != 0;
+}
+
+static GirResult
+gir_vulkan_check_groups(const GirVulkanContext *context, const GirPipelineInfo *info) {
+    if (info->groups_len == 0 || !info->groups) {
+        return GIR_ERROR_INVALID_PIPELINE;
+    }
+
+    u32 generators = 0;
+    for (u32 i = 0; i < info->groups_len; i++) {
+        const GirShaderGroup *group = &info->groups[i];
+        GIR_BOOL is_valid;
+        switch (group->type) {
+        case GIR_SHADER_GROUP_TYPE_GENERAL: {
+            const GirShaderStage allowed =
+                GIR_SHADER_STAGE_RAY_GENERATION | GIR_SHADER_STAGE_MISS | GIR_SHADER_STAGE_CALLABLE;
+            is_valid = gir_vulkan_check_group_shader(info, group->general, allowed, false);
+            if (is_valid &&
+                (info->shaders[group->general].stage & GIR_SHADER_STAGE_RAY_GENERATION)) {
+                generators++;
+            }
+        } break;
+        case GIR_SHADER_GROUP_TYPE_TRIANGLES_HIT:
+        case GIR_SHADER_GROUP_TYPE_PROCEDURAL_HIT: {
+            is_valid =
+                gir_vulkan_check_group_shader(
+                    info,
+                    group->closest_hit,
+                    GIR_SHADER_STAGE_CLOSEST_HIT,
+                    true
+                ) &&
+                gir_vulkan_check_group_shader(info, group->any_hit, GIR_SHADER_STAGE_ANY_HIT, true);
+            if (group->type == GIR_SHADER_GROUP_TYPE_PROCEDURAL_HIT) {
+                is_valid = is_valid && gir_vulkan_check_group_shader(
+                                           info,
+                                           group->intersection,
+                                           GIR_SHADER_STAGE_INTERSECTION,
+                                           false
+                                       );
+            }
+        } break;
+        default: is_valid = false; break;
+        }
+
+        if (!is_valid) {
+            return GIR_ERROR_INVALID_PIPELINE;
+        }
+    }
+
+    if (generators != 1) {
+        return GIR_ERROR_INVALID_PIPELINE;
+    }
+
+    return GIR_MAX(info->max_recursion_depth, 1) <= context->ray_tracing.max_recursion_depth
+               ? GIR_SUCCESS
+               : GIR_ERROR_UNSUPPORTED;
+}
+
 static GirResult
 gir_vulkan_check_pipeline(
     const GirVulkanContext *context, const GirPipelineInfo *info, GirShaderStage *stages,
@@ -181,6 +259,14 @@ gir_vulkan_check_pipeline(
     }
 
     if (!gir_vulkan_check_vertex_input(context, info, *stages)) {
+        return GIR_ERROR_INVALID_PIPELINE;
+    }
+
+    if (*bind_point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR) {
+        return gir_vulkan_check_groups(context, info);
+    }
+
+    if (info->groups_len != 0) {
         return GIR_ERROR_INVALID_PIPELINE;
     }
 
@@ -211,6 +297,9 @@ gir_vulkan_release_pipeline(GirVulkanContext *context, GirVulkanPipeline *pipeli
     const GirVulkanFunctions *fn = &context->fn;
     for (u32 i = 0; i < pipeline->variants.len; i++) {
         fn->vkDestroyPipeline(device, pipeline->variants.data[i].pipeline, GIR_NULLPTR);
+        if (pipeline->variants.data[i].table) {
+            gir_vulkan_destroy_resource(context, pipeline->variants.data[i].table);
+        }
     }
 
     for (u32 i = 0; i < pipeline->shaders_len; i++) {
@@ -391,6 +480,10 @@ gir_vulkan_copy_inputs(const GirPipelineInfo *info, GirVulkanPipeline *pipeline)
     );
     memcpy(pipeline->local_size, info->local_size, sizeof(pipeline->local_size));
     pipeline->local_size_spec_mask = info->local_size_spec_mask;
+    pipeline->groups_len = info->groups_len;
+    pipeline->groups =
+        gir_array_clone(pipeline->arena, info->groups, info->groups_len, sizeof(*info->groups));
+    pipeline->max_recursion_depth = GIR_MAX(info->max_recursion_depth, 1);
     memcpy(
         pipeline->local_size_spec_ids,
         info->local_size_spec_ids,
@@ -647,20 +740,30 @@ gir_vulkan_put_graphics_state(
     gir_vulkan_put_specialization(arena, bytes, state->specialization, state->specialization_len);
 }
 
+static const GirVulkanVariant *
+gir_vulkan_lookup_variant(const GirVulkanPipeline *pipeline, const GirVulkanKey *key) {
+    for (u32 i = 0; i < pipeline->variants.len; i++) {
+        const GirVulkanVariant *variant = &pipeline->variants.data[i];
+        if (gir_vulkan_key_equal(&variant->key, key)) {
+            return variant;
+        }
+    }
+
+    return GIR_NULLPTR;
+}
+
 static GIR_BOOL
 gir_vulkan_find_variant(
     const GirVulkanPipeline *pipeline, const GirVulkanKey *key, VkPipeline *out
 ) {
-    for (u32 i = 0; i < pipeline->variants.len; i++) {
-        const GirVulkanVariant *variant = &pipeline->variants.data[i];
-        if (gir_vulkan_key_equal(&variant->key, key)) {
-            *out = variant->pipeline;
-
-            return true;
-        }
+    const GirVulkanVariant *variant = gir_vulkan_lookup_variant(pipeline, key);
+    if (!variant) {
+        return false;
     }
 
-    return false;
+    *out = variant->pipeline;
+
+    return true;
 }
 
 static void
@@ -760,6 +863,211 @@ gir_vulkan_compute_variant(
     }
 
     gir_vulkan_add_variant(pipeline, &key, *out);
+
+    return GIR_SUCCESS;
+}
+
+// the regions of the table, in the order of GirVulkanList.regions
+enum {
+    GIR_VULKAN_REGION_RAY_GENERATION,
+    GIR_VULKAN_REGION_MISS,
+    GIR_VULKAN_REGION_HIT,
+    GIR_VULKAN_REGION_CALLABLE,
+    GIR_VULKAN_REGIONS,
+};
+
+static u32
+gir_vulkan_group_region(const GirVulkanPipeline *pipeline, const GirShaderGroup *group) {
+    if (group->type != GIR_SHADER_GROUP_TYPE_GENERAL) {
+        return GIR_VULKAN_REGION_HIT;
+    }
+
+    switch (pipeline->shaders[group->general].stage) {
+    case VK_SHADER_STAGE_RAYGEN_BIT_KHR: return GIR_VULKAN_REGION_RAY_GENERATION;
+    case VK_SHADER_STAGE_MISS_BIT_KHR: return GIR_VULKAN_REGION_MISS;
+    default: return GIR_VULKAN_REGION_CALLABLE;
+    }
+}
+
+static VkRayTracingShaderGroupCreateInfoKHR *
+gir_vulkan_group_infos(Arena *arena, const GirVulkanPipeline *pipeline) {
+    VkRayTracingShaderGroupCreateInfoKHR *infos =
+        push_array(arena, VkRayTracingShaderGroupCreateInfoKHR, pipeline->groups_len);
+    for (u32 i = 0; i < pipeline->groups_len; i++) {
+        const GirShaderGroup *group = &pipeline->groups[i];
+        infos[i] = (VkRayTracingShaderGroupCreateInfoKHR){
+            .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
+            .generalShader = VK_SHADER_UNUSED_KHR,
+            .closestHitShader = VK_SHADER_UNUSED_KHR,
+            .anyHitShader = VK_SHADER_UNUSED_KHR,
+            .intersectionShader = VK_SHADER_UNUSED_KHR,
+        };
+        if (group->type == GIR_SHADER_GROUP_TYPE_GENERAL) {
+            infos[i].type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
+            infos[i].generalShader = group->general;
+
+            continue;
+        }
+
+        const GIR_BOOL is_procedural = group->type == GIR_SHADER_GROUP_TYPE_PROCEDURAL_HIT;
+        infos[i].type = is_procedural ? VK_RAY_TRACING_SHADER_GROUP_TYPE_PROCEDURAL_HIT_GROUP_KHR
+                                      : VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR;
+        infos[i].closestHitShader = group->closest_hit;
+        infos[i].anyHitShader = group->any_hit;
+        if (is_procedural) {
+            infos[i].intersectionShader = group->intersection;
+        }
+    }
+
+    return infos;
+}
+
+// Makes the shader binding table of a ray tracing pipeline. A region without groups stays zero.
+static GirResult
+gir_vulkan_build_table(
+    GirDriverFrame *frame, const GirVulkanPipeline *pipeline, VkPipeline made,
+    GirVulkanVariant *variant
+) {
+    GirVulkanContext *context = frame->context;
+    const u64 handle_size = context->ray_tracing.handle_size;
+    const u64 handle_stride = GIR_ALIGN_UP(handle_size, (u64)context->ray_tracing.handle_alignment);
+    const u64 base_alignment = context->ray_tracing.base_alignment;
+    u8 *handles = push_array(frame->arena, u8, (u64)pipeline->groups_len * handle_size);
+    VkResult vk_result = context->fn.vkGetRayTracingShaderGroupHandlesKHR(
+        context->device,
+        made,
+        0,
+        pipeline->groups_len,
+        (usize)pipeline->groups_len * handle_size,
+        handles
+    );
+    if (vk_result != VK_SUCCESS) {
+        return gir_vulkan_result(vk_result);
+    }
+
+    u32 counts[GIR_VULKAN_REGIONS] = {0};
+    for (u32 i = 0; i < pipeline->groups_len; i++) {
+        counts[gir_vulkan_group_region(pipeline, &pipeline->groups[i])]++;
+    }
+
+    u64 offsets[GIR_VULKAN_REGIONS];
+    u64 total = 0;
+    for (u32 region = 0; region < GIR_VULKAN_REGIONS; region++) {
+        total = GIR_ALIGN_UP(total, base_alignment);
+        offsets[region] = total;
+        total += counts[region] * handle_stride;
+    }
+
+    GirVulkanResource *table;
+    const GirResult result = gir_vulkan_create_buffer_resource(
+        context,
+        total + base_alignment,
+        VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        GIR_MEMORY_LOCATION_CPU_TO_GPU,
+        "shader binding table",
+        &table
+    );
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    // CPU_TO_GPU memory is host coherent, so the writes need no flush
+    const VkBufferDeviceAddressInfo address_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+        .buffer = table->buffer,
+    };
+    const u64 address = context->fn.vkGetBufferDeviceAddress(context->device, &address_info);
+    const u64 shift = GIR_ALIGN_UP(address, base_alignment) - address;
+    memset(table->mapped, 0, total + base_alignment);
+    u32 filled[GIR_VULKAN_REGIONS] = {0};
+    for (u32 i = 0; i < pipeline->groups_len; i++) {
+        const u32 region = gir_vulkan_group_region(pipeline, &pipeline->groups[i]);
+        memcpy(
+            table->mapped + shift + offsets[region] + filled[region]++ * handle_stride,
+            handles + i * handle_size,
+            handle_size
+        );
+    }
+
+    variant->table = table;
+    for (u32 region = 0; region < GIR_VULKAN_REGIONS; region++) {
+        if (counts[region] == 0) {
+            continue;
+        }
+
+        variant->regions[region] = (VkStridedDeviceAddressRegionKHR){
+            .deviceAddress = address + shift + offsets[region],
+            .stride = handle_stride,
+            .size = counts[region] * handle_stride,
+        };
+    }
+
+    return GIR_SUCCESS;
+}
+
+// Scratch stays in the frame's arena, which is cleared when the frame is begun again.
+static GirResult
+gir_vulkan_ray_tracing_variant(
+    GirDriverFrame *frame, GirVulkanPipeline *pipeline, const GirSpecEntry *specialization,
+    u32 specialization_len, GirVulkanVariant *out
+) {
+    GirVulkanContext *context = frame->context;
+    Arena *arena = frame->arena;
+    GirVulkanBytes bytes = {0};
+    gir_vulkan_put_specialization(arena, &bytes, specialization, specialization_len);
+    const GirVulkanKey key = gir_vulkan_key(&bytes);
+    const GirVulkanVariant *found = gir_vulkan_lookup_variant(pipeline, &key);
+    if (found) {
+        *out = *found;
+
+        return GIR_SUCCESS;
+    }
+
+    const u64 handle_stride = GIR_ALIGN_UP(
+        (u64)context->ray_tracing.handle_size,
+        (u64)context->ray_tracing.handle_alignment
+    );
+    if (handle_stride > context->ray_tracing.max_stride) {
+        return GIR_ERROR_UNSUPPORTED;
+    }
+
+    const VkSpecializationInfo spec =
+        gir_vulkan_spec_info(arena, specialization, specialization_len);
+    const VkRayTracingPipelineCreateInfoKHR info = {
+        .sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR,
+        .stageCount = pipeline->shaders_len,
+        .pStages =
+            gir_vulkan_stage_infos(arena, pipeline, specialization_len != 0 ? &spec : GIR_NULLPTR),
+        .groupCount = pipeline->groups_len,
+        .pGroups = gir_vulkan_group_infos(arena, pipeline),
+        .maxPipelineRayRecursionDepth = pipeline->max_recursion_depth,
+        .layout = pipeline->layout,
+    };
+    VkPipeline made;
+    const VkResult vk_result = context->fn.vkCreateRayTracingPipelinesKHR(
+        context->device,
+        VK_NULL_HANDLE,
+        VK_NULL_HANDLE,
+        1,
+        &info,
+        GIR_NULLPTR,
+        &made
+    );
+    if (vk_result != VK_SUCCESS) {
+        return gir_vulkan_result(vk_result);
+    }
+
+    GirVulkanVariant variant = {.pipeline = made};
+    const GirResult result = gir_vulkan_build_table(frame, pipeline, made, &variant);
+    if (result != GIR_SUCCESS) {
+        context->fn.vkDestroyPipeline(context->device, made, GIR_NULLPTR);
+
+        return result;
+    }
+
+    variant.key = gir_vulkan_key_clone(pipeline->arena, &key);
+    gir_array_push(pipeline->arena, &pipeline->variants, variant);
+    *out = variant;
 
     return GIR_SUCCESS;
 }
@@ -1028,14 +1336,30 @@ gir_vulkan_cmd_bind_pipeline(
 ) {
     GirVulkanContext *context = frame->context;
     GirVulkanPipeline *pipeline = gir_vulkan_pipeline(context, id);
-    if (!pipeline || pipeline->bind_point != VK_PIPELINE_BIND_POINT_COMPUTE ||
+    const GIR_BOOL is_ray_tracing =
+        pipeline && pipeline->bind_point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR;
+    if (!pipeline || (pipeline->bind_point != VK_PIPELINE_BIND_POINT_COMPUTE && !is_ray_tracing) ||
         (specialization_len != 0 && !specialization)) {
         return GIR_ERROR_INVALID_PIPELINE;
     }
 
     VkPipeline made;
-    const GirResult result =
-        gir_vulkan_compute_variant(frame, pipeline, specialization, specialization_len, &made);
+    GirVulkanVariant variant = {0};
+    GirResult result;
+    if (is_ray_tracing) {
+        result = gir_vulkan_ray_tracing_variant(
+            frame,
+            pipeline,
+            specialization,
+            specialization_len,
+            &variant
+        );
+        made = variant.pipeline;
+    } else {
+        result =
+            gir_vulkan_compute_variant(frame, pipeline, specialization, specialization_len, &made);
+    }
+
     if (result != GIR_SUCCESS) {
         return result;
     }
@@ -1043,8 +1367,43 @@ gir_vulkan_cmd_bind_pipeline(
     const VkCommandBuffer buffer = gir_vulkan_command_buffer(frame, list);
     context->fn.vkCmdBindPipeline(buffer, pipeline->bind_point, made);
     gir_vulkan_bind_bindless(context, buffer, pipeline);
+    if (is_ray_tracing) {
+        GirVulkanList *recorded = &frame->lists.data[list];
+        recorded->has_ray_tracing = true;
+        memcpy(recorded->regions, variant.regions, sizeof(recorded->regions));
+    }
 
     return GIR_SUCCESS;
+}
+
+void
+gir_vulkan_cmd_trace_rays(
+    GirDriverFrame *frame, GirCommandList list, u32 width, u32 height, u32 depth
+) {
+    GirVulkanContext *context = frame->context;
+    if ((context->features & GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE) == 0) {
+        gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+
+        return;
+    }
+
+    const GirVulkanList *recorded = &frame->lists.data[list];
+    if (!recorded->has_ray_tracing) {
+        gir_vulkan_fail(frame, GIR_ERROR_INVALID_PIPELINE);
+
+        return;
+    }
+
+    context->fn.vkCmdTraceRaysKHR(
+        recorded->buffer,
+        &recorded->regions[GIR_VULKAN_REGION_RAY_GENERATION],
+        &recorded->regions[GIR_VULKAN_REGION_MISS],
+        &recorded->regions[GIR_VULKAN_REGION_HIT],
+        &recorded->regions[GIR_VULKAN_REGION_CALLABLE],
+        width,
+        height,
+        depth
+    );
 }
 
 GirResult

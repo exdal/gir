@@ -65,6 +65,16 @@ gir_vulkan_load_features(GirVulkanContext *context) {
         }
     }
 
+    if (features & GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE) {
+        GIR_VK_DEVICE(fn, device, vkCreateRayTracingPipelinesKHR);
+        GIR_VK_DEVICE(fn, device, vkGetRayTracingShaderGroupHandlesKHR);
+        GIR_VK_DEVICE(fn, device, vkCmdTraceRaysKHR);
+        if (!fn->vkCreateRayTracingPipelinesKHR || !fn->vkGetRayTracingShaderGroupHandlesKHR ||
+            !fn->vkCmdTraceRaysKHR) {
+            return false;
+        }
+    }
+
     GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndirectCount, vkCmdDrawIndirectCountKHR);
     GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndexedIndirectCount, vkCmdDrawIndexedIndirectCountKHR);
 
@@ -225,8 +235,17 @@ gir_vulkan_query_device(GirVulkanContext *context) {
     VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
     };
+    VkPhysicalDeviceRayTracingPipelinePropertiesKHR ray_tracing = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR,
+    };
     const GIR_BOOL is_accelerated =
         (context->features & GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE) != 0;
+    const GIR_BOOL is_ray_traced =
+        (context->features & GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE) != 0;
+    if (is_accelerated) {
+        acceleration.pNext = is_ray_traced ? &ray_tracing : GIR_NULLPTR;
+    }
+
     VkPhysicalDeviceProperties2 properties = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
         .pNext = is_accelerated ? &acceleration : GIR_NULLPTR,
@@ -236,6 +255,14 @@ gir_vulkan_query_device(GirVulkanContext *context) {
     context->scratch_alignment =
         is_accelerated ? GIR_MAX(acceleration.minAccelerationStructureScratchOffsetAlignment, 1)
                        : 1;
+    if (is_ray_traced) {
+        context->ray_tracing.handle_size = ray_tracing.shaderGroupHandleSize;
+        context->ray_tracing.handle_alignment = GIR_MAX(ray_tracing.shaderGroupHandleAlignment, 1);
+        context->ray_tracing.base_alignment = GIR_MAX(ray_tracing.shaderGroupBaseAlignment, 1);
+        context->ray_tracing.max_recursion_depth = ray_tracing.maxRayRecursionDepth;
+        context->ray_tracing.max_stride = ray_tracing.maxShaderGroupStride;
+    }
+
     context->fn.vkGetPhysicalDeviceMemoryProperties(
         context->physical_device,
         &context->memory_properties
@@ -341,6 +368,11 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
 
     if ((info->features & GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE) &&
         !(info->features & GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS)) {
+        return GIR_ERROR_UNSUPPORTED;
+    }
+
+    if ((info->features & GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE) &&
+        !(info->features & GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE)) {
         return GIR_ERROR_UNSUPPORTED;
     }
 

@@ -92,8 +92,33 @@ struct GirExternalDescriptorSet {
     u64 handle;
 };
 
-// What a driver makes a pipeline from. The stages decide its kind: compute, or graphics otherwise.
-// The rest of the graphics state comes from each pass that binds the pipeline.
+// A shader field of a ray tracing shader group that names no shader.
+#define GIR_SHADER_UNUSED (~(u32)0)
+
+enum GirShaderGroupType {
+    // general names one ray generation, miss or callable shader
+    GIR_SHADER_GROUP_TYPE_GENERAL,
+    // closest_hit and any_hit, either of which may be GIR_SHADER_UNUSED, for triangles
+    GIR_SHADER_GROUP_TYPE_TRIANGLES_HIT,
+    // intersection, with optional closest_hit and any_hit, for AABBs
+    GIR_SHADER_GROUP_TYPE_PROCEDURAL_HIT,
+};
+typedef enum GirShaderGroupType GirShaderGroupType;
+
+// A ray tracing shader group. The shader fields are indices into GirPipelineInfo.shaders, and the
+// fields a type does not list are ignored.
+typedef struct GirShaderGroup GirShaderGroup;
+struct GirShaderGroup {
+    GirShaderGroupType type;
+    u32 general;
+    u32 closest_hit;
+    u32 any_hit;
+    u32 intersection;
+};
+
+// What a driver makes a pipeline from. The stages decide its kind: compute, a ray tracing pipeline
+// when they are ray tracing stages, or graphics otherwise. The rest of the graphics state comes
+// from each pass that binds the pipeline.
 typedef struct GirPipelineInfo GirPipelineInfo;
 struct GirPipelineInfo {
     const char *name;
@@ -120,6 +145,14 @@ struct GirPipelineInfo {
     GIR_BOOL has_bindless_set;
     u32 bindless_set;
     GirExternalDescriptorSet bindless;
+    // Ray tracing only. A trace starts at the one group whose shader is a ray generation shader.
+    // Miss indices count the miss groups in the order given, hit group offsets (an instance's
+    // offset plus a trace's record offset and stride) count the hit groups in order, and callable
+    // indices count the callable groups in order.
+    u32 groups_len;
+    const GirShaderGroup *groups;
+    // how deeply traces may nest, 0 means 1
+    u32 max_recursion_depth;
 };
 
 enum GirIndexType {

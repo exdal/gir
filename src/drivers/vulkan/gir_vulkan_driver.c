@@ -1906,7 +1906,7 @@ gir_vulkan_driver_ops(GirDriver *driver) {
     driver->cmd_draw_mesh_tasks_indirect = gir_vulkan_unsupported_mesh_indirect;
     driver->cmd_dispatch = gir_vulkan_cmd_dispatch;
     driver->cmd_dispatch_indirect = gir_vulkan_cmd_dispatch_indirect;
-    driver->cmd_trace_rays = gir_vulkan_unsupported_groups;
+    driver->cmd_trace_rays = gir_vulkan_cmd_trace_rays;
     driver->cmd_build_acceleration_structure = gir_vulkan_cmd_build_acceleration_structure;
     driver->cmd_write_acceleration_structure_properties =
         gir_vulkan_cmd_write_acceleration_structure_properties;

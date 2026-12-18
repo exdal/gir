@@ -20,6 +20,7 @@ enum GirVulkanFeature {
     GIR_VULKAN_FEATURE_MESH_SHADER = 1 << 2,
     // VK_KHR_acceleration_structure, which needs GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS too
     GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE = 1 << 3,
+    // VK_KHR_ray_tracing_pipeline, which needs GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE too
     GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE = 1 << 4,
     // synchronization2, from Vulkan 1.3 or VK_KHR_synchronization2. Without it barriers and submits
     // use the original commands.

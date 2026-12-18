@@ -116,6 +116,10 @@ struct GirVulkanFunctions {
     PFN_vkCmdBuildAccelerationStructuresKHR vkCmdBuildAccelerationStructuresKHR;
     PFN_vkCmdCopyAccelerationStructureKHR vkCmdCopyAccelerationStructureKHR;
     PFN_vkCmdWriteAccelerationStructuresPropertiesKHR vkCmdWriteAccelerationStructuresPropertiesKHR;
+    // GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE
+    PFN_vkCreateRayTracingPipelinesKHR vkCreateRayTracingPipelinesKHR;
+    PFN_vkGetRayTracingShaderGroupHandlesKHR vkGetRayTracingShaderGroupHandlesKHR;
+    PFN_vkCmdTraceRaysKHR vkCmdTraceRaysKHR;
     // Vulkan 1.2 or VK_KHR_draw_indirect_count, which the device may lack
     PFN_vkCmdDrawIndirectCount vkCmdDrawIndirectCount;
     PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCount;
@@ -188,6 +192,10 @@ struct GirVulkanList {
     GIR_BOOL is_ended;
     // a rendering scope is open, so draws and its end are recorded
     GIR_BOOL is_rendering;
+    // a ray tracing pipeline is bound, and the regions it traces with: ray generation, miss, hit
+    // and callable
+    GIR_BOOL has_ray_tracing;
+    VkStridedDeviceAddressRegionKHR regions[4];
 };
 
 // Transient buffers of a frame are ranges of a segment, which the frame resets when it is reused.
@@ -337,6 +345,10 @@ typedef struct GirVulkanVariant GirVulkanVariant;
 struct GirVulkanVariant {
     GirVulkanKey key;
     VkPipeline pipeline;
+    // ray tracing only: the shader binding table and the regions of it, in the order of
+    // GirVulkanList.regions
+    GirVulkanResource *table;
+    VkStridedDeviceAddressRegionKHR regions[4];
 };
 
 typedef struct GirVulkanRenderPass GirVulkanRenderPass;
@@ -374,6 +386,10 @@ struct GirVulkanPipeline {
     u32 local_size[3];
     u32 local_size_spec_mask;
     u32 local_size_spec_ids[3];
+    // ray tracing only
+    u32 groups_len;
+    GirShaderGroup *groups;
+    u32 max_recursion_depth;
     GIR_ARRAY(GirVulkanVariant) variants;
 };
 
@@ -388,6 +404,14 @@ struct GirVulkanContext {
     VkPhysicalDeviceLimits limits;
     VkPhysicalDeviceMemoryProperties memory_properties;
     u64 scratch_alignment;
+    // from VkPhysicalDeviceRayTracingPipelinePropertiesKHR, zero without the feature
+    struct {
+        u32 handle_size;
+        u32 handle_alignment;
+        u32 base_alignment;
+        u32 max_recursion_depth;
+        u32 max_stride;
+    } ray_tracing;
     VkFormat d24_plus;
     VkFormat d24_plus_s8;
     GirVulkanQueueState queues[GIR_VULKAN_QUEUES];
@@ -460,6 +484,9 @@ void gir_vulkan_destroy_pipelines(GirVulkanContext *context);
 GirResult gir_vulkan_cmd_bind_pipeline(
     GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
     const GirSpecEntry *specialization, u32 specialization_len
+);
+void gir_vulkan_cmd_trace_rays(
+    GirDriverFrame *frame, GirCommandList list, u32 width, u32 height, u32 depth
 );
 void gir_vulkan_cmd_push_constants(
     GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline, u32 offset,

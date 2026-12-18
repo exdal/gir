@@ -97,6 +97,9 @@ struct Env {
     GIR_BOOL has_acceleration;
     u64 scratch_alignment;
     AccelFns accel;
+    // VK_KHR_ray_tracing_pipeline too, on the same envs
+    GIR_BOOL has_ray_tracing;
+    u32 max_recursion_depth;
 };
 
 static VkDebugUtilsMessengerCreateInfoEXT
@@ -162,7 +165,10 @@ has_device_extension(VkPhysicalDevice device, const char *name) {
 
 // Picks a device with the required features and a graphics queue, preferring a discrete one.
 static GIR_BOOL
-pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *has_acceleration) {
+pick_device(
+    Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *has_acceleration,
+    GIR_BOOL *has_ray_tracing
+) {
     u32 len = 0;
     vkEnumeratePhysicalDevices(env->instance, &len, GIR_NULLPTR);
     if (len == 0) {
@@ -180,6 +186,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *h
         GIR_BOOL is_bda = false;
         GIR_BOOL is_maintenance4 = false;
         GIR_BOOL is_acceleration = false;
+        GIR_BOOL is_ray_tracing = false;
         if (env->is_legacy) {
             // Vulkan 1.1 only has the feature structs of its own version and of extensions
             VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
@@ -199,8 +206,12 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *h
                 is_capable = timeline.timelineSemaphore;
             }
         } else if (properties.apiVersion >= VK_API_VERSION_1_3) {
+            VkPhysicalDeviceRayTracingPipelineFeaturesKHR ray_tracing = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
+            };
             VkPhysicalDeviceRayQueryFeaturesKHR ray_query = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+                .pNext = &ray_tracing,
             };
             VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
@@ -230,6 +241,9 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *h
                 has_device_extension(devices[i], VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
                 has_device_extension(devices[i], VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
                 has_device_extension(devices[i], VK_KHR_RAY_QUERY_EXTENSION_NAME);
+            is_ray_tracing =
+                is_acceleration && ray_tracing.rayTracingPipeline &&
+                has_device_extension(devices[i], VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
         }
 
         if (!is_capable) {
@@ -272,6 +286,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *h
         *has_bda = is_bda;
         *has_maintenance4 = is_maintenance4;
         *has_acceleration = is_acceleration;
+        *has_ray_tracing = is_ray_tracing;
     }
 
     free(devices);
@@ -377,7 +392,8 @@ env_init(Env *env, EnvKind kind) {
     GIR_BOOL has_bda = false;
     GIR_BOOL has_maintenance4 = false;
     GIR_BOOL has_acceleration = false;
-    if (!pick_device(env, &has_bda, &has_maintenance4, &has_acceleration)) {
+    GIR_BOOL has_ray_tracing = false;
+    if (!pick_device(env, &has_bda, &has_maintenance4, &has_acceleration, &has_ray_tracing)) {
         return 1;
     }
 
@@ -436,8 +452,13 @@ env_init(Env *env, EnvKind kind) {
         },
     };
     const GIR_BOOL has_compute_queue = env->compute_family != ~0u;
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR ray_tracing_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
+        .rayTracingPipeline = VK_TRUE,
+    };
     VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+        .pNext = has_ray_tracing ? (void *)&ray_tracing_features : GIR_NULLPTR,
         .rayQuery = VK_TRUE,
     };
     VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_features = {
@@ -463,7 +484,7 @@ env_init(Env *env, EnvKind kind) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         .timelineSemaphore = VK_TRUE,
     };
-    const char *device_extensions[5];
+    const char *device_extensions[6];
     u32 device_extensions_len = 0;
     if (is_legacy && has_timeline) {
         device_extensions[device_extensions_len++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
@@ -477,6 +498,10 @@ env_init(Env *env, EnvKind kind) {
         device_extensions[device_extensions_len++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
         device_extensions[device_extensions_len++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
         device_extensions[device_extensions_len++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+    }
+
+    if (has_ray_tracing) {
+        device_extensions[device_extensions_len++] = VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME;
     }
 
     const VkDeviceCreateInfo device_info = {
@@ -529,6 +554,17 @@ env_init(Env *env, EnvKind kind) {
         };
         vkGetPhysicalDeviceProperties2(env->physical_device, &properties2);
         env->scratch_alignment = properties.minAccelerationStructureScratchOffsetAlignment;
+        if (has_ray_tracing) {
+            env->has_ray_tracing = true;
+            env->features |= GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE;
+            VkPhysicalDeviceRayTracingPipelinePropertiesKHR ray_tracing = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR,
+            };
+            properties2.pNext = &ray_tracing;
+            vkGetPhysicalDeviceProperties2(env->physical_device, &properties2);
+            env->max_recursion_depth = ray_tracing.maxRayRecursionDepth;
+        }
+
         env->accel = (AccelFns){
             .create = (PFN_vkCreateAccelerationStructureKHR)
                 vkGetDeviceProcAddr(env->device, "vkCreateAccelerationStructureKHR"),
@@ -3302,6 +3338,9 @@ typedef struct Run Run;
 struct Run {
     GirModule *module;
     GirValueId root;
+    // when roots_len is not 0 they are the roots, and root is not used
+    const GirValueId *roots;
+    u32 roots_len;
     GirValueId builds_var;
     const GirVulkanAccelerationStructureBuild *builds;
     u32 builds_len;
@@ -3312,7 +3351,12 @@ struct Run {
 // Compiles and executes, and waits for the device. The result is the one of gir_execute.
 static GirResult
 trace_run(const Trace *trace, const Run *run, const char *what) {
-    GirProgram *program = gir_module_compile(run->module, &trace->driver.pipelines, 1, &run->root);
+    GirProgram *program = gir_module_compile(
+        run->module,
+        &trace->driver.pipelines,
+        run->roots_len != 0 ? run->roots_len : 1,
+        run->roots_len != 0 ? run->roots : &run->root
+    );
     CHECK(program != GIR_NULLPTR);
     if (!program) {
         fprintf(stderr, "%s: gir_module_compile failed\n", what);
@@ -3840,6 +3884,732 @@ test_acceleration(const Env *env) {
     trace_free(&trace);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Ray tracing pipelines: shader groups, shader binding tables and trace passes.
+// ---------------------------------------------------------------------------------------------
+
+// an AABB above the rectangle, with the same x extent
+#define BOX_MIN_Y 0.75f
+#define BOX_MAX_Y 0.95f
+
+#define RT_MAX_SHADERS 8u
+
+typedef struct RtShader RtShader;
+struct RtShader {
+    const char *name;
+    GirShaderStage stage;
+};
+
+typedef struct RtPipeline RtPipeline;
+struct RtPipeline {
+    Blob blobs[RT_MAX_SHADERS];
+    GirShaderInfo shaders[RT_MAX_SHADERS];
+    GirDescriptorBinding bindings[2];
+    GirPipelineInfo info;
+    GirPipelineId id;
+};
+
+static GirShaderGroup
+general_group(u32 shader) {
+    return (GirShaderGroup){
+        .type = GIR_SHADER_GROUP_TYPE_GENERAL,
+        .general = shader,
+        .closest_hit = GIR_SHADER_UNUSED,
+        .any_hit = GIR_SHADER_UNUSED,
+        .intersection = GIR_SHADER_UNUSED,
+    };
+}
+
+static GirShaderGroup
+triangles_group(u32 closest_hit) {
+    return (GirShaderGroup){
+        .type = GIR_SHADER_GROUP_TYPE_TRIANGLES_HIT,
+        .general = GIR_SHADER_UNUSED,
+        .closest_hit = closest_hit,
+        .any_hit = GIR_SHADER_UNUSED,
+        .intersection = GIR_SHADER_UNUSED,
+    };
+}
+
+static GirShaderGroup
+procedural_group(u32 intersection, u32 closest_hit) {
+    return (GirShaderGroup){
+        .type = GIR_SHADER_GROUP_TYPE_PROCEDURAL_HIT,
+        .general = GIR_SHADER_UNUSED,
+        .closest_hit = closest_hit,
+        .any_hit = GIR_SHADER_UNUSED,
+        .intersection = intersection,
+    };
+}
+
+static void
+rt_pipeline_free(const Trace *trace, RtPipeline *pipeline) {
+    if (pipeline->id != GIR_INVALID_PIPELINE) {
+        trace->driver.destroy_pipeline(trace->driver.user, pipeline->id);
+    }
+
+    for (u32 i = 0; i < RT_MAX_SHADERS; i++) {
+        free(pipeline->blobs[i].code);
+    }
+
+    *pipeline = (RtPipeline){.id = GIR_INVALID_PIPELINE};
+}
+
+// The result of create_pipeline, and the pipeline when it worked. The bindings are the ones every
+// ray tracing shader of the tests uses: the structure and one buffer of values.
+static GirResult
+rt_pipeline_create(
+    const Trace *trace, RtPipeline *pipeline, const RtShader *shaders, u32 shaders_len,
+    const GirShaderGroup *groups, u32 groups_len, u32 max_recursion_depth
+) {
+    *pipeline = (RtPipeline){.id = GIR_INVALID_PIPELINE};
+    for (u32 i = 0; i < shaders_len; i++) {
+        pipeline->blobs[i] = load_shader(shaders[i].name);
+        pipeline->shaders[i] = (GirShaderInfo){
+            .stage = shaders[i].stage,
+            .code = pipeline->blobs[i].code,
+            .code_size = pipeline->blobs[i].size,
+        };
+    }
+
+    pipeline->bindings[0] = binding(
+        0,
+        0,
+        GIR_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE,
+        GIR_DESCRIPTOR_USAGE_ACCELERATION_STRUCTURE
+    );
+    pipeline->bindings[1] = storage_binding(0, 1, GIR_DESCRIPTOR_USAGE_READ_WRITE);
+    pipeline->bindings[0].stages = GIR_SHADER_STAGE_RAY_GENERATION;
+    pipeline->bindings[1].stages = GIR_SHADER_STAGE_RAY_GENERATION;
+    pipeline->info = (GirPipelineInfo){
+        .name = "ray tracing test",
+        .shaders_len = shaders_len,
+        .shaders = pipeline->shaders,
+        .bindings_len = 2,
+        .bindings = pipeline->bindings,
+        .groups_len = groups_len,
+        .groups = groups,
+        .max_recursion_depth = max_recursion_depth,
+    };
+
+    return trace->driver.create_pipeline(trace->driver.user, &pipeline->info, &pipeline->id);
+}
+
+static GIR_BOOL
+rt_pipeline_make(
+    const Trace *trace, RtPipeline *pipeline, const RtShader *shaders, u32 shaders_len,
+    const GirShaderGroup *groups, u32 groups_len
+) {
+    const GirResult result =
+        rt_pipeline_create(trace, pipeline, shaders, shaders_len, groups, groups_len, 1);
+    CHECK(result == GIR_SUCCESS);
+    if (result != GIR_SUCCESS) {
+        fprintf(stderr, "create_pipeline failed: GirResult %d\n", (int)result);
+        rt_pipeline_free(trace, pipeline);
+
+        return false;
+    }
+
+    return true;
+}
+
+// What a cell holds: the inside of the rectangle, the inside of the box, and the rest, which may
+// differ between even and odd columns.
+typedef struct RtExpect RtExpect;
+struct RtExpect {
+    u32 rectangle;
+    GIR_BOOL has_box;
+    u32 box;
+    u32 outside_even;
+    u32 outside_odd;
+};
+
+static void
+rt_check_values(const u32 *values, const RtExpect *expect, const char *what) {
+    u32 wrong = 0;
+    u32 first = 0;
+    for (u32 y = 0; y < RAY_GRID; y++) {
+        for (u32 x = 0; x < RAY_GRID; x++) {
+            const f32 center_x = ((f32)x + 0.5f) / (f32)RAY_GRID;
+            const f32 center_y = ((f32)y + 0.5f) / (f32)RAY_GRID;
+            const GIR_BOOL is_x_inside = center_x >= RECT_MIN_X && center_x <= RECT_MAX_X;
+            u32 want = (x & 1) ? expect->outside_odd : expect->outside_even;
+            if (is_x_inside && center_y >= RECT_MIN_Y && center_y <= RECT_MAX_Y) {
+                want = expect->rectangle;
+            } else if (
+                expect->has_box && is_x_inside && center_y >= BOX_MIN_Y && center_y <= BOX_MAX_Y
+            ) {
+                want = expect->box;
+            }
+
+            const u32 got = values[y * RAY_GRID + x];
+            if (got != want) {
+                if (wrong == 0) {
+                    first = y * RAY_GRID + x;
+                }
+
+                wrong++;
+            }
+        }
+    }
+
+    CHECK(wrong == 0);
+    if (wrong != 0) {
+        fprintf(
+            stderr,
+            "%s: %u of %u cells are wrong, the first is cell %u with %u\n",
+            what,
+            wrong,
+            RAY_GRID * RAY_GRID,
+            first,
+            values[first]
+        );
+    }
+}
+
+// the rectangle's triangles and, when asked, the box, with the offsets of the groups their
+// instances pick
+typedef struct RtScene RtScene;
+struct RtScene {
+    Structure triangles;
+    Structure box;
+    Structure tlas;
+    Scratch triangles_scratch;
+    Scratch box_scratch;
+    Scratch tlas_scratch;
+    GirBuffer aabbs;
+    GirBuffer instances;
+};
+
+static void
+rt_scene_free(const Trace *trace, RtScene *scene) {
+    structure_free(trace, &scene->tlas);
+    structure_free(trace, &scene->box);
+    structure_free(trace, &scene->triangles);
+    destroy_if_made(trace->context, &scene->tlas_scratch.buffer);
+    destroy_if_made(trace->context, &scene->box_scratch.buffer);
+    destroy_if_made(trace->context, &scene->triangles_scratch.buffer);
+    destroy_if_made(trace->context, &scene->aabbs);
+    destroy_if_made(trace->context, &scene->instances);
+    *scene = (RtScene){0};
+}
+
+typedef struct RtPass RtPass;
+struct RtPass {
+    GirPipelineId pipeline;
+    const GirBuffer *out;
+    u32 add;
+    u32 miss_by_column;
+};
+
+// A compute pass that traces the grid. The structures the TLAS refers to are named too.
+static GirValueId
+rt_pass(
+    GirModule *module, const RtPass *pass, GirValueId tlas,
+    const GirExternalAccelerationStructure *tlas_structure, const GirValueId *blases, u32 blases_len
+) {
+    GirResourceAccess attachments[4];
+    u32 attachments_len = 0;
+    attachments[attachments_len++] = (GirResourceAccess){tlas, GIR_ACCESS_RAY_TRACING_READ};
+    for (u32 i = 0; i < blases_len; i++) {
+        attachments[attachments_len++] =
+            (GirResourceAccess){blases[i], GIR_ACCESS_RAY_TRACING_READ};
+    }
+
+    const GirValueId out = gir_import_buffer(module, pass->out, GIR_ACCESS_NONE);
+    attachments[attachments_len++] = (GirResourceAccess){out, GIR_ACCESS_RAY_TRACING_RW};
+    const GirSpecValue add = {.kind = GIR_SPEC_VALUE_U32, .u32 = pass->add};
+    const GirSpecValue miss = {.kind = GIR_SPEC_VALUE_U32, .u32 = pass->miss_by_column};
+    gir_begin_compute(module, attachments, attachments_len);
+    gir_bind_ray_tracing_pipeline(module, pass->pipeline);
+    gir_specialize(module, 0, &add);
+    gir_specialize(module, 1, &miss);
+    gir_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
+    gir_bind_buffer(module, 0, 1, out);
+    gir_trace_rays(module, GIR_COUNT(RAY_GRID), GIR_COUNT(RAY_GRID), GIR_COUNT(1));
+    GirValueId ends[4];
+    gir_end_compute(module, ends);
+
+    return ends[attachments_len - 1];
+}
+
+// Builds the structures in one call and traces with each pass in the same execute. The rectangle
+// instance picks the hit group at `triangles_offset`, and the box instance, if there is one, the
+// one at `box_offset`.
+static GirResult
+rt_run(
+    Trace *trace, GIR_BOOL has_box, u32 triangles_offset, u32 box_offset, const RtPass *passes,
+    u32 passes_len, const char *what
+) {
+    RtScene scene = {0};
+    BlasDesc triangles_desc;
+    blas_desc_init(&triangles_desc, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR);
+    BlasDesc box_desc;
+    blas_desc_init(&box_desc, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR);
+    box_desc.geometry.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
+    box_desc.geometry.geometry.aabbs = (VkAccelerationStructureGeometryAabbsDataKHR){
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR,
+        .stride = sizeof(VkAabbPositionsKHR),
+    };
+    box_desc.range.primitiveCount = 1;
+    const u32 instances_len = has_box ? 2 : 1;
+    TlasDesc tlas_desc;
+    tlas_desc_init(&tlas_desc);
+    tlas_desc.range.primitiveCount = instances_len;
+    const VkAccelerationStructureBuildSizesInfoKHR triangles_sizes =
+        build_sizes(trace, &triangles_desc.build.info, triangles_desc.range.primitiveCount);
+    const VkAccelerationStructureBuildSizesInfoKHR box_sizes =
+        build_sizes(trace, &box_desc.build.info, box_desc.range.primitiveCount);
+    const VkAccelerationStructureBuildSizesInfoKHR tlas_sizes =
+        build_sizes(trace, &tlas_desc.build.info, tlas_desc.range.primitiveCount);
+    GirResult result = GIR_ERROR_DRIVER;
+    GIR_BOOL ok = structure_new(
+                      trace,
+                      VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                      triangles_sizes.accelerationStructureSize,
+                      &scene.triangles
+                  ) &&
+                  structure_new(
+                      trace,
+                      VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+                      tlas_sizes.accelerationStructureSize,
+                      &scene.tlas
+                  ) &&
+                  scratch_new(trace, triangles_sizes.buildScratchSize, &scene.triangles_scratch) &&
+                  scratch_new(trace, tlas_sizes.buildScratchSize, &scene.tlas_scratch) &&
+                  make_buffer(
+                      trace->context,
+                      instances_len * sizeof(VkAccelerationStructureInstanceKHR),
+                      GIR_BUFFER_USAGE_STORAGE,
+                      GIR_MEMORY_LOCATION_CPU_TO_GPU,
+                      &scene.instances
+                  );
+    if (ok && has_box) {
+        ok = structure_new(
+                 trace,
+                 VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                 box_sizes.accelerationStructureSize,
+                 &scene.box
+             ) &&
+             scratch_new(trace, box_sizes.buildScratchSize, &scene.box_scratch) &&
+             make_buffer(
+                 trace->context,
+                 sizeof(VkAabbPositionsKHR),
+                 GIR_BUFFER_USAGE_STORAGE,
+                 GIR_MEMORY_LOCATION_CPU_TO_GPU,
+                 &scene.aabbs
+             );
+    }
+
+    if (ok) {
+        VkAccelerationStructureInstanceKHR instances[2] = {0};
+        const VkTransformMatrixKHR identity = {.matrix = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+        instances[0] = (VkAccelerationStructureInstanceKHR){
+            .transform = identity,
+            .mask = 0xFF,
+            .instanceShaderBindingTableRecordOffset = triangles_offset,
+            .flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR,
+            .accelerationStructureReference = scene.triangles.address,
+        };
+        instances[1] = instances[0];
+        instances[1].instanceShaderBindingTableRecordOffset = box_offset;
+        instances[1].accelerationStructureReference = scene.box.address;
+        memcpy(
+            gir_vulkan_buffer_mapped(&scene.instances),
+            instances,
+            instances_len * sizeof(instances[0])
+        );
+        if (has_box) {
+            const VkAabbPositionsKHR aabb =
+                {RECT_MIN_X, BOX_MIN_Y, -0.5f, RECT_MAX_X, BOX_MAX_Y, 0.5f};
+            memcpy(gir_vulkan_buffer_mapped(&scene.aabbs), &aabb, sizeof(aabb));
+        }
+
+        triangles_desc.build.info.dstAccelerationStructure = scene.triangles.handle;
+        box_desc.build.info.dstAccelerationStructure = scene.box.handle;
+        tlas_desc.build.info.dstAccelerationStructure = scene.tlas.handle;
+        GirVulkanAccelerationStructureBuild builds[3];
+        u32 builds_len = 0;
+        builds[builds_len++] = triangles_desc.build;
+        if (has_box) {
+            builds[builds_len++] = box_desc.build;
+        }
+
+        builds[builds_len++] = tlas_desc.build;
+        const u32 tlas_build = builds_len - 1;
+        GirModule *module = gir_module_new();
+        const GirValueId builds_var =
+            gir_declare_acceleration_structure_builds_var(module, "builds");
+        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId instances_value =
+            gir_import_buffer(module, &scene.instances, GIR_ACCESS_NONE);
+        GirAccelerationStructureAddress addresses[7];
+        u32 addresses_len = 0;
+        GirResourceAccess structures[3];
+        u32 structures_len = 0;
+        addresses[addresses_len++] = (GirAccelerationStructureAddress){
+            0,
+            0,
+            GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES,
+            vertices,
+            0
+        };
+        addresses[addresses_len++] = (GirAccelerationStructureAddress){
+            0,
+            0,
+            GIR_ACCELERATION_STRUCTURE_ADDRESS_INDICES,
+            indices,
+            0
+        };
+        addresses[addresses_len++] = (GirAccelerationStructureAddress){
+            0,
+            0,
+            GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
+            gir_import_buffer(module, &scene.triangles_scratch.buffer, GIR_ACCESS_NONE),
+            scene.triangles_scratch.offset
+        };
+        structures[structures_len++] = (GirResourceAccess){
+            gir_import_buffer(module, &scene.triangles.buffer, GIR_ACCESS_NONE),
+            GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
+        };
+        if (has_box) {
+            addresses[addresses_len++] = (GirAccelerationStructureAddress){
+                1,
+                0,
+                GIR_ACCELERATION_STRUCTURE_ADDRESS_AABBS,
+                gir_import_buffer(module, &scene.aabbs, GIR_ACCESS_NONE),
+                0
+            };
+            addresses[addresses_len++] = (GirAccelerationStructureAddress){
+                1,
+                0,
+                GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
+                gir_import_buffer(module, &scene.box_scratch.buffer, GIR_ACCESS_NONE),
+                scene.box_scratch.offset
+            };
+            structures[structures_len++] = (GirResourceAccess){
+                gir_import_buffer(module, &scene.box.buffer, GIR_ACCESS_NONE),
+                GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
+            };
+        }
+
+        addresses[addresses_len++] = (GirAccelerationStructureAddress){
+            tlas_build,
+            0,
+            GIR_ACCELERATION_STRUCTURE_ADDRESS_INSTANCES,
+            instances_value,
+            0
+        };
+        addresses[addresses_len++] = (GirAccelerationStructureAddress){
+            tlas_build,
+            0,
+            GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
+            gir_import_buffer(module, &scene.tlas_scratch.buffer, GIR_ACCESS_NONE),
+            scene.tlas_scratch.offset
+        };
+        structures[structures_len++] = (GirResourceAccess){
+            gir_import_buffer(module, &scene.tlas.buffer, GIR_ACCESS_NONE),
+            GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
+        };
+        GirValueId built[3];
+        gir_build_acceleration_structures(
+            module,
+            builds_var,
+            addresses,
+            addresses_len,
+            structures,
+            structures_len,
+            built
+        );
+        const GirExternalAccelerationStructure tlas_structure = external_structure(&scene.tlas);
+        GirValueId roots[2];
+        for (u32 i = 0; i < passes_len; i++) {
+            roots[i] = rt_pass(
+                module,
+                &passes[i],
+                built[structures_len - 1],
+                &tlas_structure,
+                built,
+                structures_len - 1
+            );
+        }
+
+        const Run run = {
+            .module = module,
+            .roots = roots,
+            .roots_len = passes_len,
+            .builds_var = builds_var,
+            .builds = builds,
+            .builds_len = builds_len,
+            .queries_var = GIR_INVALID_VALUE,
+        };
+        result = trace_run(trace, &run, what);
+        gir_module_free(module);
+    }
+
+    rt_scene_free(trace, &scene);
+
+    return result;
+}
+
+static void
+rt_expect_success(GirResult result, const char *what) {
+    CHECK(result == GIR_SUCCESS);
+    if (result != GIR_SUCCESS) {
+        fprintf(stderr, "%s: gir_execute failed: GirResult %d\n", what, (int)result);
+    }
+}
+
+// raygen, miss, closest hit: a hit writes 1 and a miss 0
+static void
+case_rt_trace(Trace *trace, const char *label) {
+    char what[192];
+    snprintf(what, sizeof(what), "%s: ray tracing", label);
+    const RtShader shaders[] = {
+        {"rt.rgen", GIR_SHADER_STAGE_RAY_GENERATION},
+        {"rt_miss_0.rmiss", GIR_SHADER_STAGE_MISS},
+        {"rt_hit_1.rchit", GIR_SHADER_STAGE_CLOSEST_HIT},
+    };
+    const GirShaderGroup groups[] = {general_group(0), general_group(1), triangles_group(2)};
+    RtPipeline pipeline;
+    if (!rt_pipeline_make(trace, &pipeline, shaders, ARRAY_LEN(shaders), groups, ARRAY_LEN(groups))) {
+        return;
+    }
+
+    clear_hits(trace);
+    const RtPass pass = {.pipeline = pipeline.id, .out = &trace->hits};
+    rt_expect_success(rt_run(trace, false, 0, 0, &pass, 1, what), what);
+    const RtExpect expect = {.rectangle = 1};
+    rt_check_values(trace->hit_values, &expect, what);
+    rt_pipeline_free(trace, &pipeline);
+}
+
+// The groups are listed in an order that is not the one of the table's regions, which holds the
+// ray generation group, then the miss groups, then the hit groups, then the callable ones, each in
+// the order given.
+static void
+case_rt_region_order(Trace *trace, const char *label) {
+    char what[192];
+    snprintf(what, sizeof(what), "%s: ray tracing region order", label);
+    const RtShader shaders[] = {
+        {"rt_miss_a.rmiss", GIR_SHADER_STAGE_MISS},
+        {"rt_hit_a.rchit", GIR_SHADER_STAGE_CLOSEST_HIT},
+        {"rt.rgen", GIR_SHADER_STAGE_RAY_GENERATION},
+        {"rt_miss_b.rmiss", GIR_SHADER_STAGE_MISS},
+        {"rt_hit_b.rchit", GIR_SHADER_STAGE_CLOSEST_HIT},
+        {"rt.rcall", GIR_SHADER_STAGE_CALLABLE},
+    };
+    const GirShaderGroup groups[] = {
+        general_group(0),
+        triangles_group(1),
+        general_group(2),
+        general_group(3),
+        triangles_group(4),
+        general_group(5),
+    };
+    RtPipeline pipeline;
+    if (!rt_pipeline_make(trace, &pipeline, shaders, ARRAY_LEN(shaders), groups, ARRAY_LEN(groups))) {
+        return;
+    }
+
+    // miss A writes 10 and miss B 11, hit A 20, and hit B 21 which the callable shader adds 100 to
+    const RtPass pass = {.pipeline = pipeline.id, .out = &trace->hits, .miss_by_column = 1};
+    clear_hits(trace);
+    snprintf(what, sizeof(what), "%s: ray tracing region order, hit group 1", label);
+    rt_expect_success(rt_run(trace, false, 1, 0, &pass, 1, what), what);
+    const RtExpect second = {.rectangle = 121, .outside_even = 10, .outside_odd = 11};
+    rt_check_values(trace->hit_values, &second, what);
+    clear_hits(trace);
+    snprintf(what, sizeof(what), "%s: ray tracing region order, hit group 0", label);
+    rt_expect_success(rt_run(trace, false, 0, 0, &pass, 1, what), what);
+    const RtExpect first = {.rectangle = 20, .outside_even = 10, .outside_odd = 11};
+    rt_check_values(trace->hit_values, &first, what);
+    rt_pipeline_free(trace, &pipeline);
+}
+
+// triangles and a box in one TLAS, whose instances pick a triangle hit group and a procedural one
+static void
+case_rt_procedural(Trace *trace, const char *label) {
+    char what[192];
+    snprintf(what, sizeof(what), "%s: ray tracing procedural", label);
+    const RtShader shaders[] = {
+        {"rt.rgen", GIR_SHADER_STAGE_RAY_GENERATION},
+        {"rt_miss_0.rmiss", GIR_SHADER_STAGE_MISS},
+        {"rt_hit_1.rchit", GIR_SHADER_STAGE_CLOSEST_HIT},
+        {"rt_box.rint", GIR_SHADER_STAGE_INTERSECTION},
+        {"rt_hit_proc.rchit", GIR_SHADER_STAGE_CLOSEST_HIT},
+    };
+    const GirShaderGroup groups[] = {
+        general_group(0),
+        general_group(1),
+        triangles_group(2),
+        procedural_group(3, 4),
+    };
+    RtPipeline pipeline;
+    if (!rt_pipeline_make(trace, &pipeline, shaders, ARRAY_LEN(shaders), groups, ARRAY_LEN(groups))) {
+        return;
+    }
+
+    clear_hits(trace);
+    const RtPass pass = {.pipeline = pipeline.id, .out = &trace->hits};
+    rt_expect_success(rt_run(trace, true, 0, 1, &pass, 1, what), what);
+    const RtExpect expect = {.rectangle = 1, .has_box = true, .box = 40};
+    rt_check_values(trace->hit_values, &expect, what);
+    rt_pipeline_free(trace, &pipeline);
+}
+
+// Two passes of one pipeline with different specialization constants need two variants, each
+// with a shader binding table of its own.
+static void
+case_rt_specialization(Trace *trace, const char *label) {
+    char what[192];
+    snprintf(what, sizeof(what), "%s: ray tracing specialization", label);
+    const RtShader shaders[] = {
+        {"rt.rgen", GIR_SHADER_STAGE_RAY_GENERATION},
+        {"rt_miss_0.rmiss", GIR_SHADER_STAGE_MISS},
+        {"rt_hit_1.rchit", GIR_SHADER_STAGE_CLOSEST_HIT},
+    };
+    const GirShaderGroup groups[] = {general_group(0), general_group(1), triangles_group(2)};
+    RtPipeline pipeline;
+    GirBuffer second = {0};
+    u32 *second_values = GIR_NULLPTR;
+    if (rt_pipeline_make(trace, &pipeline, shaders, ARRAY_LEN(shaders), groups, ARRAY_LEN(groups)) &&
+        make_u32_buffer(
+            trace->context,
+            RAY_GRID * RAY_GRID,
+            GIR_BUFFER_USAGE_NONE,
+            &second,
+            &second_values
+        )) {
+        clear_hits(trace);
+        for (u32 i = 0; i < RAY_GRID * RAY_GRID; i++) {
+            second_values[i] = 0xFFFFFFFFu;
+        }
+
+        const RtPass passes[] = {
+            {.pipeline = pipeline.id, .out = &trace->hits, .add = 100},
+            {.pipeline = pipeline.id, .out = &second, .add = 200},
+        };
+        rt_expect_success(rt_run(trace, false, 0, 0, passes, 2, what), what);
+        const RtExpect first_expect = {.rectangle = 101, .outside_even = 100, .outside_odd = 100};
+        const RtExpect second_expect = {.rectangle = 201, .outside_even = 200, .outside_odd = 200};
+        rt_check_values(trace->hit_values, &first_expect, what);
+        rt_check_values(second_values, &second_expect, what);
+    }
+
+    destroy_if_made(trace->context, &second);
+    if (pipeline.id != GIR_INVALID_PIPELINE) {
+        rt_pipeline_free(trace, &pipeline);
+    }
+}
+
+static void
+rt_expect_pipeline_error(
+    const Trace *trace, const RtShader *shaders, u32 shaders_len, const GirShaderGroup *groups,
+    u32 groups_len, u32 max_recursion_depth, GirResult expected, const char *what
+) {
+    RtPipeline pipeline;
+    const GirResult result = rt_pipeline_create(
+        trace,
+        &pipeline,
+        shaders,
+        shaders_len,
+        groups,
+        groups_len,
+        max_recursion_depth
+    );
+    CHECK(result == expected);
+    if (result != expected) {
+        fprintf(stderr, "%s: create_pipeline returned GirResult %d\n", what, (int)result);
+    }
+
+    rt_pipeline_free(trace, &pipeline);
+}
+
+static void
+case_rt_pipeline_errors(Trace *trace, const char *label) {
+    char what[192];
+    const RtShader shaders[] = {
+        {"rt.rgen", GIR_SHADER_STAGE_RAY_GENERATION},
+        {"rt_miss_0.rmiss", GIR_SHADER_STAGE_MISS},
+        {"rt_hit_1.rchit", GIR_SHADER_STAGE_CLOSEST_HIT},
+    };
+    snprintf(what, sizeof(what), "%s: two ray generation groups", label);
+    const GirShaderGroup two_generators[] = {
+        general_group(0),
+        general_group(0),
+        general_group(1),
+        triangles_group(2),
+    };
+    rt_expect_pipeline_error(
+        trace,
+        shaders,
+        3,
+        two_generators,
+        4,
+        1,
+        GIR_ERROR_INVALID_PIPELINE,
+        what
+    );
+    snprintf(what, sizeof(what), "%s: no ray generation group", label);
+    const GirShaderGroup no_generator[] = {general_group(1), triangles_group(2)};
+    rt_expect_pipeline_error(trace, shaders, 3, no_generator, 2, 1, GIR_ERROR_INVALID_PIPELINE, what);
+    snprintf(what, sizeof(what), "%s: a shader of the wrong stage", label);
+    const GirShaderGroup wrong_stage[] = {general_group(0), triangles_group(1)};
+    rt_expect_pipeline_error(trace, shaders, 3, wrong_stage, 2, 1, GIR_ERROR_INVALID_PIPELINE, what);
+    snprintf(what, sizeof(what), "%s: a shader index out of range", label);
+    const GirShaderGroup out_of_range[] = {general_group(0), triangles_group(3)};
+    rt_expect_pipeline_error(trace, shaders, 3, out_of_range, 2, 1, GIR_ERROR_INVALID_PIPELINE, what);
+    snprintf(what, sizeof(what), "%s: a recursion depth above the device's", label);
+    const GirShaderGroup valid[] = {general_group(0), general_group(1), triangles_group(2)};
+    rt_expect_pipeline_error(
+        trace,
+        shaders,
+        3,
+        valid,
+        3,
+        trace->env->max_recursion_depth + 1,
+        GIR_ERROR_UNSUPPORTED,
+        what
+    );
+    snprintf(what, sizeof(what), "%s: a compute shader with ray tracing ones", label);
+    const RtShader mixed[] = {
+        {"rt.rgen", GIR_SHADER_STAGE_RAY_GENERATION},
+        {"add.comp", GIR_SHADER_STAGE_COMPUTE},
+    };
+    const GirShaderGroup mixed_groups[] = {general_group(0)};
+    rt_expect_pipeline_error(trace, mixed, 2, mixed_groups, 1, 1, GIR_ERROR_INVALID_PIPELINE, what);
+}
+
+static void
+test_ray_tracing(const Env *env) {
+    char label[192];
+    snprintf(label, sizeof(label), "%s: ray tracing pipelines", env->label);
+    snprintf(current_env, sizeof(current_env), "%s", label);
+    if (!env->has_ray_tracing) {
+        printf(
+            "note: %s: needs a Vulkan 1.3 env on a device with VK_KHR_ray_tracing_pipeline, "
+            "skipping\n",
+            label
+        );
+
+        return;
+    }
+
+    Trace trace;
+    if (!trace_new(env, &trace)) {
+        return;
+    }
+
+    case_rt_trace(&trace, label);
+    case_rt_region_order(&trace, label);
+    case_rt_procedural(&trace, label);
+    case_rt_specialization(&trace, label);
+    case_rt_pipeline_errors(&trace, label);
+    trace_free(&trace);
+}
+
 static void
 test_env(const Env *env) {
     snprintf(current_env, sizeof(current_env), "%s", env->label);
@@ -3857,6 +4627,7 @@ test_env(const Env *env) {
     case_back_to_back(env, 3);
     test_swapchain(env);
     test_acceleration(env);
+    test_ray_tracing(env);
 }
 
 int
