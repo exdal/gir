@@ -5,9 +5,10 @@
 
 GIR_BOOL
 gir_descriptor_image_value(const GirDescriptor *descriptor, GirValueId *image) {
-    if (descriptor->kind != GIR_DESCRIPTOR_KIND_IMAGE &&
-        descriptor->kind != GIR_DESCRIPTOR_KIND_COMBINED_IMAGE_SAMPLER) {
-        return false;
+    switch (descriptor->kind) {
+    default: return false;
+    case GIR_DESCRIPTOR_KIND_IMAGE:
+    case GIR_DESCRIPTOR_KIND_COMBINED_IMAGE_SAMPLER:;
     }
 
     *image = descriptor->image;
@@ -17,10 +18,11 @@ gir_descriptor_image_value(const GirDescriptor *descriptor, GirValueId *image) {
 
 GIR_BOOL
 gir_descriptor_buffer_value(const GirDescriptor *descriptor, GirValueId *buffer) {
-    if (descriptor->kind != GIR_DESCRIPTOR_KIND_TEXEL_BUFFER &&
-        descriptor->kind != GIR_DESCRIPTOR_KIND_BUFFER &&
-        descriptor->kind != GIR_DESCRIPTOR_KIND_ACCELERATION_STRUCTURE) {
-        return false;
+    switch (descriptor->kind) {
+    default: return false;
+    case GIR_DESCRIPTOR_KIND_TEXEL_BUFFER:
+    case GIR_DESCRIPTOR_KIND_BUFFER:
+    case GIR_DESCRIPTOR_KIND_ACCELERATION_STRUCTURE:;
     }
 
     *buffer = descriptor->buffer;
