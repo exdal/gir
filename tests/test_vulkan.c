@@ -12,6 +12,8 @@
 #define ELEMENTS 1000u
 
 static int validation_errors;
+// the environment under test, named in validation messages
+static char current_env[192] = "setup";
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL
 debug_callback(
@@ -21,7 +23,7 @@ debug_callback(
     (void)types;
     (void)user;
     if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-        fprintf(stderr, "validation error: %s\n", data->pMessage);
+        fprintf(stderr, "validation error [%s]: %s\n", current_env, data->pMessage);
         ++validation_errors;
         gir_test_failed = 1;
     }
@@ -39,12 +41,20 @@ enum EnvKind {
     ENV_LEGACY,
     // Vulkan 1.3 with dynamic rendering and no synchronization2
     ENV_DYNAMIC_RENDERING_SYNC1,
+    // Vulkan 1.1 with no timeline semaphores: binary semaphores and fences only
+    ENV_LEGACY_NO_TIMELINE,
+    // Vulkan 1.3 with synchronization2 and dynamic rendering, and no timeline semaphores
+    ENV_DYNAMIC_RENDERING_NO_TIMELINE,
 };
 typedef enum EnvKind EnvKind;
 
 typedef struct Env Env;
 struct Env {
     EnvKind kind;
+    GIR_BOOL is_legacy;
+    GIR_BOOL has_timeline;
+    GIR_BOOL has_sync2;
+    GIR_BOOL has_dynamic_rendering;
     const char *label;
     GirExecutionModel model;
     VkInstance instance;
@@ -54,6 +64,9 @@ struct Env {
     VkDevice device;
     VkQueue queue;
     u32 family;
+    // a compute capable family other than the graphics one, ~0u without one
+    VkQueue compute_queue;
+    u32 compute_family;
     GirVulkanFeature features;
 };
 
@@ -137,7 +150,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
         GIR_BOOL is_capable = false;
         GIR_BOOL is_bda = false;
         GIR_BOOL is_maintenance4 = false;
-        if (env->kind == ENV_LEGACY) {
+        if (env->is_legacy) {
             // Vulkan 1.1 only has the feature structs of its own version and of extensions
             VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
@@ -146,8 +159,12 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                 .pNext = &timeline,
             };
-            if (properties.apiVersion >= VK_API_VERSION_1_1 &&
-                has_device_extension(devices[i], VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) {
+            if (properties.apiVersion >= VK_API_VERSION_1_1 && !env->has_timeline) {
+                is_capable = true;
+            } else if (
+                properties.apiVersion >= VK_API_VERSION_1_1 &&
+                has_device_extension(devices[i], VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)
+            ) {
                 vkGetPhysicalDeviceFeatures2(devices[i], &features);
                 is_capable = timeline.timelineSemaphore;
             }
@@ -164,11 +181,9 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
                 .pNext = &features12,
             };
             vkGetPhysicalDeviceFeatures2(devices[i], &features);
-            const GIR_BOOL needs_dynamic_rendering = env->kind != ENV_RENDER_PASS;
-            const GIR_BOOL needs_sync2 = env->kind != ENV_DYNAMIC_RENDERING_SYNC1;
-            is_capable = features12.timelineSemaphore &&
-                         (!needs_sync2 || features13.synchronization2) &&
-                         (!needs_dynamic_rendering || features13.dynamicRendering);
+            is_capable = (!env->has_timeline || features12.timelineSemaphore) &&
+                         (!env->has_sync2 || features13.synchronization2) &&
+                         (!env->has_dynamic_rendering || features13.dynamicRendering);
             is_bda = features12.bufferDeviceAddress;
             is_maintenance4 = features13.maintenance4;
         }
@@ -189,6 +204,16 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
             }
         }
 
+        // another family for compute work, preferring one that is only for compute
+        u32 compute_family = ~0u;
+        for (u32 j = 0; j < families_len; ++j) {
+            const GIR_BOOL is_compute = (families[j].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+            const GIR_BOOL is_graphics = (families[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+            if (is_compute && j != family && (compute_family == ~0u || !is_graphics)) {
+                compute_family = j;
+            }
+        }
+
         free(families);
         const GIR_BOOL is_discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
         if (family == ~0u || (found && (found_discrete || !is_discrete))) {
@@ -199,6 +224,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
         found_discrete = is_discrete;
         env->physical_device = devices[i];
         env->family = family;
+        env->compute_family = compute_family;
         *has_bda = is_bda;
         *has_maintenance4 = is_maintenance4;
     }
@@ -213,14 +239,31 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
 // 0: ready, 1: nothing to test with
 static int
 env_init(Env *env, EnvKind kind) {
-    *env = (Env){.kind = kind};
-    const GIR_BOOL is_legacy = kind == ENV_LEGACY;
-    const GIR_BOOL has_dynamic_rendering = kind != ENV_RENDER_PASS && !is_legacy;
+    const GIR_BOOL is_legacy = kind == ENV_LEGACY || kind == ENV_LEGACY_NO_TIMELINE;
+    const GIR_BOOL has_timeline =
+        kind != ENV_LEGACY_NO_TIMELINE && kind != ENV_DYNAMIC_RENDERING_NO_TIMELINE;
+    const GIR_BOOL has_dynamic_rendering = kind == ENV_DYNAMIC_RENDERING ||
+                                           kind == ENV_DYNAMIC_RENDERING_SYNC1 ||
+                                           kind == ENV_DYNAMIC_RENDERING_NO_TIMELINE;
+    const GIR_BOOL has_sync2 = kind == ENV_DYNAMIC_RENDERING || kind == ENV_RENDER_PASS ||
+                               kind == ENV_DYNAMIC_RENDERING_NO_TIMELINE;
+    *env = (Env){
+        .kind = kind,
+        .is_legacy = is_legacy,
+        .has_timeline = has_timeline,
+        .has_sync2 = has_sync2,
+        .has_dynamic_rendering = has_dynamic_rendering,
+        .compute_family = ~0u,
+    };
     switch (kind) {
     case ENV_DYNAMIC_RENDERING: env->label = "dynamic rendering"; break;
     case ENV_RENDER_PASS: env->label = "render pass"; break;
     case ENV_LEGACY: env->label = "legacy (Vulkan 1.1, render pass 1, sync 1)"; break;
     case ENV_DYNAMIC_RENDERING_SYNC1: env->label = "dynamic rendering, sync 1"; break;
+    case ENV_LEGACY_NO_TIMELINE:
+        env->label = "legacy without timelines (Vulkan 1.1, render pass 1, sync 1)";
+        break;
+    case ENV_DYNAMIC_RENDERING_NO_TIMELINE: env->label = "dynamic rendering, no timelines"; break;
     }
 
     env->model = has_dynamic_rendering
@@ -279,15 +322,24 @@ env_init(Env *env, EnvKind kind) {
     }
 
     const f32 priority = 1.0f;
-    const VkDeviceQueueCreateInfo queue_info = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = env->family,
-        .queueCount = 1,
-        .pQueuePriorities = &priority,
+    const VkDeviceQueueCreateInfo queue_infos[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            .queueFamilyIndex = env->family,
+            .queueCount = 1,
+            .pQueuePriorities = &priority,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            .queueFamilyIndex = env->compute_family,
+            .queueCount = 1,
+            .pQueuePriorities = &priority,
+        },
     };
+    const GIR_BOOL has_compute_queue = env->compute_family != ~0u;
     VkPhysicalDeviceVulkan13Features features13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .synchronization2 = kind == ENV_DYNAMIC_RENDERING_SYNC1 ? VK_FALSE : VK_TRUE,
+        .synchronization2 = has_sync2 ? VK_TRUE : VK_FALSE,
         .dynamicRendering = has_dynamic_rendering ? VK_TRUE : VK_FALSE,
         // LocalSizeId, which specialized local sizes compile to
         .maintenance4 = has_maintenance4 ? VK_TRUE : VK_FALSE,
@@ -295,7 +347,7 @@ env_init(Env *env, EnvKind kind) {
     VkPhysicalDeviceVulkan12Features features12 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &features13,
-        .timelineSemaphore = VK_TRUE,
+        .timelineSemaphore = has_timeline ? VK_TRUE : VK_FALSE,
         .bufferDeviceAddress = has_bda ? VK_TRUE : VK_FALSE,
     };
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
@@ -305,10 +357,11 @@ env_init(Env *env, EnvKind kind) {
     const char *device_extensions[] = {VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME};
     const VkDeviceCreateInfo device_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = is_legacy ? (const void *)&timeline : (const void *)&features12,
-        .queueCreateInfoCount = 1,
-        .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = is_legacy ? 1 : 0,
+        .pNext = is_legacy ? (has_timeline ? (const void *)&timeline : GIR_NULLPTR)
+                           : (const void *)&features12,
+        .queueCreateInfoCount = has_compute_queue ? 2 : 1,
+        .pQueueCreateInfos = queue_infos,
+        .enabledExtensionCount = is_legacy && has_timeline ? 1 : 0,
         .ppEnabledExtensionNames = device_extensions,
     };
     if (vkCreateDevice(env->physical_device, &device_info, GIR_NULLPTR, &env->device) !=
@@ -319,13 +372,20 @@ env_init(Env *env, EnvKind kind) {
     }
 
     vkGetDeviceQueue(env->device, env->family, 0, &env->queue);
+    if (has_compute_queue) {
+        vkGetDeviceQueue(env->device, env->compute_family, 0, &env->compute_queue);
+    }
+
     // what the device was created with, and so what the driver may call
-    env->features |= GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE;
-    if (kind != ENV_LEGACY) {
+    if (has_timeline) {
+        env->features |= GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE;
+    }
+
+    if (!is_legacy) {
         env->features |= GIR_VULKAN_FEATURE_RENDER_PASS_2;
     }
 
-    if (kind != ENV_LEGACY && kind != ENV_DYNAMIC_RENDERING_SYNC1) {
+    if (has_sync2) {
         env->features |= GIR_VULKAN_FEATURE_SYNCHRONIZATION_2;
     }
 
@@ -360,14 +420,16 @@ context_info(const Env *env, GirExecutionModel model) {
         .device = env->device,
         .get_instance_proc_addr = vkGetInstanceProcAddr,
         .graphics = {env->queue, env->family},
+        .compute = {env->compute_queue, env->compute_family},
         .features = env->features,
         .execution_model = model,
     };
 }
 
 static GirVulkanContext *
-new_context(const Env *env, GirExecutionModel model) {
-    const GirVulkanContextInfo info = context_info(env, model);
+new_context_frames(const Env *env, GirExecutionModel model, u32 frames_in_flight) {
+    GirVulkanContextInfo info = context_info(env, model);
+    info.frames_in_flight = frames_in_flight;
     GirVulkanContext *context = GIR_NULLPTR;
     const GirResult result = gir_vulkan_context_new(&info, &context);
     CHECK(result == GIR_SUCCESS);
@@ -378,6 +440,11 @@ new_context(const Env *env, GirExecutionModel model) {
     }
 
     return context;
+}
+
+static GirVulkanContext *
+new_context(const Env *env, GirExecutionModel model) {
+    return new_context_frames(env, model, 0);
 }
 
 // Compiles and runs the module, and waits for the device. Reports a failure by its GirResult.
@@ -790,7 +857,7 @@ test_explicit_groups(const Env *env) {
 
 static void
 test_specialized_local_size(const Env *env) {
-    if (env->kind == ENV_LEGACY) {
+    if (env->is_legacy) {
         printf("note: %s: skipping specialized local size, it needs maintenance4\n", env->label);
 
         return;
@@ -1427,8 +1494,8 @@ case_triangle(
 ) {
     char what[128];
     snprintf(
-        what,
-        sizeof(what),
+        current_env,
+        sizeof(current_env),
         "%s: triangle (%s, lead %u)",
         label,
         is_visible ? "drawn" : "culled",
@@ -1636,8 +1703,8 @@ case_depth(
 ) {
     char what[128];
     snprintf(
-        what,
-        sizeof(what),
+        current_env,
+        sizeof(current_env),
         "%s: depth test (%s first, %s)",
         label,
         is_near_first ? "near" : "far",
@@ -2007,8 +2074,194 @@ test_graphics(const Env *env) {
     case_static_viewport(env, model, label, TARGET_SIZE / 2);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Queues and frames
+
+#define QUEUE_ELEMENTS 256u
+
+// One compute pass that adds `add` to every element, on the given domain.
+static GirValueId
+add_pass(
+    GirModule *module, GirPipelineId pipeline, GirValueId buffer, GirDomainFlag domain, u32 add
+) {
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    const AddPush constants = {.add = add, .count = QUEUE_ELEMENTS};
+    gir_begin_compute(module, attachments, 1);
+    gir_with_domain(module, domain);
+    gir_bind_compute_pipeline(module, pipeline);
+    gir_bind_buffer(module, 0, 0, buffer);
+    gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
+    gir_dispatch_invocations(module, GIR_COUNT(QUEUE_ELEMENTS), GIR_COUNT(1), GIR_COUNT(1));
+    GirValueId end;
+    gir_end_compute(module, &end);
+
+    return end;
+}
+
+static GIR_BOOL
+create_add_pipeline(const GirDriver *driver, Compute *compute, GirPipelineId *pipeline) {
+    static const GirDescriptorBinding bindings[] = {{
+        .set = 0,
+        .binding = 0,
+        .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .count = 1,
+        .stages = GIR_SHADER_STAGE_COMPUTE,
+        .usage = GIR_DESCRIPTOR_USAGE_READ_WRITE,
+    }};
+    compute_load(compute, "add.comp", bindings, 1, sizeof(AddPush), LOCAL_64);
+    const GirResult result = driver->create_pipeline(driver->user, &compute->info, pipeline);
+    CHECK(result == GIR_SUCCESS);
+
+    return result == GIR_SUCCESS;
+}
+
+// A pass on one queue writes a buffer that a pass on the other queue then adds to, so the core
+// has to make the second submit wait for the first.
+static void
+case_cross_queue(const Env *env, GirDomainFlag first, GirDomainFlag second) {
+    snprintf(
+        current_env,
+        sizeof(current_env),
+        "%s: cross queue, %s then %s",
+        env->label,
+        first == GIR_DOMAIN_COMPUTE ? "compute" : "graphics",
+        second == GIR_DOMAIN_COMPUTE ? "compute" : "graphics"
+    );
+    const char *what = current_env;
+    if (!env->compute_queue) {
+        printf("note: %s: no second queue family, skipping\n", what);
+
+        return;
+    }
+
+    GirVulkanContext *context = new_context(env, env->model);
+    if (!context) {
+        return;
+    }
+
+    const GirDriver driver = gir_vulkan_driver(context);
+    Compute compute = {0};
+    GirPipelineId pipeline = GIR_INVALID_PIPELINE;
+    GirBuffer buffer = {0};
+    u32 *values = GIR_NULLPTR;
+    if (create_add_pipeline(&driver, &compute, &pipeline) &&
+        make_u32_buffer(context, QUEUE_ELEMENTS, GIR_BUFFER_USAGE_NONE, &buffer, &values)) {
+        for (u32 i = 0; i < QUEUE_ELEMENTS; ++i) {
+            values[i] = i;
+        }
+
+        GirModule *module = gir_module_new();
+        const GirValueId value = gir_import_buffer(module, &buffer, GIR_ACCESS_NONE);
+        const GirValueId added = add_pass(module, pipeline, value, first, 5);
+        const GirValueId added_again = add_pass(module, pipeline, added, second, 7);
+        if (run_module(context, &driver, module, added_again, what)) {
+            check_added(values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, 12, 0, what);
+        }
+
+        gir_module_free(module);
+    }
+
+    if (values) {
+        gir_vulkan_destroy_buffer(context, &buffer);
+    }
+
+    if (pipeline != GIR_INVALID_PIPELINE) {
+        driver.destroy_pipeline(driver.user, pipeline);
+    }
+
+    compute_free(&compute);
+    gir_vulkan_context_free(context);
+}
+
+// Executes two programs over one buffer in turn, three frames' worth of times, with no wait for
+// the device in between. One program adds on the compute queue and the other on the graphics
+// queue, so each frame depends on the previous one through the driver's handoffs and fences.
+static void
+case_back_to_back(const Env *env, u32 frames_in_flight) {
+    snprintf(
+        current_env,
+        sizeof(current_env),
+        "%s: back to back, %u frames in flight",
+        env->label,
+        frames_in_flight
+    );
+    const char *what = current_env;
+    GirVulkanContext *context = new_context_frames(env, env->model, frames_in_flight);
+    if (!context) {
+        return;
+    }
+
+    const GirDriver driver = gir_vulkan_driver(context);
+    Compute compute = {0};
+    GirPipelineId pipeline = GIR_INVALID_PIPELINE;
+    GirBuffer buffer = {0};
+    u32 *values = GIR_NULLPTR;
+    if (create_add_pipeline(&driver, &compute, &pipeline) &&
+        make_u32_buffer(context, QUEUE_ELEMENTS, GIR_BUFFER_USAGE_NONE, &buffer, &values)) {
+        for (u32 i = 0; i < QUEUE_ELEMENTS; ++i) {
+            values[i] = i;
+        }
+
+        // without a second queue both programs run on graphics
+        const GirDomainFlag domains[2] = {
+            env->compute_queue ? GIR_DOMAIN_COMPUTE : GIR_DOMAIN_GRAPHICS,
+            GIR_DOMAIN_GRAPHICS,
+        };
+        GirModule *modules[2];
+        GirProgram *programs[2];
+        for (u32 i = 0; i < 2; ++i) {
+            modules[i] = gir_module_new();
+            const GirValueId value = gir_import_buffer(modules[i], &buffer, GIR_ACCESS_NONE);
+            GirValueId root = add_pass(modules[i], pipeline, value, domains[i], 1);
+            programs[i] = gir_module_compile(modules[i], &driver.pipelines, 1, &root);
+            CHECK(programs[i] != GIR_NULLPTR);
+        }
+
+        const u32 executions = 3 * frames_in_flight;
+        u32 executed = 0;
+        while (programs[0] && programs[1] && executed < executions) {
+            const GirResult result = gir_execute(programs[executed % 2], &driver);
+            CHECK(result == GIR_SUCCESS);
+            if (result != GIR_SUCCESS) {
+                fprintf(
+                    stderr,
+                    "%s: gir_execute %u failed: GirResult %d\n",
+                    what,
+                    executed,
+                    (int)result
+                );
+                break;
+            }
+
+            ++executed;
+        }
+
+        CHECK(gir_vulkan_wait_idle(context) == GIR_SUCCESS);
+        if (executed == executions) {
+            check_added(values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, executions, 0, what);
+        }
+
+        for (u32 i = 0; i < 2; ++i) {
+            gir_program_free(programs[i]);
+            gir_module_free(modules[i]);
+        }
+    }
+
+    if (values) {
+        gir_vulkan_destroy_buffer(context, &buffer);
+    }
+
+    if (pipeline != GIR_INVALID_PIPELINE) {
+        driver.destroy_pipeline(driver.user, pipeline);
+    }
+
+    compute_free(&compute);
+    gir_vulkan_context_free(context);
+}
+
 static void
 test_env(const Env *env) {
+    snprintf(current_env, sizeof(current_env), "%s", env->label);
     printf("env: %s\n", env->label);
     test_compute_dispatch(env);
     test_explicit_groups(env);
@@ -2017,6 +2270,10 @@ test_env(const Env *env) {
     test_storage_image(env);
     test_bindless(env);
     test_graphics(env);
+    case_cross_queue(env, GIR_DOMAIN_COMPUTE, GIR_DOMAIN_GRAPHICS);
+    case_cross_queue(env, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
+    case_back_to_back(env, 2);
+    case_back_to_back(env, 3);
 }
 
 int
@@ -2026,6 +2283,8 @@ main(void) {
         ENV_RENDER_PASS,
         ENV_LEGACY,
         ENV_DYNAMIC_RENDERING_SYNC1,
+        ENV_LEGACY_NO_TIMELINE,
+        ENV_DYNAMIC_RENDERING_NO_TIMELINE,
     };
     Env envs[ARRAY_LEN(kinds)] = {{0}};
     GIR_BOOL is_ready[ARRAY_LEN(kinds)] = {false};

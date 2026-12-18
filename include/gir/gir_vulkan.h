@@ -25,7 +25,8 @@ enum GirVulkanFeature {
     GIR_VULKAN_FEATURE_SYNCHRONIZATION_2 = 1 << 5,
     // Vulkan 1.2 or VK_KHR_create_renderpass2. Without it render passes use the original commands.
     GIR_VULKAN_FEATURE_RENDER_PASS_2 = 1 << 6,
-    // timelineSemaphore, from Vulkan 1.2 or VK_KHR_timeline_semaphore
+    // timelineSemaphore, from Vulkan 1.2 or VK_KHR_timeline_semaphore. Without it frames are paced
+    // by fences and the waits between submits use binary semaphores.
     GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE = 1 << 7,
 };
 typedef enum GirVulkanFeature GirVulkanFeature;

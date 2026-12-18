@@ -24,6 +24,10 @@ struct GirVulkanFunctions {
     PFN_vkQueueSubmit vkQueueSubmit;
     PFN_vkCreateSemaphore vkCreateSemaphore;
     PFN_vkDestroySemaphore vkDestroySemaphore;
+    PFN_vkCreateFence vkCreateFence;
+    PFN_vkDestroyFence vkDestroyFence;
+    PFN_vkWaitForFences vkWaitForFences;
+    PFN_vkResetFences vkResetFences;
     PFN_vkCreateCommandPool vkCreateCommandPool;
     PFN_vkDestroyCommandPool vkDestroyCommandPool;
     PFN_vkResetCommandPool vkResetCommandPool;
@@ -151,6 +155,7 @@ typedef struct GirVulkanQueueState GirVulkanQueueState;
 struct GirVulkanQueueState {
     VkQueue queue;
     u32 family;
+    // with GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE
     VkSemaphore timeline;
     // the last value submitted
     u64 value;
@@ -236,8 +241,14 @@ struct GirDriverFrame {
     // holds what outlives one use of the frame
     Arena *cache_arena;
     u64 index;
-    // the timeline value per queue its last submit reached
+    // with timeline semaphores, the value per queue its last submit reached
     u64 reached[GIR_VULKAN_QUEUES];
+    // Without them, the fence per queue its last batch there signals, and the binary semaphores
+    // between its batches, reused once the fences are reached.
+    VkFence fences[GIR_VULKAN_QUEUES];
+    GIR_BOOL is_fenced[GIR_VULKAN_QUEUES];
+    GIR_ARRAY(VkSemaphore) semaphores;
+    u32 semaphores_used;
     GirVulkanCommandPool pools[GIR_VULKAN_QUEUES];
     u32 pools_len;
     GIR_ARRAY(GirVulkanList) lists;

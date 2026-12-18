@@ -77,6 +77,10 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkDeviceWaitIdle);
     GIR_VK_DEVICE(fn, device, vkCreateSemaphore);
     GIR_VK_DEVICE(fn, device, vkDestroySemaphore);
+    GIR_VK_DEVICE(fn, device, vkCreateFence);
+    GIR_VK_DEVICE(fn, device, vkDestroyFence);
+    GIR_VK_DEVICE(fn, device, vkWaitForFences);
+    GIR_VK_DEVICE(fn, device, vkResetFences);
     GIR_VK_DEVICE(fn, device, vkQueueSubmit);
     GIR_VK_DEVICE(fn, device, vkCreateCommandPool);
     GIR_VK_DEVICE(fn, device, vkDestroyCommandPool);
@@ -144,6 +148,7 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkCmdDrawIndexedIndirect);
     const GIR_BOOL is_complete =
         fn->vkDeviceWaitIdle && fn->vkCreateSemaphore && fn->vkDestroySemaphore &&
+        fn->vkCreateFence && fn->vkDestroyFence && fn->vkWaitForFences && fn->vkResetFences &&
         fn->vkQueueSubmit && fn->vkCreateCommandPool && fn->vkDestroyCommandPool &&
         fn->vkResetCommandPool && fn->vkAllocateCommandBuffers && fn->vkBeginCommandBuffer &&
         fn->vkEndCommandBuffer && fn->vkCreateBuffer && fn->vkDestroyBuffer && fn->vkCreateImage &&
@@ -323,11 +328,6 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
         return GIR_ERROR_UNSUPPORTED;
     }
 
-    // frames are paced by timeline semaphores, nothing else yet
-    if ((info->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) == 0) {
-        return GIR_ERROR_UNSUPPORTED;
-    }
-
     Arena *arena = ARENA_ALLOC();
     GirVulkanContext *context = push_array(arena, GirVulkanContext, 1);
     context->arena = arena;
@@ -355,7 +355,9 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
         gir_vulkan_frame_init(context, &context->frames[i]);
     }
 
-    const GirResult result = gir_vulkan_create_timelines(context);
+    const GirResult result = (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE)
+                                 ? gir_vulkan_create_timelines(context)
+                                 : GIR_SUCCESS;
     if (result != GIR_SUCCESS) {
         gir_vulkan_context_free(context);
         return result;

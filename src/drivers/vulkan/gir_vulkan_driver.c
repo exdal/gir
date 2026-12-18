@@ -204,11 +204,29 @@ gir_vulkan_destroy_frame_resources(GirDriverFrame *frame, GIR_BOOL is_everything
     frame->images.len = kept;
 }
 
+static void
+gir_vulkan_destroy_semaphores(GirDriverFrame *frame) {
+    GirVulkanContext *context = frame->context;
+    for (u32 i = 0; i < frame->semaphores.len; ++i) {
+        context->fn.vkDestroySemaphore(context->device, frame->semaphores.data[i], GIR_NULLPTR);
+    }
+
+    frame->semaphores.len = 0;
+    frame->semaphores_used = 0;
+}
+
 void
 gir_vulkan_frame_destroy(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
     gir_vulkan_destroy_frame_resources(frame, true);
     gir_vulkan_destroy_descriptors(frame);
+    gir_vulkan_destroy_semaphores(frame);
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        if (frame->fences[i]) {
+            context->fn.vkDestroyFence(context->device, frame->fences[i], GIR_NULLPTR);
+        }
+    }
+
     for (u32 i = 0; i < frame->pools_len; ++i) {
         context->fn.vkDestroyCommandPool(context->device, frame->pools[i].pool, GIR_NULLPTR);
     }
@@ -218,8 +236,57 @@ gir_vulkan_frame_destroy(GirDriverFrame *frame) {
 }
 
 static GirResult
+gir_vulkan_wait_result(VkResult result) {
+    switch (result) {
+    case VK_SUCCESS: return GIR_SUCCESS;
+    case VK_ERROR_DEVICE_LOST: return GIR_ERROR_DEVICE_LOST;
+    default:;
+    }
+
+    return GIR_ERROR_DRIVER;
+}
+
+// Without timeline semaphores the frame's last batches signaled fences, which are reset for the
+// next submit, and its binary semaphores are free again once they are reached.
+static GirResult
+gir_vulkan_wait_fences(GirDriverFrame *frame) {
+    GirVulkanContext *context = frame->context;
+    VkFence fences[GIR_VULKAN_QUEUES];
+    u32 len = 0;
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        if (frame->is_fenced[i]) {
+            fences[len++] = frame->fences[i];
+        }
+    }
+
+    if (len != 0) {
+        const VkDevice device = context->device;
+        const VkResult result = context->fn.vkWaitForFences(device, len, fences, true, UINT64_MAX);
+        if (result != VK_SUCCESS) {
+            return gir_vulkan_wait_result(result);
+        }
+
+        if (context->fn.vkResetFences(device, len, fences) != VK_SUCCESS) {
+            return GIR_ERROR_DRIVER;
+        }
+    }
+
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        frame->is_fenced[i] = false;
+    }
+
+    frame->semaphores_used = 0;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
 gir_vulkan_wait_reached(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
+    if ((context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) == 0) {
+        return gir_vulkan_wait_fences(frame);
+    }
+
     VkSemaphore semaphores[GIR_VULKAN_QUEUES];
     uint64_t values[GIR_VULKAN_QUEUES];
     u32 len = 0;
@@ -241,14 +308,8 @@ gir_vulkan_wait_reached(GirDriverFrame *frame) {
         .pSemaphores = semaphores,
         .pValues = values,
     };
-    const VkResult result = context->fn.vkWaitSemaphores(context->device, &info, UINT64_MAX);
-    switch (result) {
-    case VK_SUCCESS: return GIR_SUCCESS;
-    case VK_ERROR_DEVICE_LOST: return GIR_ERROR_DEVICE_LOST;
-    default:;
-    }
 
-    return GIR_ERROR_DRIVER;
+    return gir_vulkan_wait_result(context->fn.vkWaitSemaphores(context->device, &info, UINT64_MAX));
 }
 
 static GirResult
@@ -1146,78 +1207,143 @@ gir_vulkan_semaphore_info(VkSemaphore semaphore, u64 value, GirAccess access) {
     };
 }
 
-// Sends one batch with the command of synchronization2, or the original one with the timeline
-// values chained.
+// What one batch waits on, runs and signals. Values are read only from timeline semaphores.
+typedef struct GirVulkanBatch GirVulkanBatch;
+struct GirVulkanBatch {
+    u32 waits_len;
+    const VkSemaphoreSubmitInfo *waits;
+    u32 lists_len;
+    const VkCommandBufferSubmitInfo *lists;
+    u32 signals_len;
+    const VkSemaphoreSubmitInfo *signals;
+};
+
+// Sends one batch with the command of synchronization2, or the original one, which takes the
+// timeline values in a chained struct.
 static VkResult
 gir_vulkan_queue_submit(
-    GirVulkanContext *context, Arena *arena, VkQueue queue, const VkSemaphoreSubmitInfo *waits,
-    u32 waits_len, const VkCommandBufferSubmitInfo *lists, u32 lists_len,
-    const VkSemaphoreSubmitInfo *signal
+    GirVulkanContext *context, Arena *arena, VkQueue queue, const GirVulkanBatch *batch,
+    VkFence fence
 ) {
     if (context->features & GIR_VULKAN_FEATURE_SYNCHRONIZATION_2) {
         const VkSubmitInfo2 info = {
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-            .waitSemaphoreInfoCount = waits_len,
-            .pWaitSemaphoreInfos = waits,
-            .commandBufferInfoCount = lists_len,
-            .pCommandBufferInfos = lists,
-            .signalSemaphoreInfoCount = 1,
-            .pSignalSemaphoreInfos = signal,
+            .waitSemaphoreInfoCount = batch->waits_len,
+            .pWaitSemaphoreInfos = batch->waits,
+            .commandBufferInfoCount = batch->lists_len,
+            .pCommandBufferInfos = batch->lists,
+            .signalSemaphoreInfoCount = batch->signals_len,
+            .pSignalSemaphoreInfos = batch->signals,
         };
 
-        return context->fn.vkQueueSubmit2(queue, 1, &info, VK_NULL_HANDLE);
+        return context->fn.vkQueueSubmit2(queue, 1, &info, fence);
     }
 
-    VkSemaphore *semaphores = push_array(arena, VkSemaphore, GIR_MAX(waits_len, 1));
-    u64 *values = push_array(arena, u64, GIR_MAX(waits_len, 1));
+    const u32 waits_len = batch->waits_len;
+    VkSemaphore *waits = push_array(arena, VkSemaphore, GIR_MAX(waits_len, 1));
+    u64 *wait_values = push_array(arena, u64, GIR_MAX(waits_len, 1));
     VkPipelineStageFlags *stages = push_array(arena, VkPipelineStageFlags, GIR_MAX(waits_len, 1));
     for (u32 i = 0; i < waits_len; ++i) {
-        semaphores[i] = waits[i].semaphore;
-        values[i] = waits[i].value;
-        stages[i] = gir_vulkan_stages1(waits[i].stageMask, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        waits[i] = batch->waits[i].semaphore;
+        wait_values[i] = batch->waits[i].value;
+        stages[i] =
+            gir_vulkan_stages1(batch->waits[i].stageMask, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     }
 
-    VkCommandBuffer *buffers = push_array(arena, VkCommandBuffer, GIR_MAX(lists_len, 1));
-    for (u32 i = 0; i < lists_len; ++i) {
-        buffers[i] = lists[i].commandBuffer;
+    VkCommandBuffer *buffers = push_array(arena, VkCommandBuffer, GIR_MAX(batch->lists_len, 1));
+    for (u32 i = 0; i < batch->lists_len; ++i) {
+        buffers[i] = batch->lists[i].commandBuffer;
+    }
+
+    const u32 signals_len = batch->signals_len;
+    VkSemaphore *signals = push_array(arena, VkSemaphore, GIR_MAX(signals_len, 1));
+    u64 *signal_values = push_array(arena, u64, GIR_MAX(signals_len, 1));
+    for (u32 i = 0; i < signals_len; ++i) {
+        signals[i] = batch->signals[i].semaphore;
+        signal_values[i] = batch->signals[i].value;
     }
 
     const VkTimelineSemaphoreSubmitInfo timeline = {
         .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
         .waitSemaphoreValueCount = waits_len,
-        .pWaitSemaphoreValues = values,
-        .signalSemaphoreValueCount = 1,
-        .pSignalSemaphoreValues = &signal->value,
+        .pWaitSemaphoreValues = wait_values,
+        .signalSemaphoreValueCount = signals_len,
+        .pSignalSemaphoreValues = signal_values,
     };
+    const GIR_BOOL has_timelines = (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) != 0;
     const VkSubmitInfo info = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = &timeline,
+        .pNext = has_timelines ? &timeline : GIR_NULLPTR,
         .waitSemaphoreCount = waits_len,
-        .pWaitSemaphores = semaphores,
+        .pWaitSemaphores = waits,
         .pWaitDstStageMask = stages,
-        .commandBufferCount = lists_len,
+        .commandBufferCount = batch->lists_len,
         .pCommandBuffers = buffers,
-        .signalSemaphoreCount = 1,
-        .pSignalSemaphores = &signal->semaphore,
+        .signalSemaphoreCount = signals_len,
+        .pSignalSemaphores = signals,
     };
 
-    return context->fn.vkQueueSubmit(queue, 1, &info, VK_NULL_HANDLE);
+    return context->fn.vkQueueSubmit(queue, 1, &info, fence);
 }
 
-// Each queue's first submit also waits on where the other queues stood, so executions stay in
-// order across queues.
+// Ends the submit's command lists and lists them for its batch.
 static GirResult
-gir_vulkan_submit(
-    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, u64 *values,
-    const u64 *start, GIR_BOOL *is_first
+gir_vulkan_batch_lists(
+    GirDriverFrame *frame, Arena *arena, const GirSubmit *submit, VkCommandBufferSubmitInfo **out
 ) {
-    GirVulkanContext *context = frame->context;
+    VkCommandBufferSubmitInfo *lists =
+        push_array(arena, VkCommandBufferSubmitInfo, GIR_MAX(submit->command_lists_len, 1));
+    for (u32 i = 0; i < submit->command_lists_len; ++i) {
+        const GirCommandList list = submit->command_lists[i];
+        const GirResult ended = gir_vulkan_end_list(frame, list);
+        if (ended != GIR_SUCCESS) {
+            return ended;
+        }
+
+        lists[i] = (VkCommandBufferSubmitInfo){
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+            .commandBuffer = frame->lists.data[list].buffer,
+        };
+    }
+
+    *out = lists;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_vulkan_check_submits(const GirSubmit *submits, u32 submits_len) {
     for (u32 s = 0; s < submits_len; ++s) {
         const GirSubmit *submit = &submits[s];
         if (submit->acquire_waits_len != 0 || submit->presents_len != 0) {
             return GIR_ERROR_UNSUPPORTED;
         }
 
+        for (u32 i = 0; i < submit->waits_len; ++i) {
+            if (submit->waits[i].submit >= s) {
+                return GIR_ERROR_INVALID_PROGRAM;
+            }
+        }
+    }
+
+    return GIR_SUCCESS;
+}
+
+// Each queue's first submit also waits on where the other queues stood, so executions stay in
+// order across queues.
+static GirResult
+gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
+    GirVulkanContext *context = frame->context;
+    u64 start[GIR_VULKAN_QUEUES] = {0};
+    GIR_BOOL is_first[GIR_VULKAN_QUEUES] = {0};
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        start[i] = context->queues[i].value;
+        is_first[i] = true;
+    }
+
+    u64 *values = push_array(frame->arena, u64, GIR_MAX(submits_len, 1));
+    for (u32 s = 0; s < submits_len; ++s) {
+        const GirSubmit *submit = &submits[s];
         const u32 queue = context->domain_queues[gir_vulkan_domain_index(submit->domain)];
         GirVulkanQueueState *state = &context->queues[queue];
         Temp scratch = temp_begin(frame->arena);
@@ -1229,11 +1355,6 @@ gir_vulkan_submit(
         u32 waits_len = 0;
         for (u32 i = 0; i < submit->waits_len; ++i) {
             const GirSubmitWait *wait = &submit->waits[i];
-            if (wait->submit >= s) {
-                temp_end(scratch);
-                return GIR_ERROR_INVALID_PROGRAM;
-            }
-
             const GirDomainFlag domain = submits[wait->submit].domain;
             waits[waits_len++] = gir_vulkan_semaphore_info(
                 gir_vulkan_domain_queue(context, domain)->timeline,
@@ -1255,37 +1376,29 @@ gir_vulkan_submit(
             }
         }
 
-        VkCommandBufferSubmitInfo *lists =
-            push_array(scratch.arena, VkCommandBufferSubmitInfo, submit->command_lists_len + 1);
-        for (u32 i = 0; i < submit->command_lists_len; ++i) {
-            const GirCommandList list = submit->command_lists[i];
-            const GirResult ended = gir_vulkan_end_list(frame, list);
-            if (ended != GIR_SUCCESS) {
-                temp_end(scratch);
-                return ended;
-            }
+        VkCommandBufferSubmitInfo *lists;
+        const GirResult ended = gir_vulkan_batch_lists(frame, scratch.arena, submit, &lists);
+        if (ended != GIR_SUCCESS) {
+            temp_end(scratch);
 
-            lists[i] = (VkCommandBufferSubmitInfo){
-                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-                .commandBuffer = frame->lists.data[list].buffer,
-            };
+            return ended;
         }
 
         const VkSemaphoreSubmitInfo signal =
             gir_vulkan_semaphore_info(state->timeline, state->value + 1, GIR_ACCESS_MEMORY_RW);
-        const VkResult result = gir_vulkan_queue_submit(
-            context,
-            scratch.arena,
-            state->queue,
-            waits,
-            waits_len,
-            lists,
-            submit->command_lists_len,
-            &signal
-        );
+        const GirVulkanBatch batch = {
+            .waits_len = waits_len,
+            .waits = waits,
+            .lists_len = submit->command_lists_len,
+            .lists = lists,
+            .signals_len = 1,
+            .signals = &signal,
+        };
+        const VkResult result =
+            gir_vulkan_queue_submit(context, scratch.arena, state->queue, &batch, VK_NULL_HANDLE);
         temp_end(scratch);
         if (result != VK_SUCCESS) {
-            return result == VK_ERROR_DEVICE_LOST ? GIR_ERROR_DEVICE_LOST : GIR_ERROR_DRIVER;
+            return gir_vulkan_wait_result(result);
         }
 
         values[s] = ++state->value;
@@ -1293,6 +1406,232 @@ gir_vulkan_submit(
     }
 
     return GIR_SUCCESS;
+}
+
+// A binary semaphore of the frame, unsignaled and waited on by nothing.
+static GirResult
+gir_vulkan_frame_semaphore(GirDriverFrame *frame, VkSemaphore *semaphore) {
+    if (frame->semaphores_used < frame->semaphores.len) {
+        *semaphore = frame->semaphores.data[frame->semaphores_used++];
+
+        return GIR_SUCCESS;
+    }
+
+    GirVulkanContext *context = frame->context;
+    const VkSemaphoreCreateInfo info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    const VkResult result =
+        context->fn.vkCreateSemaphore(context->device, &info, GIR_NULLPTR, semaphore);
+    if (result != VK_SUCCESS) {
+        return gir_vulkan_result(result);
+    }
+
+    gir_array_push(frame->cache_arena, &frame->semaphores, *semaphore);
+    ++frame->semaphores_used;
+
+    return GIR_SUCCESS;
+}
+
+static GirResult
+gir_vulkan_frame_fence(GirDriverFrame *frame, u32 queue, VkFence *fence) {
+    GirVulkanContext *context = frame->context;
+    if (!frame->fences[queue]) {
+        const VkFenceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        const VkResult result =
+            context->fn.vkCreateFence(context->device, &info, GIR_NULLPTR, &frame->fences[queue]);
+        if (result != VK_SUCCESS) {
+            frame->fences[queue] = VK_NULL_HANDLE;
+
+            return gir_vulkan_result(result);
+        }
+    }
+
+    *fence = frame->fences[queue];
+
+    return GIR_SUCCESS;
+}
+
+// A submit that failed part way may leave semaphores signaled that nothing waits on, so the device
+// is let go idle and the frame's semaphores are made anew.
+static GirResult
+gir_vulkan_abandon_submits(GirDriverFrame *frame, GirResult result) {
+    GirVulkanContext *context = frame->context;
+    context->fn.vkDeviceWaitIdle(context->device);
+    gir_vulkan_destroy_semaphores(frame);
+    for (u32 i = 0; i < context->queues_len; ++i) {
+        if (frame->fences[i]) {
+            context->fn.vkResetFences(context->device, 1, &frame->fences[i]);
+        }
+
+        frame->is_fenced[i] = false;
+    }
+
+    return result;
+}
+
+static VkSemaphoreSubmitInfo
+gir_vulkan_binary_info(VkSemaphore semaphore, GirAccess access) {
+    return gir_vulkan_semaphore_info(semaphore, 0, access);
+}
+
+// Without timelines a later queue's work waits on a handoff: every queue the frame used signals a
+// semaphore for each other queue, which waits on it right away. The last batch on each queue that
+// has one signals the frame's fence there.
+static GirResult
+gir_vulkan_fence_queues(GirDriverFrame *frame, Arena *arena, const GIR_BOOL *is_used) {
+    GirVulkanContext *context = frame->context;
+    const u32 queues_len = context->queues_len;
+    VkSemaphore handoffs[GIR_VULKAN_QUEUES][GIR_VULKAN_QUEUES] = {0};
+    for (u32 from = 0; from < queues_len; ++from) {
+        if (!is_used[from]) {
+            continue;
+        }
+
+        VkSemaphoreSubmitInfo signals[GIR_VULKAN_QUEUES];
+        u32 signals_len = 0;
+        for (u32 to = 0; to < queues_len; ++to) {
+            if (to == from) {
+                continue;
+            }
+
+            const GirResult result = gir_vulkan_frame_semaphore(frame, &handoffs[from][to]);
+            if (result != GIR_SUCCESS) {
+                return result;
+            }
+
+            signals[signals_len++] =
+                gir_vulkan_binary_info(handoffs[from][to], GIR_ACCESS_MEMORY_RW);
+        }
+
+        if (signals_len == 0) {
+            continue;
+        }
+
+        const GirVulkanBatch batch = {.signals_len = signals_len, .signals = signals};
+        const VkResult result = gir_vulkan_queue_submit(
+            context,
+            arena,
+            context->queues[from].queue,
+            &batch,
+            VK_NULL_HANDLE
+        );
+        if (result != VK_SUCCESS) {
+            return gir_vulkan_wait_result(result);
+        }
+    }
+
+    for (u32 to = 0; to < queues_len; ++to) {
+        VkSemaphoreSubmitInfo waits[GIR_VULKAN_QUEUES];
+        u32 waits_len = 0;
+        for (u32 from = 0; from < queues_len; ++from) {
+            if (handoffs[from][to]) {
+                waits[waits_len++] =
+                    gir_vulkan_binary_info(handoffs[from][to], GIR_ACCESS_MEMORY_RW);
+            }
+        }
+
+        if (!is_used[to] && waits_len == 0) {
+            continue;
+        }
+
+        VkFence fence;
+        GirResult result = gir_vulkan_frame_fence(frame, to, &fence);
+        if (result != GIR_SUCCESS) {
+            return result;
+        }
+
+        const GirVulkanBatch batch = {.waits_len = waits_len, .waits = waits};
+        const VkResult submitted =
+            gir_vulkan_queue_submit(context, arena, context->queues[to].queue, &batch, fence);
+        if (submitted != VK_SUCCESS) {
+            return gir_vulkan_wait_result(submitted);
+        }
+
+        frame->is_fenced[to] = true;
+    }
+
+    return GIR_SUCCESS;
+}
+
+// A binary semaphore is waited on once, so every wait gets one of its own, which the submit it
+// waits on signals.
+static GirResult
+gir_vulkan_submit_binary(
+    GirDriverFrame *frame, Arena *arena, const GirSubmit *submits, u32 submits_len
+) {
+    GirVulkanContext *context = frame->context;
+    // the waits of submit s are at wait_starts[s] in the frame-wide order, so are their semaphores
+    u32 *wait_starts = push_array(arena, u32, submits_len + 1);
+    u32 *signal_starts = push_array(arena, u32, submits_len + 1);
+    for (u32 s = 0; s < submits_len; ++s) {
+        wait_starts[s + 1] = wait_starts[s] + submits[s].waits_len;
+        for (u32 i = 0; i < submits[s].waits_len; ++i) {
+            ++signal_starts[submits[s].waits[i].submit + 1];
+        }
+    }
+
+    for (u32 s = 0; s < submits_len; ++s) {
+        signal_starts[s + 1] += signal_starts[s];
+    }
+
+    const u32 waits_len = wait_starts[submits_len];
+    VkSemaphore *semaphores = push_array(arena, VkSemaphore, GIR_MAX(waits_len, 1));
+    VkSemaphoreSubmitInfo *signals =
+        push_array(arena, VkSemaphoreSubmitInfo, GIR_MAX(waits_len, 1));
+    u32 *signals_len = push_array(arena, u32, GIR_MAX(submits_len, 1));
+    for (u32 s = 0; s < submits_len; ++s) {
+        for (u32 i = 0; i < submits[s].waits_len; ++i) {
+            VkSemaphore *semaphore = &semaphores[wait_starts[s] + i];
+            const GirResult result = gir_vulkan_frame_semaphore(frame, semaphore);
+            if (result != GIR_SUCCESS) {
+                return result;
+            }
+
+            const u32 signaler = submits[s].waits[i].submit;
+            signals[signal_starts[signaler] + signals_len[signaler]++] =
+                gir_vulkan_binary_info(*semaphore, GIR_ACCESS_MEMORY_RW);
+        }
+    }
+
+    GIR_BOOL is_used[GIR_VULKAN_QUEUES] = {0};
+    for (u32 s = 0; s < submits_len; ++s) {
+        const GirSubmit *submit = &submits[s];
+        const u32 queue = context->domain_queues[gir_vulkan_domain_index(submit->domain)];
+        VkSemaphoreSubmitInfo *waits =
+            push_array(arena, VkSemaphoreSubmitInfo, GIR_MAX(submit->waits_len, 1));
+        for (u32 i = 0; i < submit->waits_len; ++i) {
+            waits[i] =
+                gir_vulkan_binary_info(semaphores[wait_starts[s] + i], submit->waits[i].access);
+        }
+
+        VkCommandBufferSubmitInfo *lists;
+        const GirResult ended = gir_vulkan_batch_lists(frame, arena, submit, &lists);
+        if (ended != GIR_SUCCESS) {
+            return ended;
+        }
+
+        const GirVulkanBatch batch = {
+            .waits_len = submit->waits_len,
+            .waits = waits,
+            .lists_len = submit->command_lists_len,
+            .lists = lists,
+            .signals_len = signals_len[s],
+            .signals = &signals[signal_starts[s]],
+        };
+        const VkResult result = gir_vulkan_queue_submit(
+            context,
+            arena,
+            context->queues[queue].queue,
+            &batch,
+            VK_NULL_HANDLE
+        );
+        if (result != VK_SUCCESS) {
+            return gir_vulkan_wait_result(result);
+        }
+
+        is_used[queue] = true;
+    }
+
+    return gir_vulkan_fence_queues(frame, arena, is_used);
 }
 
 static GirResult
@@ -1303,16 +1642,21 @@ gir_vulkan_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 sub
         return frame->result;
     }
 
-    u64 start[GIR_VULKAN_QUEUES] = {0};
-    GIR_BOOL is_first[GIR_VULKAN_QUEUES] = {0};
-    for (u32 i = 0; i < context->queues_len; ++i) {
-        start[i] = context->queues[i].value;
-        is_first[i] = true;
+    GirResult result = gir_vulkan_check_submits(submits, submits_len);
+    if (result != GIR_SUCCESS) {
+        return result;
     }
 
-    u64 *values = push_array(frame->arena, u64, submits_len + 1);
+    if (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) {
+        return gir_vulkan_submit_timelines(frame, submits, submits_len);
+    }
 
-    return gir_vulkan_submit(frame, submits, submits_len, values, start, is_first);
+    result = gir_vulkan_submit_binary(frame, frame->arena, submits, submits_len);
+    if (result != GIR_SUCCESS) {
+        return gir_vulkan_abandon_submits(frame, result);
+    }
+
+    return GIR_SUCCESS;
 }
 
 static void
