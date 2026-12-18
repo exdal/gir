@@ -178,11 +178,42 @@ gir_vulkan_domain_queue(GirVulkanContext *context, GirDomainFlag domain) {
     return &context->queues[context->domain_queues[gir_vulkan_domain_index(domain)]];
 }
 
+#define GIR_VULKAN_RENDERING_MODELS                                                                \
+    (GIR_EXECUTION_MODEL_DYNAMIC_RENDERING | GIR_EXECUTION_MODEL_RENDER_PASS)
+#define GIR_VULKAN_DESCRIPTOR_MODELS                                                               \
+    (GIR_EXECUTION_MODEL_DESCRIPTOR_SETS | GIR_EXECUTION_MODEL_BINDLESS)
+
+static GIR_BOOL
+gir_vulkan_execution_model(GirExecutionModel requested, GirExecutionModel *model) {
+    if (requested == GIR_EXECUTION_MODEL_NONE) {
+        *model = GIR_EXECUTION_MODEL_DYNAMIC_RENDERING | GIR_EXECUTION_MODEL_DESCRIPTOR_SETS;
+
+        return true;
+    }
+
+    const u32 rendering = requested & GIR_VULKAN_RENDERING_MODELS;
+    const u32 descriptors = requested & GIR_VULKAN_DESCRIPTOR_MODELS;
+    const u32 unknown = requested & ~(GIR_VULKAN_RENDERING_MODELS | GIR_VULKAN_DESCRIPTOR_MODELS);
+    if (unknown != 0 || rendering == GIR_VULKAN_RENDERING_MODELS || rendering == 0 ||
+        descriptors == 0) {
+        return false;
+    }
+
+    *model = requested;
+
+    return true;
+}
+
 GirResult
 gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out) {
     *out = GIR_NULLPTR;
     if (!info->device || !info->get_instance_proc_addr || !info->graphics.queue) {
         return GIR_ERROR_DRIVER;
+    }
+
+    GirExecutionModel execution_model;
+    if (!gir_vulkan_execution_model(info->execution_model, &execution_model)) {
+        return GIR_ERROR_UNSUPPORTED;
     }
 
     Arena *arena = ARENA_ALLOC();
@@ -192,6 +223,7 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
     context->physical_device = info->physical_device;
     context->device = info->device;
     context->features = info->features;
+    context->execution_model = execution_model;
     if (!gir_vulkan_load(context, info->get_instance_proc_addr)) {
         arena_release(arena);
         return GIR_ERROR_DRIVER;
@@ -260,7 +292,7 @@ gir_vulkan_context_free(GirVulkanContext *context) {
 
 GirDriver
 gir_vulkan_driver(GirVulkanContext *context) {
-    GirDriver driver = {.user = context};
+    GirDriver driver = {.user = context, .execution_model = context->execution_model};
     gir_vulkan_driver_ops(&driver);
 
     return driver;

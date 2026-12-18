@@ -181,6 +181,7 @@ struct GirVulkanContext {
     VkDevice device;
     GirVulkanFunctions fn;
     GirVulkanFeature features;
+    GirExecutionModel execution_model;
     VkPhysicalDeviceLimits limits;
     VkPhysicalDeviceMemoryProperties memory_properties;
     u64 scratch_alignment;

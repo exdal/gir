@@ -7,8 +7,8 @@
 
 typedef struct GirVulkanContext GirVulkanContext;
 
-// What the device was created with, beyond the required Vulkan 1.3 synchronization2,
-// dynamicRendering and timelineSemaphore features.
+// What the device was created with, beyond the required Vulkan 1.3 synchronization2 and
+// timelineSemaphore features, and dynamicRendering under GIR_EXECUTION_MODEL_DYNAMIC_RENDERING.
 enum GirVulkanFeature {
     GIR_VULKAN_FEATURE_NONE = 0,
     GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS = 1 << 0,
@@ -37,6 +37,9 @@ struct GirVulkanContextInfo {
     GirVulkanQueue compute;
     GirVulkanQueue transfer;
     GirVulkanFeature features;
+    // Exactly one rendering model and at least one descriptor model. GIR_EXECUTION_MODEL_NONE means
+    // dynamic rendering with descriptor sets.
+    GirExecutionModel execution_model;
     // 0 means 2
     u32 frames_in_flight;
 };
