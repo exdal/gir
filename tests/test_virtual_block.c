@@ -25,7 +25,7 @@ next_random(u32 *state) {
 
 static GIR_BOOL
 is_disjoint(const Lives *lives, u64 offset, u64 size) {
-    for (u32 i = 0; i < lives->len; ++i) {
+    for (u32 i = 0; i < lives->len; i++) {
         const Live *live = &lives->data[i];
         if (offset < live->offset + live->size && live->offset < offset + size) {
             return false;
@@ -58,13 +58,14 @@ allocate(GirVirtualBlock *block, Lives *lives, const GirVirtualAllocationInfo *i
 static void
 release(GirVirtualBlock *block, Lives *lives, u32 index) {
     gir_virtual_free(block, lives->data[index].allocation);
-    lives->data[index] = lives->data[--lives->len];
+    lives->len--;
+    lives->data[index] = lives->data[lives->len];
 }
 
 static u64
 live_size(const Lives *lives) {
     u64 size = 0;
-    for (u32 i = 0; i < lives->len; ++i) {
+    for (u32 i = 0; i < lives->len; i++) {
         size += lives->data[i].size;
     }
 
@@ -75,7 +76,7 @@ static void
 test_tlsf_fill_and_merge(void) {
     GirVirtualBlock *block = gir_virtual_block_new(1024, GIR_VIRTUAL_ALGORITHM_TLSF);
     Lives lives = {0};
-    for (u32 i = 0; i < 8; ++i) {
+    for (u32 i = 0; i < 8; i++) {
         CHECK(allocate(block, &lives, &(GirVirtualAllocationInfo){.size = 128}));
     }
 
@@ -118,7 +119,7 @@ test_tlsf_random(GirVirtualStrategy strategy) {
     GirVirtualBlock *block = gir_virtual_block_new(size, GIR_VIRTUAL_ALGORITHM_TLSF);
     Lives lives = {0};
     u32 state = 7 + strategy;
-    for (u32 step = 0; step < 4000; ++step) {
+    for (u32 step = 0; step < 4000; step++) {
         const GIR_BOOL is_allocating =
             lives.len == 0 || (lives.len < LIVE_CAP && next_random(&state) % 3 != 0);
         if (is_allocating) {
@@ -180,16 +181,16 @@ test_linear_ring_buffer(void) {
     u64 offsets[16];
     u32 head = 0;
     u32 tail = 0;
-    for (u32 step = 0; step < 200; ++step) {
+    for (u32 step = 0; step < 200; step++) {
         const GirVirtualAllocationInfo info = {.size = 100};
         while (!gir_virtual_allocate(block, &info, &ring[head % 16], &offsets[head % 16])) {
             CHECK(tail != head);
             gir_virtual_free(block, ring[tail % 16]);
-            ++tail;
+            tail++;
         }
 
         CHECK(offsets[head % 16] % 100 == 0);
-        ++head;
+        head++;
         CHECK(gir_virtual_block_validate(block));
     }
 
@@ -197,7 +198,7 @@ test_linear_ring_buffer(void) {
     CHECK(gir_virtual_block_free_size(block) == 0);
     while (tail != head) {
         gir_virtual_free(block, ring[tail % 16]);
-        ++tail;
+        tail++;
         CHECK(gir_virtual_block_validate(block));
     }
 
@@ -216,7 +217,7 @@ test_linear_double_stack(void) {
     CHECK(allocate(block, &lives, &upper));
     CHECK(lives.data[1].offset == 912);
     CHECK(lives.data[2].offset == 800);
-    for (u32 i = 0; i < 7; ++i) {
+    for (u32 i = 0; i < 7; i++) {
         CHECK(allocate(block, &lives, &lower));
     }
 
@@ -242,7 +243,7 @@ static void
 test_linear_compacts(void) {
     GirVirtualBlock *block = gir_virtual_block_new(1 << 16, GIR_VIRTUAL_ALGORITHM_LINEAR);
     Lives lives = {0};
-    for (u32 i = 0; i < 100; ++i) {
+    for (u32 i = 0; i < 100; i++) {
         CHECK(allocate(block, &lives, &(GirVirtualAllocationInfo){.size = 8}));
     }
 

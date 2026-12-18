@@ -36,13 +36,13 @@ is_global_kind(GirIRKind kind) {
 static usize
 recorded_order(const GirModule *module, GirValueId *ids) {
     usize len = 0;
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         if (is_global_kind(module->instructions.data[i].kind)) {
             ids[len++] = i;
         }
     }
 
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         if (!is_global_kind(module->instructions.data[i].kind)) {
             ids[len++] = i;
         }
@@ -83,7 +83,7 @@ release(Scheduled *scheduled) {
 
 static usize
 position_of(const Scheduled *scheduled, GirValueId id) {
-    for (usize i = 0; i < scheduled->program.instructions_len; ++i) {
+    for (usize i = 0; i < scheduled->program.instructions_len; i++) {
         if (scheduled->program.instructions[i] == id) {
             return i;
         }
@@ -411,7 +411,7 @@ test_a_pass_that_is_not_contiguous_keeps_recorded_order(void) {
     const usize ids_len = recorded_order(module, ids);
     usize begin_at = 0;
     usize stray_at = 0;
-    for (usize i = 0; i < ids_len; ++i) {
+    for (usize i = 0; i < ids_len; i++) {
         begin_at = ids[i] == pass ? i : begin_at;
         stray_at = ids[i] == stray ? i : stray_at;
     }
@@ -424,7 +424,7 @@ test_a_pass_that_is_not_contiguous_keeps_recorded_order(void) {
     CHECK(memcmp(scheduled.program.instructions, ids, ids_len * sizeof *ids) == 0);
 
     u32 expected = 0;
-    for (usize i = 0; i < ids_len; ++i) {
+    for (usize i = 0; i < ids_len; i++) {
         const GirIR *ir = gir_module_get(module, ids[i]);
         if ((gir_ir_side_effects(ir) & GIR_SIDE_EFFECT_COMMAND) != 0) {
             CHECK(batch_of(&scheduled, ids[i]) == expected++);
@@ -493,7 +493,7 @@ test_compiled_program_follows_the_schedule(void) {
         usize first_at = ~(usize)0;
         usize dependent_at = ~(usize)0;
         usize independent_at = ~(usize)0;
-        for (usize i = 0; i < program->instructions_len; ++i) {
+        for (usize i = 0; i < program->instructions_len; i++) {
             first_at = program->instructions[i] == first ? i : first_at;
             dependent_at = program->instructions[i] == dependent ? i : dependent_at;
             independent_at = program->instructions[i] == independent ? i : independent_at;

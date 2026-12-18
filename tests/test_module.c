@@ -42,7 +42,7 @@ imported_image(void) {
 
 static usize
 program_index(const GirProgram *program, GirValueId id) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] == id) {
             return i;
         }
@@ -54,7 +54,7 @@ program_index(const GirProgram *program, GirValueId id) {
 static usize
 program_count(const GirProgram *program, GirIRKind kind) {
     usize count = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         count += gir_program_get(program, program->instructions[i])->kind == kind;
     }
 
@@ -504,7 +504,7 @@ test_export_and_resource_lookups(void) {
     const GirBuffer imported = {.external = {.handle = 1}};
     const GirValueId buffer = gir_import_buffer(module, &imported, GIR_ACCESS_COMPUTE_READ);
     GirValueId exported = buffer;
-    for (u32 i = 0; i < 300; ++i) {
+    for (u32 i = 0; i < 300; i++) {
         exported = gir_export_to(module, exported, GIR_ACCESS_COMPUTE_READ, GIR_DOMAIN_COMPUTE);
     }
 
@@ -646,9 +646,9 @@ test_buffer_transfers(void) {
         CHECK(program->instructions_len == entry + 7 + barriers);
         const GirValueId ordered[] = {whole, fill, update, copy, root};
         usize at = entry;
-        for (usize i = 0; i < sizeof ordered / sizeof ordered[0]; ++i) {
+        for (usize i = 0; i < sizeof ordered / sizeof ordered[0]; i++) {
             do {
-                ++at;
+                at++;
             } while (at < program->instructions_len &&
                      gir_program_get(program, program->instructions[at])->kind == GIR_IR_BARRIER);
             CHECK(at < program->instructions_len && program->instructions[at] == ordered[i]);
@@ -906,7 +906,7 @@ test_compile_order(void) {
 
 static usize
 position_of(const GirProgram *program, GirValueId id) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] == id) {
             return i;
         }
@@ -979,7 +979,7 @@ test_export_follows_a_pass_that_reads(void) {
         CHECK(gir_program_get(program, begin)->kind == GIR_IR_BEGIN_COMPUTE);
         CHECK(position_of(program, begin) < at);
         CHECK(program_count(program, GIR_IR_END_COMPUTE) == 1);
-        for (usize i = 0; i < program->instructions_len; ++i) {
+        for (usize i = 0; i < program->instructions_len; i++) {
             if (gir_program_get(program, program->instructions[i])->kind == GIR_IR_END_COMPUTE) {
                 CHECK(i < at);
             }
@@ -1082,7 +1082,7 @@ test_variable_declarations(void) {
     };
     const usize len = sizeof ids / sizeof ids[0];
     CHECK(module->variables.len == len);
-    for (usize i = 0; i < len; ++i) {
+    for (usize i = 0; i < len; i++) {
         const GirIR *ir = gir_module_get(module, ids[i]);
         CHECK(ir->kind == GIR_IR_VARIABLE);
         CHECK(ir->variable.slot == i);
@@ -1148,11 +1148,11 @@ test_variables_with_matching_initial_values_keep_separate_slots(void) {
         CHECK(program_index(program, unread) == ~(usize)0);
 
         usize dispatches = 0;
-        for (usize i = 0; i < program->instructions_len; ++i) {
+        for (usize i = 0; i < program->instructions_len; i++) {
             const GirIR *ir = gir_program_get(program, program->instructions[i]);
             if (ir->kind == GIR_IR_DISPATCH) {
                 CHECK(ir->dispatch.size.x == first && ir->dispatch.size.y == second);
-                ++dispatches;
+                dispatches++;
             }
         }
 
@@ -1188,7 +1188,7 @@ test_buffer_variable(void) {
     CHECK(declared->kind.tag == GIR_VARIABLE_TAG_BUFFER);
     CHECK(declared->id == buffer && declared->resource == buffer);
     CHECK(strcmp(declared->name, "buffer") == 0);
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         CHECK(module->instructions.data[i].kind != GIR_IR_VARIABLE);
     }
 
@@ -1264,7 +1264,7 @@ test_image_variable(void) {
     CHECK(module->variables.data[0].kind.tag == GIR_VARIABLE_TAG_IMAGE_ATTACHMENT);
     CHECK(module->variables.data[0].id == image && module->variables.data[0].resource == image);
     CHECK(module->variables.data[1].resource == multisampled);
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         CHECK(module->instructions.data[i].kind != GIR_IR_VARIABLE);
     }
 

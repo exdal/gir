@@ -18,6 +18,7 @@ enum GirVulkanFeature {
     // VK_EXT_debug_utils on the instance
     GIR_VULKAN_FEATURE_DEBUG_UTILS = 1 << 1,
     GIR_VULKAN_FEATURE_MESH_SHADER = 1 << 2,
+    // VK_KHR_acceleration_structure, which needs GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS too
     GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE = 1 << 3,
     GIR_VULKAN_FEATURE_RAY_TRACING_PIPELINE = 1 << 4,
     // synchronization2, from Vulkan 1.3 or VK_KHR_synchronization2. Without it barriers and submits
@@ -76,6 +77,21 @@ void *gir_vulkan_buffer_mapped(const GirBuffer *buffer);
 // Resources owned elsewhere.
 GirBuffer gir_vulkan_buffer(VkBuffer buffer, u64 offset, u64 size);
 GirImage gir_vulkan_image(VkImage image, const GirImageInfo *info);
+
+// One build description, for gir_program_set_acceleration_structure_builds. The driver copies it
+// and writes the device addresses the module patches before recording it: the vertex, index and
+// transform data or AABBs of geometry geometry_index, the instances of an instance geometry, or
+// the scratch data. Everything else is used as given. The geometries come from pGeometries or
+// ppGeometries.
+typedef struct GirVulkanAccelerationStructureBuild GirVulkanAccelerationStructureBuild;
+struct GirVulkanAccelerationStructureBuild {
+    VkAccelerationStructureBuildGeometryInfoKHR info;
+    // one per geometry
+    const VkAccelerationStructureBuildRangeInfoKHR *ranges;
+};
+
+// A query pool owned elsewhere, for gir_program_set_query_pool.
+GirQueryPool gir_vulkan_query_pool(VkQueryPool pool, GirQueryType type, u32 count);
 
 typedef struct GirVulkanSwapchainInfo GirVulkanSwapchainInfo;
 struct GirVulkanSwapchainInfo {

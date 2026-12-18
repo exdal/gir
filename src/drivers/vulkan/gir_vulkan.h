@@ -57,6 +57,9 @@ struct GirVulkanFunctions {
     PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer;
     PFN_vkCmdClearColorImage vkCmdClearColorImage;
     PFN_vkCmdClearDepthStencilImage vkCmdClearDepthStencilImage;
+    PFN_vkCreateQueryPool vkCreateQueryPool;
+    PFN_vkDestroyQueryPool vkDestroyQueryPool;
+    PFN_vkCmdResetQueryPool vkCmdResetQueryPool;
     PFN_vkCreateShaderModule vkCreateShaderModule;
     PFN_vkDestroyShaderModule vkDestroyShaderModule;
     PFN_vkCreateDescriptorSetLayout vkCreateDescriptorSetLayout;
@@ -109,6 +112,10 @@ struct GirVulkanFunctions {
     PFN_vkCmdEndRendering vkCmdEndRendering;
     // GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS
     PFN_vkGetBufferDeviceAddress vkGetBufferDeviceAddress;
+    // GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE
+    PFN_vkCmdBuildAccelerationStructuresKHR vkCmdBuildAccelerationStructuresKHR;
+    PFN_vkCmdCopyAccelerationStructureKHR vkCmdCopyAccelerationStructureKHR;
+    PFN_vkCmdWriteAccelerationStructuresPropertiesKHR vkCmdWriteAccelerationStructuresPropertiesKHR;
     // Vulkan 1.2 or VK_KHR_draw_indirect_count, which the device may lack
     PFN_vkCmdDrawIndirectCount vkCmdDrawIndirectCount;
     PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCount;
@@ -301,6 +308,8 @@ struct GirDriverFrame {
     // are full
     GIR_ARRAY(VkDescriptorPool) descriptor_pools;
     u32 descriptor_pool;
+    // destroyed when the frame is reused
+    GIR_ARRAY(VkQueryPool) query_pools;
     // set by commands that cannot report an error themselves
     GirResult result;
     GIR_BOOL is_recording;
@@ -516,5 +525,22 @@ void gir_vulkan_destroy_resource(GirVulkanContext *context, GirVulkanResource *r
 void gir_vulkan_frame_init(GirVulkanContext *context, GirDriverFrame *frame);
 void gir_vulkan_frame_destroy(GirDriverFrame *frame);
 void gir_vulkan_driver_ops(GirDriver *driver);
+
+GirResult gir_vulkan_create_query_pool(
+    GirDriverFrame *frame, GirQueryType type, u32 count, GirQueryPool *pool
+);
+void gir_vulkan_destroy_query_pools(GirDriverFrame *frame);
+GirResult gir_vulkan_cmd_build_acceleration_structure(
+    GirDriverFrame *frame, GirCommandList list, const void *builds, u32 build_index,
+    const GirAccelerationStructurePatch *patches, u32 patches_len
+);
+void gir_vulkan_cmd_write_acceleration_structure_properties(
+    GirDriverFrame *frame, GirCommandList list, const GirExternalAccelerationStructure *structure,
+    const GirQueryPool *pool, u32 query
+);
+void gir_vulkan_cmd_copy_acceleration_structure(
+    GirDriverFrame *frame, GirCommandList list, const GirExternalAccelerationStructure *src,
+    const GirExternalAccelerationStructure *dst, GirAccelerationStructureCopyMode mode
+);
 
 #endif

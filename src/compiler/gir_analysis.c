@@ -134,7 +134,7 @@ gir_consume_descriptors(
     const GIR_BOOL has_bindless =
         gir_pipeline_bindings_bindless_set(pipelines, pipeline, &bindless);
     GIR_BOOL is_sound = true;
-    for (u32 i = 0; i < bindings_len; ++i) {
+    for (u32 i = 0; i < bindings_len; i++) {
         const GirDescriptorBinding *binding = &bindings[i];
         const u64 *found = gir_map_get(written, gir_slot_key(binding->set, binding->binding));
         if (!found) {
@@ -199,7 +199,7 @@ gir_consume_descriptors(
         return is_sound;
     }
 
-    for (u32 i = 0; i < written->cap; ++i) {
+    for (u32 i = 0; i < written->cap; i++) {
         const GirMapSlot *slot = &written->slots[i];
         if (slot->is_used && (u32)(slot->key >> 32) == bindless) {
             fprintf(
@@ -224,7 +224,7 @@ gir_program_analyze(
     GIR_BOOL is_open = false;
     GIR_BOOL is_failed = false;
 
-    for (usize index = 0; index < program->instructions_len; ++index) {
+    for (usize index = 0; index < program->instructions_len; index++) {
         const GirValueId id = program->instructions[index];
         const GirIR *ir = &module->instructions.data[id];
         if (gir_ir_opens_region(ir)) {

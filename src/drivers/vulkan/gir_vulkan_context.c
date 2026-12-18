@@ -55,6 +55,16 @@ gir_vulkan_load_features(GirVulkanContext *context) {
         }
     }
 
+    if (features & GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE) {
+        GIR_VK_DEVICE(fn, device, vkCmdBuildAccelerationStructuresKHR);
+        GIR_VK_DEVICE(fn, device, vkCmdCopyAccelerationStructureKHR);
+        GIR_VK_DEVICE(fn, device, vkCmdWriteAccelerationStructuresPropertiesKHR);
+        if (!fn->vkCmdBuildAccelerationStructuresKHR || !fn->vkCmdCopyAccelerationStructureKHR ||
+            !fn->vkCmdWriteAccelerationStructuresPropertiesKHR) {
+            return false;
+        }
+    }
+
     GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndirectCount, vkCmdDrawIndirectCountKHR);
     GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndexedIndirectCount, vkCmdDrawIndexedIndirectCountKHR);
 
@@ -113,6 +123,9 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkCmdCopyImageToBuffer);
     GIR_VK_DEVICE(fn, device, vkCmdClearColorImage);
     GIR_VK_DEVICE(fn, device, vkCmdClearDepthStencilImage);
+    GIR_VK_DEVICE(fn, device, vkCreateQueryPool);
+    GIR_VK_DEVICE(fn, device, vkDestroyQueryPool);
+    GIR_VK_DEVICE(fn, device, vkCmdResetQueryPool);
     GIR_VK_DEVICE(fn, device, vkCreateShaderModule);
     GIR_VK_DEVICE(fn, device, vkDestroyShaderModule);
     GIR_VK_DEVICE(fn, device, vkCreateDescriptorSetLayout);
@@ -161,9 +174,9 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
         fn->vkCmdPipelineBarrier && fn->vkCmdCopyBuffer && fn->vkCmdFillBuffer &&
         fn->vkCmdUpdateBuffer && fn->vkCmdCopyImage && fn->vkCmdBlitImage &&
         fn->vkCmdResolveImage && fn->vkCmdCopyBufferToImage && fn->vkCmdCopyImageToBuffer &&
-        fn->vkCmdClearColorImage && fn->vkCmdClearDepthStencilImage &&
-        fn->vkGetPhysicalDeviceProperties2 && fn->vkGetPhysicalDeviceMemoryProperties &&
-        fn->vkGetPhysicalDeviceFormatProperties;
+        fn->vkCmdClearColorImage && fn->vkCmdClearDepthStencilImage && fn->vkCreateQueryPool &&
+        fn->vkDestroyQueryPool && fn->vkCmdResetQueryPool && fn->vkGetPhysicalDeviceProperties2 &&
+        fn->vkGetPhysicalDeviceMemoryProperties && fn->vkGetPhysicalDeviceFormatProperties;
     if (!is_complete) {
         return false;
     }
@@ -238,7 +251,7 @@ gir_vulkan_query_device(GirVulkanContext *context) {
 
 static u32
 gir_vulkan_add_queue(GirVulkanContext *context, const GirVulkanQueue *queue) {
-    for (u32 i = 0; i < context->queues_len; ++i) {
+    for (u32 i = 0; i < context->queues_len; i++) {
         if (context->queues[i].queue == queue->queue) {
             return i;
         }
@@ -262,7 +275,7 @@ gir_vulkan_create_timelines(GirVulkanContext *context) {
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
         .pNext = &type_info,
     };
-    for (u32 i = 0; i < context->queues_len; ++i) {
+    for (u32 i = 0; i < context->queues_len; i++) {
         const VkResult result = context->fn.vkCreateSemaphore(
             context->device,
             &info,
@@ -326,6 +339,11 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
         return GIR_ERROR_DRIVER;
     }
 
+    if ((info->features & GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE) &&
+        !(info->features & GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS)) {
+        return GIR_ERROR_UNSUPPORTED;
+    }
+
     GirExecutionModel execution_model;
     if (!gir_vulkan_execution_model(info->execution_model, &execution_model)) {
         return GIR_ERROR_UNSUPPORTED;
@@ -354,7 +372,7 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
 
     context->frames_len = info->frames_in_flight ? info->frames_in_flight : 2;
     context->frames = push_array(arena, GirDriverFrame, context->frames_len);
-    for (u32 i = 0; i < context->frames_len; ++i) {
+    for (u32 i = 0; i < context->frames_len; i++) {
         gir_vulkan_frame_init(context, &context->frames[i]);
     }
 
@@ -390,14 +408,14 @@ gir_vulkan_context_free(GirVulkanContext *context) {
     }
 
     gir_vulkan_wait_idle(context);
-    for (u32 i = 0; i < context->frames_len; ++i) {
+    for (u32 i = 0; i < context->frames_len; i++) {
         gir_vulkan_frame_destroy(&context->frames[i]);
     }
 
     gir_vulkan_destroy_pipelines(context);
     gir_vulkan_destroy_render_passes(context);
 
-    for (u32 i = 0; i < context->queues_len; ++i) {
+    for (u32 i = 0; i < context->queues_len; i++) {
         if (context->queues[i].timeline) {
             context->fn.vkDestroySemaphore(
                 context->device,

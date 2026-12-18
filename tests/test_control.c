@@ -5,7 +5,7 @@
 
 static usize
 position_of(const GirProgram *program, GirValueId id) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] == id) {
             return i;
         }
@@ -17,7 +17,7 @@ position_of(const GirProgram *program, GirValueId id) {
 static usize
 count_kind(const GirProgram *program, GirIRKind kind) {
     usize count = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         count += gir_program_get(program, program->instructions[i])->kind == kind;
     }
 
@@ -26,7 +26,7 @@ count_kind(const GirProgram *program, GirIRKind kind) {
 
 static GirValueId
 find_label(const GirModule *module, GirLabelId label) {
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         const GirIR *ir = &module->instructions.data[i];
         if (ir->kind == GIR_IR_LABEL && ir->label.label == label) {
             return i;
@@ -100,7 +100,7 @@ test_if_else_places_labels_and_phi(void) {
         CHECK(position_of(program, target) < position_of(program, selection));
         CHECK(count_kind(program, GIR_IR_LABEL) == 2);
         CHECK(count_kind(program, GIR_IR_BEGIN_COMPUTE) == 1);
-        for (usize i = 0; i < program->instructions_len; ++i) {
+        for (usize i = 0; i < program->instructions_len; i++) {
             if (gir_program_get(program, program->instructions[i])->kind == GIR_IR_BEGIN_COMPUTE) {
                 CHECK(i > position_of(program, then_label) && i < position_of(program, merge_label));
             }
@@ -172,7 +172,7 @@ test_nested_selections(void) {
     if (program) {
         const GirLabelId order[] = {OUTER_THEN, INNER_THEN, INNER_MERGE, OUTER_MERGE};
         usize previous = 0;
-        for (usize i = 0; i < sizeof order / sizeof order[0]; ++i) {
+        for (usize i = 0; i < sizeof order / sizeof order[0]; i++) {
             u32 index;
             CHECK(gir_program_label_index(program, order[i], &index));
             CHECK(i == 0 || index > previous);
@@ -203,7 +203,7 @@ static void
 test_sequential_selections_declare_fresh_labels(void) {
     GirModule *module = gir_module_new();
     const GirValueId condition = gir_declare_bool_var(module, "condition", true);
-    for (u32 i = 0; i < 3; ++i) {
+    for (u32 i = 0; i < 3; i++) {
         gir_if(module, condition);
         gir_else(module, GIR_NULLPTR, 0);
         gir_end_if(module, GIR_NULLPTR, 0, GIR_NULLPTR);
@@ -213,7 +213,7 @@ test_sequential_selections_declare_fresh_labels(void) {
     const GirValueId last = module->instructions.len - 1;
     CHECK(module->instructions.data[last].kind == GIR_IR_LABEL);
     CHECK(module->instructions.data[last].label.label == 7);
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         CHECK(module->instructions.data[i].kind != GIR_IR_PHI);
     }
 
@@ -285,7 +285,7 @@ test_entry_block_is_implicit(void) {
     CHECK(gir_module_block_of(module, module->instructions.len) == GIR_INVALID_LABEL);
     CHECK(gir_module_get(module, merged)->phi.incoming[1].label == 3);
 
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         const GirIR *ir = &module->instructions.data[i];
         CHECK(ir->kind != GIR_IR_LABEL || ir->label.label != 0);
     }
@@ -298,7 +298,7 @@ test_entry_block_is_implicit(void) {
         const usize selection = position_of(program, find_label(module, 2) - 2);
         CHECK(position_of(program, before) < selection);
         CHECK(position_of(program, condition) < selection);
-        for (usize i = 0; i < selection; ++i) {
+        for (usize i = 0; i < selection; i++) {
             const GirIRKind kind = gir_program_get(program, program->instructions[i])->kind;
             CHECK(kind != GIR_IR_LABEL && kind != GIR_IR_BRANCH);
             CHECK(kind != GIR_IR_BRANCH_CONDITIONAL && kind != GIR_IR_PHI);
@@ -335,7 +335,7 @@ test_modules_without_selections_have_no_labels(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 8});
     const GirValueId written = write_in_compute(module, buffer);
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         CHECK(module->instructions.data[i].kind != GIR_IR_LABEL);
     }
 
@@ -371,7 +371,7 @@ test_selection_closes_an_open_pass(void) {
     CHECK(!module->pass.is_open && module->selections.len == 0);
 
     usize begins = 0;
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         const GirIRKind kind = module->instructions.data[i].kind;
         begins += kind == GIR_IR_BEGIN_COMPUTE;
         CHECK(kind != GIR_IR_END_COMPUTE);

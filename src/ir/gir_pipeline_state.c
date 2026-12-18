@@ -163,7 +163,7 @@ gir_push_constants_address(
 
     GirPushAddressArray *addresses = &push_constants->addresses;
     u32 kept = 0;
-    for (u32 i = 0; i < addresses->len; ++i) {
+    for (u32 i = 0; i < addresses->len; i++) {
         if (addresses->data[i].offset != at) {
             addresses->data[kept++] = addresses->data[i];
         }
@@ -182,7 +182,7 @@ gir_push_constants_from_variable(
 
     GirPushVariableArray *variables = &push_constants->variables;
     u32 kept = 0;
-    for (u32 i = 0; i < variables->len; ++i) {
+    for (u32 i = 0; i < variables->len; i++) {
         const GirPushVariable *entry = &variables->data[i];
         const GIR_BOOL is_covered =
             at <= entry->offset && at + byte_size >= entry->offset + entry->size;
@@ -211,7 +211,7 @@ gir_push_constants_write(
     if (push_constants->variables.len != 0) {
         push_constants->variables.len = 0;
         push_constants->data.len = 0;
-        for (u32 i = 0; i < push_constants->addresses.len; ++i) {
+        for (u32 i = 0; i < push_constants->addresses.len; i++) {
             gir_push_constants_reserve(
                 arena,
                 push_constants,
@@ -265,7 +265,7 @@ gir_spec_value_equal(const GirSpecValue *a, const GirSpecValue *b) {
 
 GIR_BOOL
 gir_specialization_get(const GirSpecialization *specialization, u32 id, GirSpecValue *value) {
-    for (u32 i = 0; i < specialization->values.len; ++i) {
+    for (u32 i = 0; i < specialization->values.len; i++) {
         if (specialization->values.data[i].id == id) {
             *value = specialization->values.data[i].value;
             return true;
@@ -280,7 +280,7 @@ gir_specialization_set(Arena *arena, GirSpecialization *specialization, u32 id, 
     GirSpecEntryArray *values = &specialization->values;
     u32 at = 0;
     while (at < values->len && values->data[at].id < id) {
-        ++at;
+        at++;
     }
 
     if (at < values->len && values->data[at].id == id) {
@@ -291,7 +291,7 @@ gir_specialization_set(Arena *arena, GirSpecialization *specialization, u32 id, 
     gir_array_reserve(arena, values, values->len + 1);
     memmove(&values->data[at + 1], &values->data[at], (values->len - at) * sizeof *values->data);
     values->data[at] = (GirSpecEntry){.id = id, .value = value};
-    ++values->len;
+    values->len++;
 }
 
 GIR_BOOL
@@ -300,7 +300,7 @@ gir_specialization_equal(const GirSpecialization *a, const GirSpecialization *b)
         return false;
     }
 
-    for (u32 i = 0; i < a->values.len; ++i) {
+    for (u32 i = 0; i < a->values.len; i++) {
         if (a->values.data[i].id != b->values.data[i].id ||
             !gir_spec_value_equal(&a->values.data[i].value, &b->values.data[i].value)) {
             return false;
@@ -320,7 +320,7 @@ gir_specialization_clone(Arena *arena, const GirSpecialization *specialization) 
 
 static u64
 gir_specialization_hash(u64 hash, const GirSpecialization *specialization) {
-    for (u32 i = 0; i < specialization->values.len; ++i) {
+    for (u32 i = 0; i < specialization->values.len; i++) {
         const GirSpecEntry *entry = &specialization->values.data[i];
         hash = gir_hash_u64(hash, entry->id);
         hash = gir_hash_u64(hash, entry->value.kind);
@@ -336,7 +336,7 @@ gir_rendering_state_equal(const GirRenderingState *a, const GirRenderingState *b
         return false;
     }
 
-    for (u32 i = 0; i < a->color_formats.len; ++i) {
+    for (u32 i = 0; i < a->color_formats.len; i++) {
         if (a->color_formats.data[i] != b->color_formats.data[i]) {
             return false;
         }
@@ -357,7 +357,7 @@ gir_rendering_state_clone(Arena *arena, const GirRenderingState *rendering) {
 u64
 gir_pipeline_state_hash(const GirPipelineState *state) {
     u64 hash = GIR_HASH_SEED;
-    for (u32 i = 0; i < state->rendering.color_formats.len; ++i) {
+    for (u32 i = 0; i < state->rendering.color_formats.len; i++) {
         hash = gir_hash_u64(hash, state->rendering.color_formats.data[i]);
     }
 
@@ -380,7 +380,7 @@ gir_pipeline_state_hash(const GirPipelineState *state) {
     hash = gir_hash_f32(hash, rasterization->depth_bias_slope);
     hash = gir_hash_u64(hash, rasterization->is_conservative);
 
-    for (u32 i = 0; i < state->blend.len; ++i) {
+    for (u32 i = 0; i < state->blend.len; i++) {
         const GirColorBlendState *blend = &state->blend.data[i];
         hash = gir_hash_u64(hash, blend->is_blend_enabled);
         hash = gir_hash_u64(hash, blend->src_color_factor);
@@ -398,7 +398,7 @@ gir_pipeline_state_hash(const GirPipelineState *state) {
 
     hash = gir_hash_u64(hash, state->stencil.is_test_enabled);
     const GirStencilFaceState *faces[] = {&state->stencil.front, &state->stencil.back};
-    for (u32 i = 0; i < 2; ++i) {
+    for (u32 i = 0; i < 2; i++) {
         hash = gir_hash_u64(hash, faces[i]->fail_op);
         hash = gir_hash_u64(hash, faces[i]->pass_op);
         hash = gir_hash_u64(hash, faces[i]->depth_fail_op);
@@ -410,7 +410,7 @@ gir_pipeline_state_hash(const GirPipelineState *state) {
 
     hash = gir_hash_u64(hash, state->viewport_count);
     hash = gir_hash_u64(hash, state->dynamic);
-    for (u32 i = 0; i < state->viewports.len; ++i) {
+    for (u32 i = 0; i < state->viewports.len; i++) {
         const GirResolvedViewport *viewport = &state->viewports.data[i];
         hash = gir_hash_f32(hash, viewport->x);
         hash = gir_hash_f32(hash, viewport->y);
@@ -418,7 +418,7 @@ gir_pipeline_state_hash(const GirPipelineState *state) {
         hash = gir_hash_f32(hash, viewport->height);
     }
 
-    for (u32 i = 0; i < state->scissors.len; ++i) {
+    for (u32 i = 0; i < state->scissors.len; i++) {
         const GirRect2D *scissor = &state->scissors.data[i];
         hash = gir_hash_u64(hash, (u32)scissor->x);
         hash = gir_hash_u64(hash, (u32)scissor->y);
@@ -441,19 +441,19 @@ gir_pipeline_state_equal(const GirPipelineState *a, const GirPipelineState *b) {
         return false;
     }
 
-    for (u32 i = 0; i < a->scissors.len; ++i) {
+    for (u32 i = 0; i < a->scissors.len; i++) {
         if (!gir_rect_equal(&a->scissors.data[i], &b->scissors.data[i])) {
             return false;
         }
     }
 
-    for (u32 i = 0; i < a->viewports.len; ++i) {
+    for (u32 i = 0; i < a->viewports.len; i++) {
         if (!gir_resolved_viewport_equal(&a->viewports.data[i], &b->viewports.data[i])) {
             return false;
         }
     }
 
-    for (u32 i = 0; i < a->blend.len; ++i) {
+    for (u32 i = 0; i < a->blend.len; i++) {
         if (!gir_color_blend_equal(&a->blend.data[i], &b->blend.data[i])) {
             return false;
         }
@@ -483,7 +483,7 @@ gir_pass_state_init(Arena *arena, GirPassState *state, const GirRenderingState *
     gir_array_push(arena, &state->scissors, gir_rect2d_framebuffer());
 
     gir_array_reserve(arena, &state->blend, rendering->color_formats.len);
-    for (u32 i = 0; i < rendering->color_formats.len; ++i) {
+    for (u32 i = 0; i < rendering->color_formats.len; i++) {
         state->blend.data[state->blend.len++] = GIR_COLOR_BLEND_OFF;
     }
 }
@@ -545,7 +545,7 @@ gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *ch
         } else if (state->blend.len == 0) {
             gir_array_push(arena, &state->blend, change->color_blend.blend);
         } else {
-            for (u32 i = 0; i < state->blend.len; ++i) {
+            for (u32 i = 0; i < state->blend.len; i++) {
                 state->blend.data[i] = change->color_blend.blend;
             }
         }
@@ -618,7 +618,7 @@ gir_pass_state_resolve(
         .dynamic = state->dynamic,
         .specialization = gir_specialization_clone(arena, &state->specialization),
     };
-    for (u32 i = 0; i < state->rendering.color_formats.len; ++i) {
+    for (u32 i = 0; i < state->rendering.color_formats.len; i++) {
         const GirColorBlendState blend =
             i < state->blend.len ? state->blend.data[i] : GIR_COLOR_BLEND_OFF;
         gir_array_push(arena, &pipeline_state->blend, blend);
@@ -629,7 +629,7 @@ gir_pass_state_resolve(
     };
     const GIR_BOOL is_viewport_dynamic = (state->dynamic & GIR_DYNAMIC_STATE_VIEWPORT) != 0;
     const GIR_BOOL is_scissor_dynamic = (state->dynamic & GIR_DYNAMIC_STATE_SCISSOR) != 0;
-    for (u32 i = 0; i < count; ++i) {
+    for (u32 i = 0; i < count; i++) {
         const GirViewport viewport =
             i < state->viewports.len ? state->viewports.data[i] : GIR_VIEWPORT_FRAMEBUFFER;
         const GirRect2DSpec scissor =

@@ -115,7 +115,7 @@ gir_schedule_domain_of(const GirIR *ir) {
 
 static GIR_BOOL
 gir_schedule_has_index(const GirIndexArray *indices, u32 index) {
-    for (u32 i = 0; i < indices->len; ++i) {
+    for (u32 i = 0; i < indices->len; i++) {
         if (indices->data[i] == index) {
             return true;
         }
@@ -152,7 +152,7 @@ gir_schedule_build_units(
     GirScheduleUnitArray *units
 ) {
     const GirModule *module = schedule->module;
-    for (usize index = 0; index < run_len; ++index) {
+    for (usize index = 0; index < run_len; index++) {
         const GirIR *ir = gir_module_get(module, run[index]);
         if (gir_ir_closes_region(ir)) {
             return false;
@@ -166,7 +166,7 @@ gir_schedule_build_units(
         };
         if (gir_ir_opens_region(ir)) {
             GIR_BOOL is_closed = false;
-            for (usize next = index + 1; next < run_len && !is_closed; ++next) {
+            for (usize next = index + 1; next < run_len && !is_closed; next++) {
                 const GirIR *member = gir_module_get(module, run[next]);
                 if (gir_ir_opens_region(member) ||
                     !gir_schedule_is_member(position, member, index, next)) {
@@ -188,7 +188,7 @@ gir_schedule_build_units(
             unit.kind = GIR_SCHEDULE_TRANSFER;
         }
 
-        for (usize at = unit.first; at <= unit.last; ++at) {
+        for (usize at = unit.first; at <= unit.last; at++) {
             const GirSideEffect effects = gir_ir_side_effects(gir_module_get(module, run[at]));
             unit.is_host |= (effects & (GIR_SIDE_EFFECT_HOST | GIR_SIDE_EFFECT_EXTERNAL)) != 0;
         }
@@ -202,7 +202,7 @@ gir_schedule_build_units(
 
 static void
 gir_schedule_skip_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
-    for (usize i = 0; i < run_len; ++i) {
+    for (usize i = 0; i < run_len; i++) {
         const GirIR *ir = gir_module_get(schedule->module, run[i]);
         if (gir_schedule_is_command(ir)) {
             gir_schedule_set_batch(
@@ -223,7 +223,7 @@ gir_schedule_add_access(
     GIR_BOOL is_export
 ) {
     GirScheduleAccess *held = GIR_NULLPTR;
-    for (u32 i = 0; i < unit->accesses.len && !held; ++i) {
+    for (u32 i = 0; i < unit->accesses.len && !held; i++) {
         GirScheduleAccess *other = &unit->accesses.data[i];
         if (other->root == root && gir_subresource_equal(other->range, range)) {
             held = other;
@@ -245,7 +245,7 @@ gir_schedule_collect(
     GirScheduleUnit *unit
 ) {
     const GirModule *module = schedule->module;
-    for (usize at = unit->first; at <= unit->last; ++at) {
+    for (usize at = unit->first; at <= unit->last; at++) {
         const GirValueId id = run[at];
         const GirIR *ir = gir_module_get(module, id);
 
@@ -278,7 +278,7 @@ gir_schedule_collect(
             const GIR_BOOL is_export = ir->kind == GIR_IR_EXPORT;
             schedule->elements.len = 0;
             gir_module_resource_elements(schedule->module, effect.resource, &schedule->elements);
-            for (u32 i = 0; i < schedule->elements.len; ++i) {
+            for (u32 i = 0; i < schedule->elements.len; i++) {
                 const GirValueId element = schedule->elements.data[i];
                 const GirValueId root = gir_module_resource_root(module, element);
                 const GirScheduleRoot kind = gir_schedule_root_kind(module, root);
@@ -301,13 +301,13 @@ gir_schedule_pick(
     const GirScheduleUnit *units, const GirIndexArray *ready, GirScheduleKind last_kind,
     GirDomainFlag last_domain
 ) {
-    for (u32 i = 0; i < ready->len; ++i) {
+    for (u32 i = 0; i < ready->len; i++) {
         if (units[ready->data[i]].kind == GIR_SCHEDULE_VALUE) {
             return i;
         }
     }
 
-    for (u32 i = 0; i < ready->len; ++i) {
+    for (u32 i = 0; i < ready->len; i++) {
         const GirScheduleUnit *unit = &units[ready->data[i]];
         if (unit->kind == last_kind && unit->domain == last_domain) {
             return i;
@@ -315,14 +315,14 @@ gir_schedule_pick(
     }
 
     // a queue's units stay together so each queue's batch opens with one run of barriers
-    for (u32 i = 0; i < ready->len; ++i) {
+    for (u32 i = 0; i < ready->len; i++) {
         if (units[ready->data[i]].domain == last_domain) {
             return i;
         }
     }
 
     // async work is recorded first so its submission splits off before graphics waits on it
-    for (u32 i = 0; i < ready->len; ++i) {
+    for (u32 i = 0; i < ready->len; i++) {
         if (units[ready->data[i]].domain != GIR_DOMAIN_GRAPHICS) {
             return i;
         }
@@ -335,7 +335,7 @@ static void
 gir_schedule_insert_ready(Arena *arena, GirIndexArray *ready, u32 unit_index) {
     u32 at = 0;
     while (at < ready->len && ready->data[at] <= unit_index) {
-        ++at;
+        at++;
     }
 
     gir_array_push(arena, ready, unit_index);
@@ -361,7 +361,7 @@ gir_schedule_assign_batches(
     GIR_BOOL has_max_command_batch = false;
     u32 max_command_batch = 0;
     u32 max_batch = 0;
-    for (u32 unit_index = 0; unit_index < units_len; ++unit_index) {
+    for (u32 unit_index = 0; unit_index < units_len; unit_index++) {
         GirScheduleUnit *unit = &units[unit_index];
         if (unit->is_host) {
             if (has_last_host && !gir_schedule_has_index(&unit->order, last_host)) {
@@ -373,17 +373,17 @@ gir_schedule_assign_batches(
         }
 
         u32 batch = 0;
-        for (u32 i = 0; i < unit->order.len; ++i) {
+        for (u32 i = 0; i < unit->order.len; i++) {
             batch = GIR_MAX(batch, units[unit->order.data[i]].batch);
         }
 
-        for (u32 i = 0; i < unit->accesses.len; ++i) {
+        for (u32 i = 0; i < unit->accesses.len; i++) {
             GirScheduleAccess *held = &unit->accesses.data[i];
             held->is_exclusive |= gir_access_writes(held->access);
         }
 
         if (unit->kind != GIR_SCHEDULE_VALUE) {
-            for (u32 i = 0; i < unit->accesses.len; ++i) {
+            for (u32 i = 0; i < unit->accesses.len; i++) {
                 const GirScheduleAccess *held = &unit->accesses.data[i];
 
                 // a batch's barriers open it, so a root defined in this run (an acquired
@@ -401,7 +401,7 @@ gir_schedule_assign_batches(
                 }
 
                 const GirScheduleUseArray *earlier_uses = &use_lists.data[*list_index];
-                for (u32 j = 0; j < earlier_uses->len; ++j) {
+                for (u32 j = 0; j < earlier_uses->len; j++) {
                     const GirScheduleUse *earlier = &earlier_uses->data[j];
                     if (is_image && !gir_subresource_overlaps(earlier->range, held->range)) {
                         continue;
@@ -421,7 +421,7 @@ gir_schedule_assign_batches(
                 batch = GIR_MAX(batch, units[last_fence].batch + 1);
             }
 
-            for (u32 i = 0; i < unit->accesses.len; ++i) {
+            for (u32 i = 0; i < unit->accesses.len; i++) {
                 const GirScheduleAccess *held = &unit->accesses.data[i];
                 const u64 *list_index = gir_map_get(&use_index, held->root);
                 if (!list_index) {
@@ -462,7 +462,7 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
 
     Arena *arena = schedule->arena;
     GirMap position = {0};
-    for (usize i = 0; i < run_len; ++i) {
+    for (usize i = 0; i < run_len; i++) {
         gir_map_set(arena, &position, run[i], i);
     }
 
@@ -476,28 +476,28 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
     GirScheduleUnit *units = units_array.data;
     const u32 units_len = units_array.len;
     GirMap unit_of = {0};
-    for (u32 unit_index = 0; unit_index < units_len; ++unit_index) {
-        for (usize at = units[unit_index].first; at <= units[unit_index].last; ++at) {
+    for (u32 unit_index = 0; unit_index < units_len; unit_index++) {
+        for (usize at = units[unit_index].first; at <= units[unit_index].last; at++) {
             gir_map_set(arena, &unit_of, run[at], unit_index);
         }
     }
 
-    for (u32 unit_index = 0; unit_index < units_len; ++unit_index) {
+    for (u32 unit_index = 0; unit_index < units_len; unit_index++) {
         gir_schedule_collect(schedule, run, &unit_of, unit_index, &units[unit_index]);
     }
 
     const u32 max_batch = gir_schedule_assign_batches(schedule, units, units_len, &unit_of);
 
     GirIndexArray *batch_units = push_array(arena, GirIndexArray, (usize)max_batch + 1);
-    for (u32 unit_index = 0; unit_index < units_len; ++unit_index) {
+    for (u32 unit_index = 0; unit_index < units_len; unit_index++) {
         gir_array_push(arena, &batch_units[units[unit_index].batch], unit_index);
     }
 
     GirIndexArray *dependents = push_array(arena, GirIndexArray, units_len);
     u32 *waiting = push_array(arena, u32, units_len);
-    for (u32 unit_index = 0; unit_index < units_len; ++unit_index) {
+    for (u32 unit_index = 0; unit_index < units_len; unit_index++) {
         const GirIndexArray *order = &units[unit_index].order;
-        for (u32 i = 0; i < order->len; ++i) {
+        for (u32 i = 0; i < order->len; i++) {
             const u32 dependency = order->data[i];
             if (units[dependency].batch == units[unit_index].batch) {
                 gir_array_push(arena, &dependents[dependency], unit_index);
@@ -510,9 +510,9 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
     // carried across batches so a batch opens with the kind and queue the previous one ended on
     GirScheduleKind last_kind = GIR_SCHEDULE_VALUE;
     GirDomainFlag last_domain = GIR_DOMAIN_GRAPHICS;
-    for (u32 batch = 0; batch <= max_batch; ++batch) {
+    for (u32 batch = 0; batch <= max_batch; batch++) {
         ready.len = 0;
-        for (u32 i = 0; i < batch_units[batch].len; ++i) {
+        for (u32 i = 0; i < batch_units[batch].len; i++) {
             const u32 unit_index = batch_units[batch].data[i];
             if (waiting[unit_index] == 0) {
                 gir_array_push(arena, &ready, unit_index);
@@ -528,7 +528,7 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
                 &ready.data[pick + 1],
                 (usize)(ready.len - 1 - pick) * sizeof *ready.data
             );
-            --ready.len;
+            ready.len--;
 
             const GirScheduleUnit *unit = &units[unit_index];
             if (unit->kind != GIR_SCHEDULE_VALUE) {
@@ -542,11 +542,11 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
                 );
             }
 
-            for (usize at = unit->first; at <= unit->last; ++at) {
+            for (usize at = unit->first; at <= unit->last; at++) {
                 gir_array_push(arena, &schedule->result, run[at]);
             }
 
-            for (u32 i = 0; i < dependents[unit_index].len; ++i) {
+            for (u32 i = 0; i < dependents[unit_index].len; i++) {
                 const u32 dependent = dependents[unit_index].data[i];
                 waiting[dependent] -= 1;
                 if (waiting[dependent] == 0) {
@@ -561,7 +561,7 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
 
 GIR_BOOL
 gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMap *batches) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] >= module->instructions.len) {
             return false;
         }
@@ -581,7 +581,7 @@ gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMa
 
     const GirValueId *instructions = program->instructions;
     usize run_begin = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (!gir_schedule_is_pinned(gir_module_get(module, instructions[i]))) {
             continue;
         }

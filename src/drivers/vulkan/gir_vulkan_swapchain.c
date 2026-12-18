@@ -17,7 +17,7 @@ gir_vulkan_swapchain_external(const GirVulkanSwapchain *swapchain) {
 
 static void
 gir_vulkan_free_swapchain(GirVulkanContext *context, GirVulkanSwapchain *swapchain) {
-    for (u32 i = 0; i < swapchain->images_len; ++i) {
+    for (u32 i = 0; i < swapchain->images_len; i++) {
         if (swapchain->presents[i]) {
             context->fn.vkDestroySemaphore(context->device, swapchain->presents[i], GIR_NULLPTR);
         }
@@ -62,7 +62,7 @@ gir_vulkan_import_swapchain(
         swapchain->images
     );
     const VkSemaphoreCreateInfo semaphore = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (u32 i = 0; result == VK_SUCCESS && i < swapchain->images_len; ++i) {
+    for (u32 i = 0; result == VK_SUCCESS && i < swapchain->images_len; i++) {
         result =
             fn->vkCreateSemaphore(context->device, &semaphore, GIR_NULLPTR, &swapchain->presents[i]);
     }
@@ -115,7 +115,7 @@ gir_vulkan_presentable(const GirVulkanSwapchain *swapchain, u32 image_index) {
 GirVulkanAcquire *
 gir_vulkan_find_acquire(GirDriverFrame *frame, const GirPresent *present) {
     const GirVulkanSwapchain *swapchain = gir_vulkan_swapchain_of(&present->swapchain);
-    for (u32 i = 0; i < frame->acquires.len; ++i) {
+    for (u32 i = 0; i < frame->acquires.len; i++) {
         GirVulkanAcquire *acquire = &frame->acquires.data[i];
         if (acquire->swapchain == swapchain && acquire->image_index == present->image_index &&
             !acquire->is_presented) {

@@ -353,7 +353,7 @@ static const GirVulkanAccessMapping gir_vulkan_access_mappings[] = {
 VkPipelineStageFlags2
 gir_vulkan_stages(GirAccess access) {
     VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_NONE;
-    for (u32 i = 0; i < GIR_VULKAN_ACCESS_MAPPINGS_LEN; ++i) {
+    for (u32 i = 0; i < GIR_VULKAN_ACCESS_MAPPINGS_LEN; i++) {
         if (access & gir_vulkan_access_mappings[i].access) {
             stages |= gir_vulkan_access_mappings[i].stages;
         }
@@ -365,7 +365,7 @@ gir_vulkan_stages(GirAccess access) {
 VkAccessFlags2
 gir_vulkan_access(GirAccess access) {
     VkAccessFlags2 flags = VK_ACCESS_2_NONE;
-    for (u32 i = 0; i < GIR_VULKAN_ACCESS_MAPPINGS_LEN; ++i) {
+    for (u32 i = 0; i < GIR_VULKAN_ACCESS_MAPPINGS_LEN; i++) {
         if (access & gir_vulkan_access_mappings[i].access) {
             flags |= gir_vulkan_access_mappings[i].flags;
         }
@@ -401,7 +401,7 @@ VkShaderStageFlags
 gir_vulkan_shader_stages(GirShaderStage stages) {
     VkShaderStageFlags flags = 0;
     for (u32 i = 0; i < sizeof(gir_vulkan_stage_mappings) / sizeof(*gir_vulkan_stage_mappings);
-         ++i) {
+         i++) {
         if (stages & gir_vulkan_stage_mappings[i].stage) {
             flags |= gir_vulkan_stage_mappings[i].flag;
         }

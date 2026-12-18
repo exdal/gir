@@ -41,9 +41,9 @@ gir_vulkan_memory_types(
 
     const VkPhysicalDeviceMemoryProperties *properties = &context->memory_properties;
     u32 len = 0;
-    for (u32 pass = 0; pass < 2; ++pass) {
+    for (u32 pass = 0; pass < 2; pass++) {
         const GIR_BOOL is_preferred_pass = pass == 0;
-        for (u32 type = 0; type < properties->memoryTypeCount; ++type) {
+        for (u32 type = 0; type < properties->memoryTypeCount; type++) {
             const VkMemoryPropertyFlags flags = properties->memoryTypes[type].propertyFlags;
             const GIR_BOOL is_allowed =
                 (type_bits & (1u << type)) != 0 && (flags & required) == required;
@@ -174,7 +174,7 @@ gir_vulkan_allocate(
 
     const GIR_BOOL is_dedicated = requirements->size > GIR_VULKAN_BLOCK_SIZE / 2;
     GirResult result = GIR_ERROR_OUT_OF_MEMORY;
-    for (u32 i = 0; i < types_len; ++i) {
+    for (u32 i = 0; i < types_len; i++) {
         const u32 type = types[i];
         if (!is_dedicated) {
             for (GirVulkanBlock *block = context->blocks; block; block = block->next) {
@@ -339,7 +339,7 @@ gir_vulkan_create_image_resource(
 
     Temp scratch = temp_begin(context->arena);
     VkFormat *view_formats = push_array(scratch.arena, VkFormat, info->view_formats_len + 1);
-    for (u32 i = 0; i < info->view_formats_len; ++i) {
+    for (u32 i = 0; i < info->view_formats_len; i++) {
         view_formats[i] = gir_vulkan_format(context, info->view_formats[i]);
     }
 
@@ -354,9 +354,9 @@ gir_vulkan_create_image_resource(
 
     u32 families[GIR_VULKAN_QUEUES];
     u32 families_len = 0;
-    for (u32 i = 0; i < context->queues_len; ++i) {
+    for (u32 i = 0; i < context->queues_len; i++) {
         GIR_BOOL is_listed = false;
-        for (u32 j = 0; j < families_len; ++j) {
+        for (u32 j = 0; j < families_len; j++) {
             is_listed |= families[j] == context->queues[i].family;
         }
 

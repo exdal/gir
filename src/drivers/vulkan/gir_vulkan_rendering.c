@@ -38,7 +38,7 @@ gir_vulkan_create_render_pass2(
     VkAttachmentDescription2 *descriptions =
         push_array(arena, VkAttachmentDescription2, GIR_MAX(len, 1));
     VkAttachmentReference2 *references = push_array(arena, VkAttachmentReference2, GIR_MAX(len, 1));
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         const GirVulkanPassAttachment *attachment = &attachments[i];
         descriptions[i] = (VkAttachmentDescription2){
             .sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
@@ -88,7 +88,7 @@ gir_vulkan_create_render_pass1(
     VkAttachmentDescription *descriptions =
         push_array(arena, VkAttachmentDescription, GIR_MAX(len, 1));
     VkAttachmentReference *references = push_array(arena, VkAttachmentReference, GIR_MAX(len, 1));
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         const GirVulkanPassAttachment *attachment = &attachments[i];
         descriptions[i] = (VkAttachmentDescription){
             .format = attachment->format,
@@ -138,7 +138,7 @@ gir_vulkan_render_pass(
     gir_vulkan_put_u32(arena, &bytes, colors_len);
     gir_vulkan_put_u32(arena, &bytes, has_depth);
     gir_vulkan_put_u32(arena, &bytes, view_mask);
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         const GirVulkanPassAttachment *attachment = &attachments[i];
         const u32 values[] = {
             attachment->format,
@@ -152,7 +152,7 @@ gir_vulkan_render_pass(
     }
 
     const GirVulkanKey key = gir_vulkan_key(&bytes);
-    for (u32 i = 0; i < context->render_passes.len; ++i) {
+    for (u32 i = 0; i < context->render_passes.len; i++) {
         const GirVulkanRenderPass *cached = &context->render_passes.data[i];
         if (gir_vulkan_key_equal(&cached->key, &key)) {
             *out = cached->render_pass;
@@ -199,7 +199,7 @@ gir_vulkan_render_pass(
 
 void
 gir_vulkan_destroy_render_passes(GirVulkanContext *context) {
-    for (u32 i = 0; i < context->render_passes.len; ++i) {
+    for (u32 i = 0; i < context->render_passes.len; i++) {
         context->fn.vkDestroyRenderPass(
             context->device,
             context->render_passes.data[i].render_pass,
@@ -220,7 +220,7 @@ gir_vulkan_pipeline_target(
     const u32 colors_len = state->color_formats_len;
     if ((context->execution_model & GIR_EXECUTION_MODEL_RENDER_PASS) == 0) {
         VkFormat *formats = push_array(arena, VkFormat, GIR_MAX(colors_len, 1));
-        for (u32 i = 0; i < colors_len; ++i) {
+        for (u32 i = 0; i < colors_len; i++) {
             formats[i] = gir_vulkan_format(context, state->color_formats[i]);
         }
 
@@ -244,7 +244,7 @@ gir_vulkan_pipeline_target(
     const VkSampleCountFlagBits samples = gir_vulkan_samples(state->samples);
     GirVulkanPassAttachment *attachments =
         push_array(arena, GirVulkanPassAttachment, colors_len + 1);
-    for (u32 i = 0; i < colors_len; ++i) {
+    for (u32 i = 0; i < colors_len; i++) {
         attachments[i] = (GirVulkanPassAttachment){
             .format = gir_vulkan_format(context, state->color_formats[i]),
             .samples = samples,
@@ -344,7 +344,7 @@ gir_vulkan_begin_dynamic(GirDriverFrame *frame, GirCommandList list, const GirRe
     VkRenderingAttachmentInfo *attachments =
         push_array(frame->arena, VkRenderingAttachmentInfo, GIR_MAX(len, 1));
     VkImageAspectFlags depth_aspect = 0;
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         GirVulkanPassAttachment attachment;
         VkImageView view;
         VkClearValue clear;
@@ -408,7 +408,7 @@ gir_vulkan_framebuffer(
     GirDriverFrame *frame, const GirVulkanFramebuffer *wanted, VkFramebuffer *out
 ) {
     GirVulkanContext *context = frame->context;
-    for (u32 i = 0; i < frame->framebuffers.len; ++i) {
+    for (u32 i = 0; i < frame->framebuffers.len; i++) {
         const GirVulkanFramebuffer *cached = &frame->framebuffers.data[i];
         const GIR_BOOL is_same =
             cached->render_pass == wanted->render_pass && cached->views_len == wanted->views_len &&
@@ -462,7 +462,7 @@ gir_vulkan_open_render_pass(
         .height = UINT32_MAX,
         .layers = info->view_mask != 0 ? 1 : GIR_MAX(info->layer_count, 1),
     };
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         const GirRenderingAttachment *source = gir_vulkan_rendering_attachment(info, i);
         const GirResult result =
             gir_vulkan_attachment(frame, source, &attachments[i], &framebuffer.views[i], &clears[i]);
@@ -573,7 +573,7 @@ gir_vulkan_cmd_set_viewports(
     u32 viewports_len
 ) {
     VkViewport *converted = push_array(frame->arena, VkViewport, GIR_MAX(viewports_len, 1));
-    for (u32 i = 0; i < viewports_len; ++i) {
+    for (u32 i = 0; i < viewports_len; i++) {
         const GirResolvedViewport *viewport = &viewports[i];
         converted[i] = (VkViewport){
             viewport->x,
@@ -595,7 +595,7 @@ gir_vulkan_cmd_set_scissors(
     u32 scissors_len
 ) {
     VkRect2D *converted = push_array(frame->arena, VkRect2D, GIR_MAX(scissors_len, 1));
-    for (u32 i = 0; i < scissors_len; ++i) {
+    for (u32 i = 0; i < scissors_len; i++) {
         converted[i] = gir_vulkan_rect(scissors[i]);
     }
 
@@ -610,7 +610,7 @@ gir_vulkan_cmd_bind_vertex_buffers(
 ) {
     VkBuffer *handles = push_array(frame->arena, VkBuffer, GIR_MAX(buffers_len, 1));
     VkDeviceSize *starts = push_array(frame->arena, VkDeviceSize, GIR_MAX(buffers_len, 1));
-    for (u32 i = 0; i < buffers_len; ++i) {
+    for (u32 i = 0; i < buffers_len; i++) {
         handles[i] = gir_vulkan_buffer_handle(&buffers[i]);
         starts[i] = buffers[i].offset + offsets[i];
     }

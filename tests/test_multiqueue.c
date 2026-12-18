@@ -97,7 +97,7 @@ compile(GirModule *module, usize roots_len, const GirValueId *roots) {
 
 static usize
 position_of(const GirProgram *program, GirValueId id) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] == id) {
             return i;
         }
@@ -115,7 +115,7 @@ struct Found {
 static Found
 all_of(const GirProgram *program, GirIRKind kind) {
     Found found = {0};
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         if (gir_program_get(program, id)->kind == kind && found.len < MAX_FOUND) {
             found.ids[found.len++] = id;
@@ -152,7 +152,7 @@ static usize
 count_owner_barriers(const GirProgram *program) {
     usize count = 0;
     const Found barriers = all_of(program, GIR_IR_BARRIER);
-    for (usize i = 0; i < barriers.len; ++i) {
+    for (usize i = 0; i < barriers.len; i++) {
         const GirBarrier *barrier = barrier_at(program, barriers.ids[i]);
         count += barrier->src_owner != GIR_DOMAIN_NONE || barrier->dst_owner != GIR_DOMAIN_NONE;
     }
@@ -169,7 +169,7 @@ static usize
 count_syncs(const GirProgram *program, GirDomainFlag src, GirDomainFlag dst) {
     usize count = 0;
     const Found syncs = all_of(program, GIR_IR_QUEUE_SYNC);
-    for (usize i = 0; i < syncs.len; ++i) {
+    for (usize i = 0; i < syncs.len; i++) {
         const GirQueueSync *queue_sync = sync_at(program, syncs.ids[i]);
         count += queue_sync->src == src && queue_sync->dst == dst;
     }
@@ -180,7 +180,7 @@ count_syncs(const GirProgram *program, GirDomainFlag src, GirDomainFlag dst) {
 static GirValueId
 sync_between(const GirProgram *program, GirDomainFlag src, GirDomainFlag dst) {
     const Found syncs = all_of(program, GIR_IR_QUEUE_SYNC);
-    for (usize i = 0; i < syncs.len; ++i) {
+    for (usize i = 0; i < syncs.len; i++) {
         const GirQueueSync *queue_sync = sync_at(program, syncs.ids[i]);
         if (queue_sync->src == src && queue_sync->dst == dst) {
             return syncs.ids[i];
@@ -221,7 +221,7 @@ test_single_queue_has_no_queue_sync_and_no_owners(void) {
         CHECK(count_owner_barriers(program) == 0);
         const Found barriers = all_of(program, GIR_IR_BARRIER);
         CHECK(barriers.len != 0);
-        for (usize i = 0; i < barriers.len; ++i) {
+        for (usize i = 0; i < barriers.len; i++) {
             CHECK(barrier_at(program, barriers.ids[i])->domain == GIR_DOMAIN_GRAPHICS);
         }
 
@@ -464,7 +464,7 @@ test_release_then_sync_then_own_barriers(void) {
         usize releases = 0;
         usize own = 0;
         const Found barriers = all_of(program, GIR_IR_BARRIER);
-        for (usize i = 0; i < barriers.len; ++i) {
+        for (usize i = 0; i < barriers.len; i++) {
             const GirBarrier *barrier = barrier_at(program, barriers.ids[i]);
             const usize at = position_of(program, barriers.ids[i]);
             if (at > position_of(program, begin) || at < position_of(program, written)) {
@@ -473,10 +473,10 @@ test_release_then_sync_then_own_barriers(void) {
 
             if (barrier->domain == GIR_DOMAIN_GRAPHICS) {
                 CHECK(at < position_of(program, queue_sync));
-                ++releases;
+                releases++;
             } else if (barrier->domain == GIR_DOMAIN_COMPUTE) {
                 CHECK(at > position_of(program, queue_sync));
-                ++own;
+                own++;
             }
         }
 

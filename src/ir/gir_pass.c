@@ -23,7 +23,7 @@ gir_module_open_rendering(GirModule *module, GirValueId begin_id) {
     GirRenderingState rendering = {.samples = GIR_SAMPLES_1, .view_mask = begin->view_mask};
     GirValueArray color_attachments = {0};
     GirValueId depth_attachment = GIR_INVALID_VALUE;
-    for (u32 i = 0; i < begin->attachments_len; ++i) {
+    for (u32 i = 0; i < begin->attachments_len; i++) {
         const GirAttachment *attachment = &begin->attachments[i];
         const GirAccess access = gir_module_resolve_access(module, attachment->access);
         if ((access & GIR_ACCESS_COLOR_RW) != 0) {
@@ -42,7 +42,7 @@ gir_module_open_rendering(GirModule *module, GirValueId begin_id) {
     GirExtent2D attachment_extent = {0};
     GIR_BOOL is_attachment_extent_known = false;
     GIR_BOOL has_color_samples = false;
-    for (u32 i = 0; i < color_attachments.len; ++i) {
+    for (u32 i = 0; i < color_attachments.len; i++) {
         const GirValueId attachment = color_attachments.data[i];
         GirFormat format;
         GirSamples samples;
@@ -120,7 +120,7 @@ gir_module_open_pass(
     pass->pipeline = GIR_INVALID_PIPELINE;
     pass->area = (GirRect2D){0};
     pass->is_late_area = false;
-    for (u32 i = 0; i < resources_len; ++i) {
+    for (u32 i = 0; i < resources_len; i++) {
         gir_array_push(module->arena, &pass->resources, attachments[i].resource);
     }
 
@@ -146,10 +146,10 @@ gir_module_lower_attachments(
 
     GirResourceAccess *merged = push_array(module->arena, GirResourceAccess, attachments_len);
     u32 merged_len = 0;
-    for (u32 i = 0; i < attachments_len; ++i) {
+    for (u32 i = 0; i < attachments_len; i++) {
         u32 found = 0;
         while (found < merged_len && merged[found].resource != attachments[i].resource) {
-            ++found;
+            found++;
         }
 
         if (found < merged_len) {
@@ -160,7 +160,7 @@ gir_module_lower_attachments(
     }
 
     GirAttachment *lowered = push_array(module->arena, GirAttachment, merged_len);
-    for (u32 i = 0; i < merged_len; ++i) {
+    for (u32 i = 0; i < merged_len; i++) {
         lowered[i].resource = merged[i].resource;
         lowered[i].access = gir_module_lower_access(module, merged[i].access);
     }
@@ -620,7 +620,7 @@ gir_bind_vertex_buffers(
         offset_elements = push_array(module->arena, GirValueId, buffers_len);
     }
 
-    for (u32 i = 0; i < buffers_len; ++i) {
+    for (u32 i = 0; i < buffers_len; i++) {
         offset_elements[i] = gir_module_lower_u64(module, offsets[i]);
     }
 
@@ -1139,7 +1139,7 @@ gir_module_end_pass(GirModule *module, GirPassKind kind, GirValueId *results) {
     }
 
     GIR_ASSERT(results);
-    for (u32 i = 0; i < resources->len; ++i) {
+    for (u32 i = 0; i < resources->len; i++) {
         results[i] = gir_module_emit(
             module,
             (GirIR){

@@ -123,7 +123,7 @@ mock_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_l
     Mock *mock = frame->mock;
     mock->is_submitted = true;
     mock->submits_len = submits_len;
-    for (u32 i = 0; i < submits_len && i < 8; ++i) {
+    for (u32 i = 0; i < submits_len && i < 8; i++) {
         mock->submits[i] = submits[i];
         mock->submits[i].command_lists = GIR_NULLPTR;
         mock->submits[i].waits = GIR_NULLPTR;
@@ -151,7 +151,8 @@ static GirResult
 mock_create_buffer(GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer) {
     Event *event = push_event(frame, EVENT_CREATE_BUFFER, 0);
     event->buffer_info = *info;
-    buffer->external.handle = ++frame->mock->next_handle;
+    frame->mock->next_handle++;
+    buffer->external.handle = frame->mock->next_handle;
 
     return GIR_SUCCESS;
 }
@@ -160,7 +161,8 @@ static GirResult
 mock_create_image(GirDriverFrame *frame, const GirImageInfo *info, GirImage *image) {
     Event *event = push_event(frame, EVENT_CREATE_IMAGE, 0);
     event->image_info = *info;
-    image->external.handle = ++frame->mock->next_handle;
+    frame->mock->next_handle++;
+    image->external.handle = frame->mock->next_handle;
 
     return GIR_SUCCESS;
 }
@@ -246,7 +248,8 @@ mock_copy_acceleration_structure(
 
 static GirResult
 mock_begin_commands(GirDriverFrame *frame, GirDomainFlag domain, GirCommandList *list) {
-    *list = 100 + ++frame->mock->next_handle;
+    frame->mock->next_handle++;
+    *list = 100 + frame->mock->next_handle;
     Event *event = push_event(frame, EVENT_BEGIN_COMMANDS, *list);
     event->domain = domain;
 
@@ -434,7 +437,7 @@ mock_set_descriptors(
     Event *event = push_event(frame, EVENT_SET_DESCRIPTORS, list);
     event->pipeline = pipeline;
     event->descriptors_len = descriptors_len;
-    for (u32 i = 0; i < descriptors_len && i < 4; ++i) {
+    for (u32 i = 0; i < descriptors_len && i < 4; i++) {
         event->descriptors[i] = descriptors[i];
     }
 
@@ -542,7 +545,7 @@ mock_driver(Mock *mock) {
 
 static const Event *
 find_event(const Mock *mock, EventKind kind, u32 nth) {
-    for (u32 i = 0; i < mock->events_len; ++i) {
+    for (u32 i = 0; i < mock->events_len; i++) {
         if (mock->events[i].kind == kind && nth-- == 0) {
             return &mock->events[i];
         }
@@ -554,7 +557,7 @@ find_event(const Mock *mock, EventKind kind, u32 nth) {
 static u32
 count_events(const Mock *mock, EventKind kind) {
     u32 count = 0;
-    for (u32 i = 0; i < mock->events_len; ++i) {
+    for (u32 i = 0; i < mock->events_len; i++) {
         count += mock->events[i].kind == kind;
     }
 
@@ -981,7 +984,7 @@ test_descriptors_are_sorted_and_set_once(void) {
     gir_end_compute(module, ends);
 
     Declared declared = {0};
-    for (u32 i = 0; i < 2; ++i) {
+    for (u32 i = 0; i < 2; i++) {
         declared.bindings[i] = (GirDescriptorBinding){
             .binding = i,
             .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1063,7 +1066,7 @@ callback_compute(Callback *callback, GirValueId *end) {
 static Declared
 two_storage_buffers(void) {
     Declared declared = {0};
-    for (u32 i = 0; i < 2; ++i) {
+    for (u32 i = 0; i < 2; i++) {
         declared.bindings[i] = (GirDescriptorBinding){
             .binding = i,
             .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1164,7 +1167,7 @@ test_callback_transfers_wait_on_each_other(void) {
     CHECK(fill && fill->size == 64 && fill->data == 3);
     CHECK(copy && copy->buffer_copy.dst_offset == 32 && copy->buffer_copy.size == 32);
     const Event *barrier = GIR_NULLPTR;
-    for (u32 i = 0; i < mock.events_len; ++i) {
+    for (u32 i = 0; i < mock.events_len; i++) {
         if (&mock.events[i] == copy) {
             break;
         }
@@ -1401,7 +1404,7 @@ test_set_values_last_until_set_again(void) {
     CHECK(dispatch && dispatch->counts[0] == 2);
 
     CHECK(gir_program_set_u32(program, groups, 9));
-    for (u32 run = 0; run < 2; ++run) {
+    for (u32 run = 0; run < 2; run++) {
         CHECK(execute(program, &mock) == GIR_SUCCESS);
         dispatch = find_event(&mock, EVENT_DISPATCH, 0);
         CHECK(dispatch && dispatch->counts[0] == 9);
@@ -1544,7 +1547,7 @@ test_builds_run_one_at_a_time_with_addresses(void) {
     CHECK(first && first->patch.address == 4 * 0x1000 + 16);
     CHECK(second && second->data == 1 && second->patch.address == 3 * 0x1000);
     const Event *between = GIR_NULLPTR;
-    for (const Event *event = first; event && event < second; ++event) {
+    for (const Event *event = first; event && event < second; event++) {
         if (event->kind == EVENT_BARRIERS) {
             between = event;
         }
@@ -1562,7 +1565,7 @@ test_builds_run_one_at_a_time_with_addresses(void) {
 
 static void
 test_properties_are_written_into_a_property_pool(void) {
-    for (u32 is_timestamp = 0; is_timestamp <= 1; ++is_timestamp) {
+    for (u32 is_timestamp = 0; is_timestamp <= 1; is_timestamp++) {
         GirModule *module = gir_module_new();
         const GirValueId source = imported_buffer(module, 6, 512);
         const GirValueId queries = gir_transient_query_pool(

@@ -34,7 +34,7 @@ debug_callback(
     (void)user;
     if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
         fprintf(stderr, "validation error [%s]: %s\n", current_env, data->pMessage);
-        ++validation_errors;
+        validation_errors++;
         gir_test_failed = 1;
     }
 
@@ -57,6 +57,15 @@ enum EnvKind {
     ENV_DYNAMIC_RENDERING_NO_TIMELINE,
 };
 typedef enum EnvKind EnvKind;
+
+// the entry points of VK_KHR_acceleration_structure the tests call themselves
+typedef struct AccelFns AccelFns;
+struct AccelFns {
+    PFN_vkCreateAccelerationStructureKHR create;
+    PFN_vkDestroyAccelerationStructureKHR destroy;
+    PFN_vkGetAccelerationStructureBuildSizesKHR build_sizes;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR address;
+};
 
 typedef struct Env Env;
 struct Env {
@@ -84,6 +93,10 @@ struct Env {
     VkQueue compute_queue;
     u32 compute_family;
     GirVulkanFeature features;
+    // acceleration structures and ray queries, on the Vulkan 1.3 envs of a device that has them
+    GIR_BOOL has_acceleration;
+    u64 scratch_alignment;
+    AccelFns accel;
 };
 
 static VkDebugUtilsMessengerCreateInfoEXT
@@ -106,7 +119,7 @@ has_instance_layer(const char *name) {
     VkLayerProperties *layers = calloc(len ? len : 1, sizeof(*layers));
     vkEnumerateInstanceLayerProperties(&len, layers);
     GIR_BOOL found = false;
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         found |= strcmp(layers[i].layerName, name) == 0;
     }
 
@@ -122,7 +135,7 @@ has_instance_extension(const char *name) {
     VkExtensionProperties *extensions = calloc(len ? len : 1, sizeof(*extensions));
     vkEnumerateInstanceExtensionProperties(GIR_NULLPTR, &len, extensions);
     GIR_BOOL found = false;
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         found |= strcmp(extensions[i].extensionName, name) == 0;
     }
 
@@ -138,7 +151,7 @@ has_device_extension(VkPhysicalDevice device, const char *name) {
     VkExtensionProperties *extensions = calloc(len ? len : 1, sizeof(*extensions));
     vkEnumerateDeviceExtensionProperties(device, GIR_NULLPTR, &len, extensions);
     GIR_BOOL found = false;
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         found |= strcmp(extensions[i].extensionName, name) == 0;
     }
 
@@ -149,7 +162,7 @@ has_device_extension(VkPhysicalDevice device, const char *name) {
 
 // Picks a device with the required features and a graphics queue, preferring a discrete one.
 static GIR_BOOL
-pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
+pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *has_acceleration) {
     u32 len = 0;
     vkEnumeratePhysicalDevices(env->instance, &len, GIR_NULLPTR);
     if (len == 0) {
@@ -160,12 +173,13 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
     vkEnumeratePhysicalDevices(env->instance, &len, devices);
     GIR_BOOL found = false;
     GIR_BOOL found_discrete = false;
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(devices[i], &properties);
         GIR_BOOL is_capable = false;
         GIR_BOOL is_bda = false;
         GIR_BOOL is_maintenance4 = false;
+        GIR_BOOL is_acceleration = false;
         if (env->is_legacy) {
             // Vulkan 1.1 only has the feature structs of its own version and of extensions
             VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
@@ -185,8 +199,16 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
                 is_capable = timeline.timelineSemaphore;
             }
         } else if (properties.apiVersion >= VK_API_VERSION_1_3) {
+            VkPhysicalDeviceRayQueryFeaturesKHR ray_query = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+            };
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+                .pNext = &ray_query,
+            };
             VkPhysicalDeviceVulkan13Features features13 = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                .pNext = &acceleration,
             };
             VkPhysicalDeviceVulkan12Features features12 = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
@@ -202,6 +224,12 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
                          (!env->has_dynamic_rendering || features13.dynamicRendering);
             is_bda = features12.bufferDeviceAddress;
             is_maintenance4 = features13.maintenance4;
+            is_acceleration =
+                features12.bufferDeviceAddress && acceleration.accelerationStructure &&
+                ray_query.rayQuery &&
+                has_device_extension(devices[i], VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                has_device_extension(devices[i], VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+                has_device_extension(devices[i], VK_KHR_RAY_QUERY_EXTENSION_NAME);
         }
 
         if (!is_capable) {
@@ -214,7 +242,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
             calloc(families_len ? families_len : 1, sizeof(*families));
         vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &families_len, families);
         u32 family = ~0u;
-        for (u32 j = 0; j < families_len && family == ~0u; ++j) {
+        for (u32 j = 0; j < families_len && family == ~0u; j++) {
             if (families[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
                 family = j;
             }
@@ -222,7 +250,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
 
         // another family for compute work, preferring one that is only for compute
         u32 compute_family = ~0u;
-        for (u32 j = 0; j < families_len; ++j) {
+        for (u32 j = 0; j < families_len; j++) {
             const GIR_BOOL is_compute = (families[j].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
             const GIR_BOOL is_graphics = (families[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
             if (is_compute && j != family && (compute_family == ~0u || !is_graphics)) {
@@ -243,6 +271,7 @@ pick_device(Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4) {
         env->compute_family = compute_family;
         *has_bda = is_bda;
         *has_maintenance4 = is_maintenance4;
+        *has_acceleration = is_acceleration;
     }
 
     free(devices);
@@ -347,7 +376,8 @@ env_init(Env *env, EnvKind kind) {
 
     GIR_BOOL has_bda = false;
     GIR_BOOL has_maintenance4 = false;
-    if (!pick_device(env, &has_bda, &has_maintenance4)) {
+    GIR_BOOL has_acceleration = false;
+    if (!pick_device(env, &has_bda, &has_maintenance4, &has_acceleration)) {
         return 1;
     }
 
@@ -406,8 +436,18 @@ env_init(Env *env, EnvKind kind) {
         },
     };
     const GIR_BOOL has_compute_queue = env->compute_family != ~0u;
+    VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+        .rayQuery = VK_TRUE,
+    };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+        .pNext = &ray_query_features,
+        .accelerationStructure = VK_TRUE,
+    };
     VkPhysicalDeviceVulkan13Features features13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+        .pNext = has_acceleration ? (void *)&acceleration_features : GIR_NULLPTR,
         .synchronization2 = has_sync2 ? VK_TRUE : VK_FALSE,
         .dynamicRendering = has_dynamic_rendering ? VK_TRUE : VK_FALSE,
         // LocalSizeId, which specialized local sizes compile to
@@ -423,7 +463,7 @@ env_init(Env *env, EnvKind kind) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         .timelineSemaphore = VK_TRUE,
     };
-    const char *device_extensions[2];
+    const char *device_extensions[5];
     u32 device_extensions_len = 0;
     if (is_legacy && has_timeline) {
         device_extensions[device_extensions_len++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
@@ -431,6 +471,12 @@ env_init(Env *env, EnvKind kind) {
 
     if (env->can_present) {
         device_extensions[device_extensions_len++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    }
+
+    if (has_acceleration) {
+        device_extensions[device_extensions_len++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+        device_extensions[device_extensions_len++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        device_extensions[device_extensions_len++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
     }
 
     const VkDeviceCreateInfo device_info = {
@@ -469,6 +515,30 @@ env_init(Env *env, EnvKind kind) {
 
     if (has_bda) {
         env->features |= GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS;
+    }
+
+    if (has_acceleration) {
+        env->has_acceleration = true;
+        env->features |= GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE;
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR properties = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+        };
+        VkPhysicalDeviceProperties2 properties2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &properties,
+        };
+        vkGetPhysicalDeviceProperties2(env->physical_device, &properties2);
+        env->scratch_alignment = properties.minAccelerationStructureScratchOffsetAlignment;
+        env->accel = (AccelFns){
+            .create = (PFN_vkCreateAccelerationStructureKHR)
+                vkGetDeviceProcAddr(env->device, "vkCreateAccelerationStructureKHR"),
+            .destroy = (PFN_vkDestroyAccelerationStructureKHR)
+                vkGetDeviceProcAddr(env->device, "vkDestroyAccelerationStructureKHR"),
+            .build_sizes = (PFN_vkGetAccelerationStructureBuildSizesKHR)
+                vkGetDeviceProcAddr(env->device, "vkGetAccelerationStructureBuildSizesKHR"),
+            .address = (PFN_vkGetAccelerationStructureDeviceAddressKHR)
+                vkGetDeviceProcAddr(env->device, "vkGetAccelerationStructureDeviceAddressKHR"),
+        };
     }
 
     return 0;
@@ -703,7 +773,7 @@ test_execution_model_bitmask(const Env *env) {
         GIR_EXECUTION_MODEL_DESCRIPTOR_SETS,
         GIR_EXECUTION_MODEL_DYNAMIC_RENDERING,
     };
-    for (u32 i = 0; i < ARRAY_LEN(invalid); ++i) {
+    for (u32 i = 0; i < ARRAY_LEN(invalid); i++) {
         const GirVulkanContextInfo info = context_info(env, invalid[i]);
         GirVulkanContext *context = GIR_NULLPTR;
         CHECK(gir_vulkan_context_new(&info, &context) == GIR_ERROR_UNSUPPORTED);
@@ -803,7 +873,7 @@ test_pipeline_registry(const Env *env) {
 static void
 check_added(const u32 *values, u32 len, u32 count, u32 add, u32 tail, const char *what) {
     u32 wrong = 0;
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         const u32 expected = i < count ? i + add : tail;
         if (values[i] != expected && wrong++ < 4) {
             fprintf(stderr, "%s: values[%u] = %u, expected %u\n", what, i, values[i], expected);
@@ -866,7 +936,7 @@ run_add(const Env *env, DispatchKind kind, const char *name) {
     }
 
     if (ok) {
-        for (u32 i = 0; i < len; ++i) {
+        for (u32 i = 0; i < len; i++) {
             values[i] = i < ELEMENTS ? i : tail;
         }
 
@@ -1014,8 +1084,8 @@ test_storage_image(const Env *env) {
         const GirValueId copied = gir_copy_image_to_buffer(module, written, output);
         if (run_module(context, &driver, module, copied, "storage image")) {
             u32 wrong = 0;
-            for (u32 y = 0; y < IMAGE_SIZE; ++y) {
-                for (u32 x = 0; x < IMAGE_SIZE; ++x) {
+            for (u32 y = 0; y < IMAGE_SIZE; y++) {
+                for (u32 x = 0; x < IMAGE_SIZE; x++) {
                     const u8 *pixel = pixels + (y * IMAGE_SIZE + x) * 4;
                     wrong +=
                         pixel[0] != x || pixel[1] != y || pixel[2] != (x ^ y) || pixel[3] != 255;
@@ -1054,7 +1124,7 @@ user_set_new(const Env *env, const GirBuffer *buffers, u32 buffers_len, UserSet 
     VkDescriptorSetLayoutBinding layout_bindings[2];
     VkDescriptorBufferInfo infos[2];
     VkWriteDescriptorSet writes[2];
-    for (u32 i = 0; i < buffers_len; ++i) {
+    for (u32 i = 0; i < buffers_len; i++) {
         layout_bindings[i] = (VkDescriptorSetLayoutBinding){
             .binding = i,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1095,7 +1165,7 @@ user_set_new(const Env *env, const GirBuffer *buffers, u32 buffers_len, UserSet 
         return false;
     }
 
-    for (u32 i = 0; i < buffers_len; ++i) {
+    for (u32 i = 0; i < buffers_len; i++) {
         infos[i] = (VkDescriptorBufferInfo){
             gir_vulkan_buffer_handle(&buffers[i]),
             buffers[i].offset,
@@ -1169,7 +1239,7 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
         CHECK(driver->pipelines.bindless_set(driver->pipelines.user, pipeline, &set));
         CHECK(set == 1);
 
-        for (u32 i = 0; i < BINDLESS_ELEMENTS; ++i) {
+        for (u32 i = 0; i < BINDLESS_ELEMENTS; i++) {
             src_data[i] = i + 3;
             dst_data[i] = 0;
         }
@@ -1187,7 +1257,7 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
         gir_end_compute(module, &end);
         if (run_module(context, driver, module, end, "bindless mixed with descriptor sets")) {
             u32 wrong = 0;
-            for (u32 i = 0; i < BINDLESS_ELEMENTS; ++i) {
+            for (u32 i = 0; i < BINDLESS_ELEMENTS; i++) {
                 wrong += dst_data[i] != (i + 3) * 2;
             }
 
@@ -1238,7 +1308,7 @@ bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver
     }
 
     if (pipeline != GIR_INVALID_PIPELINE) {
-        for (u32 i = 0; i < 64; ++i) {
+        for (u32 i = 0; i < 64; i++) {
             data[0][i] = 100 + i;
             data[1][i] = 0;
         }
@@ -1253,7 +1323,7 @@ bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver
         gir_end_compute(module, &end);
         if (run_module(context, driver, module, end, "bindless only")) {
             u32 wrong = 0;
-            for (u32 i = 0; i < 64; ++i) {
+            for (u32 i = 0; i < 64; i++) {
                 wrong += data[1][i] != 101 + i;
             }
 
@@ -1320,12 +1390,12 @@ static const f32 GREEN_F[4] = {0, 1, 0, 1};
 static void
 verify_pixels(const u8 *pixels, const PixelCheck *checks, u32 len, const char *what) {
     u32 wrong = 0;
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         const u8 *pixel = pixels + (checks[i].y * TARGET_SIZE + checks[i].x) * 4;
         const Rgba color = checks[i].color;
         if (pixel[0] != color.r || pixel[1] != color.g || pixel[2] != color.b ||
             pixel[3] != color.a) {
-            ++wrong;
+            wrong++;
             fprintf(
                 stderr,
                 "%s: pixel (%u, %u) is %u,%u,%u,%u, expected %u,%u,%u,%u\n",
@@ -1880,7 +1950,7 @@ case_depth(
         }
 
         gir_bind_vertex_buffer(module, 0, vertices, 0);
-        for (u32 i = 0; i < 2; ++i) {
+        for (u32 i = 0; i < 2; i++) {
             const GIR_BOOL is_near = (i == 0) == is_near_first;
             const Push constants = make_push(is_near ? RED_F : GREEN_F, 0, 0);
             push(module, &constants);
@@ -2138,7 +2208,7 @@ test_graphics(const Env *env) {
     case_depth(env, model, label, false, GIR_FORMAT_D32_FLOAT, VK_FORMAT_D32_SFLOAT, false);
     // whichever combined depth and stencil format the device renders to
     GIR_BOOL has_stencil_format = false;
-    for (u32 i = 0; i < 2 && !has_stencil_format; ++i) {
+    for (u32 i = 0; i < 2 && !has_stencil_format; i++) {
         const VkFormat vk_format =
             i == 0 ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT;
         const GirFormat format =
@@ -2234,7 +2304,7 @@ case_cross_queue(const Env *env, GirDomainFlag first, GirDomainFlag second) {
     u32 *values = GIR_NULLPTR;
     if (create_add_pipeline(&driver, &compute, &pipeline) &&
         make_u32_buffer(context, QUEUE_ELEMENTS, GIR_BUFFER_USAGE_NONE, &buffer, &values)) {
-        for (u32 i = 0; i < QUEUE_ELEMENTS; ++i) {
+        for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
             values[i] = i;
         }
 
@@ -2286,7 +2356,7 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
     u32 *values = GIR_NULLPTR;
     if (create_add_pipeline(&driver, &compute, &pipeline) &&
         make_u32_buffer(context, QUEUE_ELEMENTS, GIR_BUFFER_USAGE_NONE, &buffer, &values)) {
-        for (u32 i = 0; i < QUEUE_ELEMENTS; ++i) {
+        for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
             values[i] = i;
         }
 
@@ -2297,7 +2367,7 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
         };
         GirModule *modules[2];
         GirProgram *programs[2];
-        for (u32 i = 0; i < 2; ++i) {
+        for (u32 i = 0; i < 2; i++) {
             modules[i] = gir_module_new();
             const GirValueId value = gir_import_buffer(modules[i], &buffer, GIR_ACCESS_NONE);
             GirValueId root = add_pass(modules[i], pipeline, value, domains[i], 1);
@@ -2321,7 +2391,7 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
                 break;
             }
 
-            ++executed;
+            executed++;
         }
 
         CHECK(gir_vulkan_wait_idle(context) == GIR_SUCCESS);
@@ -2329,7 +2399,7 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
             check_added(values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, executions, 0, what);
         }
 
-        for (u32 i = 0; i < 2; ++i) {
+        for (u32 i = 0; i < 2; i++) {
             gir_program_free(programs[i]);
             gir_module_free(modules[i]);
         }
@@ -2387,7 +2457,7 @@ swap_create(const Env *env, Swap *swap) {
     vkGetPhysicalDeviceSurfaceFormatsKHR(env->physical_device, env->surface, &formats_len, formats);
     GIR_BOOL has_format = false;
     VkColorSpaceKHR color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    for (u32 i = 0; i < formats_len; ++i) {
+    for (u32 i = 0; i < formats_len; i++) {
         if (formats[i].format == VK_FORMAT_B8G8R8A8_UNORM) {
             has_format = true;
             color_space = formats[i].colorSpace;
@@ -2568,7 +2638,7 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
     frame->bytes[0] = (u8)((n * 37) % 256);
     frame->bytes[1] = (u8)((n * 91 + 13) % 256);
     frame->bytes[2] = (u8)((n * 53 + 7) % 256);
-    for (u32 i = 0; i < 3; ++i) {
+    for (u32 i = 0; i < 3; i++) {
         frame->color[i] = (f32)frame->bytes[i] / 255.0f;
     }
 
@@ -2600,7 +2670,7 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
     CHECK(gir_program_set_buffer(program, run->present_buffer, &frame->buffer));
     const GirResult result = gir_execute(program, &run->driver);
     if (result == GIR_SUCCESS || result == GIR_SUBOPTIMAL) {
-        ++run->frames_len;
+        run->frames_len++;
     }
 
     return result;
@@ -2623,7 +2693,7 @@ static void
 swap_verify(SwapRun *run, const char *what) {
     CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
     u32 wrong = 0;
-    for (u32 f = 0; f < run->frames_len; ++f) {
+    for (u32 f = 0; f < run->frames_len; f++) {
         const SwapFrame *frame = &run->frames[f];
         const u32 width = frame->extent.width;
         const u32 height = frame->extent.height;
@@ -2634,7 +2704,7 @@ swap_verify(SwapRun *run, const char *what) {
             {width - 1, height - 1},
             {width / 2, height / 2}
         };
-        for (u32 i = 0; i < 5; ++i) {
+        for (u32 i = 0; i < 5; i++) {
             const u8 *pixel = frame->pixels + ((usize)points[i][1] * width + points[i][0]) * 4;
             // BGRA
             if (pixel[0] != frame->bytes[2] || pixel[1] != frame->bytes[1] ||
@@ -2682,7 +2752,7 @@ swap_run_free(SwapRun *run) {
         gir_module_free(run->fail_module);
     }
 
-    for (u32 i = 0; i < SWAP_FRAMES; ++i) {
+    for (u32 i = 0; i < SWAP_FRAMES; i++) {
         if (run->frames[i].pixels) {
             gir_vulkan_destroy_buffer(run->context, &run->frames[i].buffer);
         }
@@ -2734,7 +2804,7 @@ test_swapchain(const Env *env) {
         printf("note: %s: %u images, %u frames\n", what, swap.images, executions);
 
         // back to back, no idle in between
-        for (u32 i = 0; i < executions; ++i) {
+        for (u32 i = 0; i < executions; i++) {
             const GirResult result = swap_present_frame(run, &swap);
             CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
             if (result != GIR_SUCCESS && result != GIR_SUBOPTIMAL) {
@@ -2754,7 +2824,7 @@ test_swapchain(const Env *env) {
 
         // more failures than the swapchain has spare images, with presented frames between them
         const u32 failures = swap.images + 2;
-        for (u32 i = 0; i < failures; ++i) {
+        for (u32 i = 0; i < failures; i++) {
             const GirResult result = swap_fail_frame(run, &swap);
             CHECK(result != GIR_SUCCESS && result != GIR_SUBOPTIMAL);
             if (i == 0) {
@@ -2767,7 +2837,7 @@ test_swapchain(const Env *env) {
             }
         }
 
-        for (u32 i = 0; i < executions; ++i) {
+        for (u32 i = 0; i < executions; i++) {
             const GirResult result = swap_present_frame(run, &swap);
             CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
             if (result != GIR_SUCCESS && result != GIR_SUBOPTIMAL) {
@@ -2790,7 +2860,7 @@ test_swapchain(const Env *env) {
         );
         GirResult seen = GIR_SUCCESS;
         u32 after = 0;
-        for (; after < 30; ++after) {
+        for (; after < 30; after++) {
             seen = swap_present_frame(run, &swap);
             if (seen != GIR_SUCCESS) {
                 break;
@@ -2816,7 +2886,7 @@ test_swapchain(const Env *env) {
                 swap.extent.height,
                 swap.images
             );
-            for (u32 i = 0; i < executions; ++i) {
+            for (u32 i = 0; i < executions; i++) {
                 const GirResult result = swap_present_frame(run, &swap);
                 CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
                 if (result != GIR_SUCCESS && result != GIR_SUBOPTIMAL) {
@@ -2856,6 +2926,920 @@ test_swapchain(const Env *env) {
 
 #endif
 
+// ---------------------------------------------------------------------------------------------
+// Acceleration structures: builds, compaction, copies, property writes and query pools.
+// ---------------------------------------------------------------------------------------------
+
+#define RAY_GRID 16u
+
+// a rectangle of two triangles, in the xy plane at z = 0, inside the unit square the rays cover
+#define RECT_MIN_X 0.1f
+#define RECT_MAX_X 0.9f
+#define RECT_MIN_Y 0.2f
+#define RECT_MAX_Y 0.7f
+
+static const f32 RECT_VERTICES[12] = {
+    RECT_MIN_X,
+    RECT_MIN_Y,
+    0,
+    RECT_MAX_X,
+    RECT_MIN_Y,
+    0,
+    RECT_MAX_X,
+    RECT_MAX_Y,
+    0,
+    RECT_MIN_X,
+    RECT_MAX_Y,
+    0,
+};
+static const u32 RECT_INDICES[6] = {0, 1, 2, 0, 2, 3};
+
+typedef struct Structure Structure;
+struct Structure {
+    GirBuffer buffer;
+    VkAccelerationStructureKHR handle;
+    VkDeviceAddress address;
+};
+
+typedef struct Scratch Scratch;
+struct Scratch {
+    GirBuffer buffer;
+    // where in the buffer the scratch data starts, aligned the way the device wants
+    u64 offset;
+};
+
+typedef struct Trace Trace;
+struct Trace {
+    const Env *env;
+    GirVulkanContext *context;
+    GirDriver driver;
+    Compute compute;
+    GirPipelineId pipeline;
+    GirBuffer vertices;
+    GirBuffer indices;
+    GirBuffer instances;
+    GirBuffer hits;
+    u32 *hit_values;
+};
+
+typedef struct BlasDesc BlasDesc;
+struct BlasDesc {
+    VkAccelerationStructureGeometryKHR geometry;
+    VkAccelerationStructureBuildRangeInfoKHR range;
+    GirVulkanAccelerationStructureBuild build;
+};
+
+typedef struct TlasDesc TlasDesc;
+struct TlasDesc {
+    VkAccelerationStructureGeometryKHR geometry;
+    VkAccelerationStructureBuildRangeInfoKHR range;
+    GirVulkanAccelerationStructureBuild build;
+};
+
+static u64
+align_up(u64 value, u64 alignment) {
+    return (value + alignment - 1) / alignment * alignment;
+}
+
+static VkBuffer
+vk_buffer(const GirBuffer *buffer) {
+    return (VkBuffer)(uintptr_t)buffer->external.handle;
+}
+
+static VkDeviceAddress
+buffer_address(const Env *env, const GirBuffer *buffer) {
+    const VkBufferDeviceAddressInfo info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+        .buffer = vk_buffer(buffer),
+    };
+
+    return vkGetBufferDeviceAddress(env->device, &info) + buffer->offset;
+}
+
+// memory only the device uses, for structures and scratch
+static GIR_BOOL
+device_buffer(GirVulkanContext *context, u64 size, GirBuffer *buffer) {
+    const GirBufferInfo info = {
+        .size = size,
+        .usage = GIR_BUFFER_USAGE_STORAGE,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+    };
+    const GirResult result = gir_vulkan_create_buffer(context, &info, buffer);
+    CHECK(result == GIR_SUCCESS);
+    if (result != GIR_SUCCESS) {
+        *buffer = (GirBuffer){0};
+
+        return false;
+    }
+
+    return true;
+}
+
+static void
+destroy_if_made(GirVulkanContext *context, const GirBuffer *buffer) {
+    if (buffer->external.handle) {
+        gir_vulkan_destroy_buffer(context, buffer);
+    }
+}
+
+static GIR_BOOL
+structure_new(
+    const Trace *trace, VkAccelerationStructureTypeKHR type, VkDeviceSize size, Structure *out
+) {
+    *out = (Structure){0};
+    if (!device_buffer(trace->context, align_up(size, 256), &out->buffer)) {
+        return false;
+    }
+
+    const VkAccelerationStructureCreateInfoKHR info = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+        .buffer = vk_buffer(&out->buffer),
+        .offset = out->buffer.offset,
+        .size = size,
+        .type = type,
+    };
+    const Env *env = trace->env;
+    const VkResult result = env->accel.create(env->device, &info, GIR_NULLPTR, &out->handle);
+    CHECK(result == VK_SUCCESS);
+    if (result != VK_SUCCESS) {
+        gir_vulkan_destroy_buffer(trace->context, &out->buffer);
+        *out = (Structure){0};
+
+        return false;
+    }
+
+    const VkAccelerationStructureDeviceAddressInfoKHR address = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+        .accelerationStructure = out->handle,
+    };
+    out->address = env->accel.address(env->device, &address);
+
+    return true;
+}
+
+static void
+structure_free(const Trace *trace, Structure *structure) {
+    if (structure->handle) {
+        trace->env->accel.destroy(trace->env->device, structure->handle, GIR_NULLPTR);
+    }
+
+    destroy_if_made(trace->context, &structure->buffer);
+    *structure = (Structure){0};
+}
+
+static GirExternalAccelerationStructure
+external_structure(const Structure *structure) {
+    return (GirExternalAccelerationStructure){.handle = (u64)(uintptr_t)structure->handle};
+}
+
+static GIR_BOOL
+scratch_new(const Trace *trace, VkDeviceSize size, Scratch *scratch) {
+    const u64 alignment = GIR_MAX(trace->env->scratch_alignment, 1);
+    *scratch = (Scratch){0};
+    if (!device_buffer(trace->context, size + alignment, &scratch->buffer)) {
+        return false;
+    }
+
+    const u64 address = buffer_address(trace->env, &scratch->buffer);
+    scratch->offset = align_up(address, alignment) - address;
+
+    return true;
+}
+
+static void
+blas_desc_init(BlasDesc *desc, VkBuildAccelerationStructureFlagsKHR flags) {
+    *desc = (BlasDesc){
+        .geometry =
+            {
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+                .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+                .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+                .geometry.triangles =
+                    {
+                        .sType =
+                            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+                        .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+                        .vertexStride = 3 * sizeof(f32),
+                        .maxVertex = 3,
+                        .indexType = VK_INDEX_TYPE_UINT32,
+                    },
+            },
+        .range = {.primitiveCount = 2},
+    };
+    desc->build.info = (VkAccelerationStructureBuildGeometryInfoKHR){
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+        .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+        .flags = flags,
+        .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+        .geometryCount = 1,
+        .pGeometries = &desc->geometry,
+    };
+    desc->build.ranges = &desc->range;
+}
+
+static void
+tlas_desc_init(TlasDesc *desc) {
+    *desc = (TlasDesc){
+        .geometry =
+            {
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+                .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+                .geometry.instances =
+                    {
+                        .sType =
+                            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+                    },
+            },
+        .range = {.primitiveCount = 1},
+    };
+    desc->build.info = (VkAccelerationStructureBuildGeometryInfoKHR){
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+        .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+        .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+        .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+        .geometryCount = 1,
+        .pGeometries = &desc->geometry,
+    };
+    desc->build.ranges = &desc->range;
+}
+
+static VkAccelerationStructureBuildSizesInfoKHR
+build_sizes(
+    const Trace *trace, const VkAccelerationStructureBuildGeometryInfoKHR *info, u32 primitives
+) {
+    VkAccelerationStructureBuildSizesInfoKHR sizes = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+    };
+    trace->env->accel.build_sizes(
+        trace->env->device,
+        VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+        info,
+        &primitives,
+        &sizes
+    );
+
+    return sizes;
+}
+
+static void
+write_instance(const Trace *trace, VkDeviceAddress blas_address) {
+    const VkAccelerationStructureInstanceKHR instance = {
+        .transform = {.matrix = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}},
+        .mask = 0xFF,
+        .flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR,
+        .accelerationStructureReference = blas_address,
+    };
+    memcpy(gir_vulkan_buffer_mapped(&trace->instances), &instance, sizeof(instance));
+}
+
+static void
+trace_free(Trace *trace) {
+    destroy_if_made(trace->context, &trace->vertices);
+    destroy_if_made(trace->context, &trace->indices);
+    destroy_if_made(trace->context, &trace->instances);
+    destroy_if_made(trace->context, &trace->hits);
+    if (trace->pipeline != GIR_INVALID_PIPELINE) {
+        trace->driver.destroy_pipeline(trace->driver.user, trace->pipeline);
+    }
+
+    compute_free(&trace->compute);
+    if (trace->context) {
+        gir_vulkan_context_free(trace->context);
+    }
+
+    *trace = (Trace){0};
+}
+
+static GIR_BOOL
+trace_new(const Env *env, Trace *trace) {
+    *trace = (Trace){.env = env, .pipeline = GIR_INVALID_PIPELINE};
+    trace->context = new_context(env, env->model);
+    if (!trace->context) {
+        return false;
+    }
+
+    trace->driver = gir_vulkan_driver(trace->context);
+    const GirDescriptorBinding bindings[] = {
+        binding(
+            0,
+            0,
+            GIR_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE,
+            GIR_DESCRIPTOR_USAGE_ACCELERATION_STRUCTURE
+        ),
+        storage_binding(0, 1, GIR_DESCRIPTOR_USAGE_READ_WRITE),
+    };
+    compute_load(&trace->compute, "ray_query.comp", bindings, 2, sizeof(u32), LOCAL_64);
+    const GirResult result =
+        trace->driver.create_pipeline(trace->driver.user, &trace->compute.info, &trace->pipeline);
+    CHECK(result == GIR_SUCCESS);
+    GIR_BOOL ok = result == GIR_SUCCESS;
+    ok = ok && make_buffer(
+                   trace->context,
+                   sizeof(RECT_VERTICES),
+                   GIR_BUFFER_USAGE_STORAGE,
+                   GIR_MEMORY_LOCATION_CPU_TO_GPU,
+                   &trace->vertices
+               );
+    ok = ok && make_buffer(
+                   trace->context,
+                   sizeof(RECT_INDICES),
+                   GIR_BUFFER_USAGE_STORAGE,
+                   GIR_MEMORY_LOCATION_CPU_TO_GPU,
+                   &trace->indices
+               );
+    ok = ok && make_buffer(
+                   trace->context,
+                   sizeof(VkAccelerationStructureInstanceKHR),
+                   GIR_BUFFER_USAGE_STORAGE,
+                   GIR_MEMORY_LOCATION_CPU_TO_GPU,
+                   &trace->instances
+               );
+    ok = ok && make_u32_buffer(
+                   trace->context,
+                   RAY_GRID * RAY_GRID,
+                   GIR_BUFFER_USAGE_NONE,
+                   &trace->hits,
+                   &trace->hit_values
+               );
+    if (!ok) {
+        trace_free(trace);
+
+        return false;
+    }
+
+    memcpy(gir_vulkan_buffer_mapped(&trace->vertices), RECT_VERTICES, sizeof(RECT_VERTICES));
+    memcpy(gir_vulkan_buffer_mapped(&trace->indices), RECT_INDICES, sizeof(RECT_INDICES));
+
+    return true;
+}
+
+// A compute pass that casts the grid of rays against a TLAS, with a hit or a miss per cell. The
+// structures the TLAS refers to are used through it, so the pass names them too.
+static GirValueId
+trace_pass(
+    const Trace *trace, GirModule *module, GirValueId tlas,
+    const GirExternalAccelerationStructure *tlas_structure, GirValueId blas, GirValueId hits
+) {
+    const GirResourceAccess attachments[] = {
+        {tlas, GIR_ACCESS_COMPUTE_ACCELERATION_STRUCTURE_READ},
+        {blas, GIR_ACCESS_COMPUTE_ACCELERATION_STRUCTURE_READ},
+        {hits, GIR_ACCESS_COMPUTE_RW},
+    };
+    const u32 size = RAY_GRID;
+    gir_begin_compute(module, attachments, 3);
+    gir_bind_compute_pipeline(module, trace->pipeline);
+    gir_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
+    gir_bind_buffer(module, 0, 1, hits);
+    gir_push_constant_bytes(module, 0, sizeof(size), &size);
+    gir_dispatch_invocations(module, GIR_COUNT(RAY_GRID * RAY_GRID), GIR_COUNT(1), GIR_COUNT(1));
+    GirValueId ends[3];
+    gir_end_compute(module, ends);
+
+    return ends[2];
+}
+
+typedef struct Run Run;
+struct Run {
+    GirModule *module;
+    GirValueId root;
+    GirValueId builds_var;
+    const GirVulkanAccelerationStructureBuild *builds;
+    u32 builds_len;
+    GirValueId queries_var;
+    const GirQueryPool *queries;
+};
+
+// Compiles and executes, and waits for the device. The result is the one of gir_execute.
+static GirResult
+trace_run(const Trace *trace, const Run *run, const char *what) {
+    GirProgram *program = gir_module_compile(run->module, &trace->driver.pipelines, 1, &run->root);
+    CHECK(program != GIR_NULLPTR);
+    if (!program) {
+        fprintf(stderr, "%s: gir_module_compile failed\n", what);
+
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    if (run->builds_var != GIR_INVALID_VALUE) {
+        CHECK(gir_program_set_acceleration_structure_builds(
+            program,
+            run->builds_var,
+            run->builds,
+            run->builds_len
+        ));
+    }
+
+    if (run->queries_var != GIR_INVALID_VALUE) {
+        CHECK(gir_program_set_query_pool(program, run->queries_var, run->queries));
+    }
+
+    const GirResult result = gir_execute(program, &trace->driver);
+    gir_program_free(program);
+    CHECK(gir_vulkan_wait_idle(trace->context) == GIR_SUCCESS);
+
+    return result;
+}
+
+static void
+clear_hits(const Trace *trace) {
+    for (u32 i = 0; i < RAY_GRID * RAY_GRID; i++) {
+        trace->hit_values[i] = 0xFFFFFFFFu;
+    }
+}
+
+// a ray hits where its cell center is inside the rectangle, which the cells' sizes keep clear of
+// the rectangle's edges
+static void
+check_hits(const Trace *trace, const char *what) {
+    u32 wrong = 0;
+    u32 hits = 0;
+    for (u32 y = 0; y < RAY_GRID; y++) {
+        for (u32 x = 0; x < RAY_GRID; x++) {
+            const f32 center_x = ((f32)x + 0.5f) / (f32)RAY_GRID;
+            const f32 center_y = ((f32)y + 0.5f) / (f32)RAY_GRID;
+            const GIR_BOOL is_inside = center_x >= RECT_MIN_X && center_x <= RECT_MAX_X &&
+                                       center_y >= RECT_MIN_Y && center_y <= RECT_MAX_Y;
+            const u32 got = trace->hit_values[y * RAY_GRID + x];
+            wrong += got != (is_inside ? 1u : 0u);
+            hits += got == 1u;
+        }
+    }
+
+    CHECK(wrong == 0);
+    CHECK(hits != 0 && hits != RAY_GRID * RAY_GRID);
+    if (wrong != 0) {
+        fprintf(stderr, "%s: %u of %u cells are wrong\n", what, wrong, RAY_GRID * RAY_GRID);
+    }
+}
+
+enum PatchMode {
+    PATCH_GOOD,
+    // a geometry the build does not have
+    PATCH_BAD_GEOMETRY,
+    // AABBs for a triangles geometry
+    PATCH_BAD_KIND,
+};
+typedef enum PatchMode PatchMode;
+
+// Builds a BLAS and a TLAS over it in one call, and traces the grid in the same execute.
+static GirResult
+trace_basic(Trace *trace, PatchMode mode, const char *what) {
+    BlasDesc blas_desc;
+    TlasDesc tlas_desc;
+    blas_desc_init(&blas_desc, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR);
+    tlas_desc_init(&tlas_desc);
+    const VkAccelerationStructureBuildSizesInfoKHR blas_sizes =
+        build_sizes(trace, &blas_desc.build.info, blas_desc.range.primitiveCount);
+    const VkAccelerationStructureBuildSizesInfoKHR tlas_sizes =
+        build_sizes(trace, &tlas_desc.build.info, tlas_desc.range.primitiveCount);
+    Structure blas = {0};
+    Structure tlas = {0};
+    Scratch blas_scratch = {0};
+    Scratch tlas_scratch = {0};
+    GirResult result = GIR_ERROR_DRIVER;
+    const GIR_BOOL ok = structure_new(
+                            trace,
+                            VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                            blas_sizes.accelerationStructureSize,
+                            &blas
+                        ) &&
+                        structure_new(
+                            trace,
+                            VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+                            tlas_sizes.accelerationStructureSize,
+                            &tlas
+                        ) &&
+                        scratch_new(trace, blas_sizes.buildScratchSize, &blas_scratch) &&
+                        scratch_new(trace, tlas_sizes.buildScratchSize, &tlas_scratch);
+    if (ok) {
+        blas_desc.build.info.dstAccelerationStructure = blas.handle;
+        tlas_desc.build.info.dstAccelerationStructure = tlas.handle;
+        write_instance(trace, blas.address);
+        clear_hits(trace);
+        const GirVulkanAccelerationStructureBuild builds[] = {blas_desc.build, tlas_desc.build};
+        const GirExternalAccelerationStructure tlas_structure = external_structure(&tlas);
+        GirModule *module = gir_module_new();
+        const GirValueId builds_var =
+            gir_declare_acceleration_structure_builds_var(module, "builds");
+        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId instances = gir_import_buffer(module, &trace->instances, GIR_ACCESS_NONE);
+        const GirValueId blas_scratch_value =
+            gir_import_buffer(module, &blas_scratch.buffer, GIR_ACCESS_NONE);
+        const GirValueId tlas_scratch_value =
+            gir_import_buffer(module, &tlas_scratch.buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess structures[] = {
+            {gir_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
+             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+            {gir_import_buffer(module, &tlas.buffer, GIR_ACCESS_NONE),
+             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+        };
+        GirAccelerationStructureAddress addresses[] = {
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES, vertices, 0},
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_INDICES, indices, 0},
+            {0,
+             0,
+             GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
+             blas_scratch_value,
+             blas_scratch.offset},
+            {1, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_INSTANCES, instances, 0},
+            {1,
+             0,
+             GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
+             tlas_scratch_value,
+             tlas_scratch.offset},
+        };
+        if (mode == PATCH_BAD_GEOMETRY) {
+            addresses[0].geometry_index = 7;
+        } else if (mode == PATCH_BAD_KIND) {
+            addresses[0].kind = GIR_ACCELERATION_STRUCTURE_ADDRESS_AABBS;
+        }
+
+        GirValueId built[2];
+        gir_build_acceleration_structures(
+            module,
+            builds_var,
+            addresses,
+            ARRAY_LEN(addresses),
+            structures,
+            2,
+            built
+        );
+        const GirValueId hits = gir_import_buffer(module, &trace->hits, GIR_ACCESS_NONE);
+        const Run run = {
+            .module = module,
+            .root = trace_pass(trace, module, built[1], &tlas_structure, built[0], hits),
+            .builds_var = builds_var,
+            .builds = builds,
+            .builds_len = ARRAY_LEN(builds),
+            .queries_var = GIR_INVALID_VALUE,
+        };
+        result = trace_run(trace, &run, what);
+        gir_module_free(module);
+        if (mode == PATCH_GOOD) {
+            CHECK(result == GIR_SUCCESS);
+            if (result == GIR_SUCCESS) {
+                check_hits(trace, what);
+            } else {
+                fprintf(stderr, "%s: gir_execute failed: GirResult %d\n", what, (int)result);
+            }
+        } else {
+            CHECK(result == GIR_ERROR_INVALID_PROGRAM);
+            if (result != GIR_ERROR_INVALID_PROGRAM) {
+                fprintf(stderr, "%s: gir_execute returned GirResult %d\n", what, (int)result);
+            }
+        }
+    }
+
+    structure_free(trace, &tlas);
+    structure_free(trace, &blas);
+    destroy_if_made(trace->context, &tlas_scratch.buffer);
+    destroy_if_made(trace->context, &blas_scratch.buffer);
+
+    return result;
+}
+
+// Builds a TLAS over `blas` after `copy` has put a structure there, if it did, and traces it.
+static void
+trace_over_copy(
+    Trace *trace, const Structure *source, const Structure *destination,
+    GirAccelerationStructureCopyMode mode, const char *what
+) {
+    TlasDesc tlas_desc;
+    tlas_desc_init(&tlas_desc);
+    const VkAccelerationStructureBuildSizesInfoKHR tlas_sizes =
+        build_sizes(trace, &tlas_desc.build.info, tlas_desc.range.primitiveCount);
+    Structure tlas = {0};
+    Scratch tlas_scratch = {0};
+    const GIR_BOOL ok = structure_new(
+                            trace,
+                            VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+                            tlas_sizes.accelerationStructureSize,
+                            &tlas
+                        ) &&
+                        scratch_new(trace, tlas_sizes.buildScratchSize, &tlas_scratch);
+    if (ok) {
+        tlas_desc.build.info.dstAccelerationStructure = tlas.handle;
+        write_instance(trace, destination->address);
+        clear_hits(trace);
+        const GirExternalAccelerationStructure source_structure = external_structure(source);
+        const GirExternalAccelerationStructure destination_structure =
+            external_structure(destination);
+        const GirExternalAccelerationStructure tlas_structure = external_structure(&tlas);
+        GirModule *module = gir_module_new();
+        const GirValueId builds_var =
+            gir_declare_acceleration_structure_builds_var(module, "builds");
+        const GirValueId copied = gir_copy_acceleration_structure(
+            module,
+            gir_import_buffer(module, &source->buffer, GIR_ACCESS_NONE),
+            gir_import_buffer(module, &destination->buffer, GIR_ACCESS_NONE),
+            &source_structure,
+            &destination_structure,
+            mode
+        );
+        const GirValueId instances = gir_import_buffer(module, &trace->instances, GIR_ACCESS_NONE);
+        const GirValueId scratch_value =
+            gir_import_buffer(module, &tlas_scratch.buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess structures[] = {
+            {copied, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_READ},
+            {gir_import_buffer(module, &tlas.buffer, GIR_ACCESS_NONE),
+             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+        };
+        const GirAccelerationStructureAddress addresses[] = {
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_INSTANCES, instances, 0},
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, scratch_value, tlas_scratch.offset},
+        };
+        GirValueId built[2];
+        gir_build_acceleration_structures(
+            module,
+            builds_var,
+            addresses,
+            ARRAY_LEN(addresses),
+            structures,
+            2,
+            built
+        );
+        const GirValueId hits = gir_import_buffer(module, &trace->hits, GIR_ACCESS_NONE);
+        const Run run = {
+            .module = module,
+            .root = trace_pass(trace, module, built[1], &tlas_structure, built[0], hits),
+            .builds_var = builds_var,
+            .builds = &tlas_desc.build,
+            .builds_len = 1,
+            .queries_var = GIR_INVALID_VALUE,
+        };
+        const GirResult result = trace_run(trace, &run, what);
+        gir_module_free(module);
+        CHECK(result == GIR_SUCCESS);
+        if (result == GIR_SUCCESS) {
+            check_hits(trace, what);
+        } else {
+            fprintf(stderr, "%s: gir_execute failed: GirResult %d\n", what, (int)result);
+        }
+    }
+
+    structure_free(trace, &tlas);
+    destroy_if_made(trace->context, &tlas_scratch.buffer);
+}
+
+// Builds a BLAS that may be compacted, and writes its compacted size to a query pool of the
+// application's. Then compacts and clones it, and traces both.
+static void
+case_compaction(Trace *trace, const char *label) {
+    char what[192];
+    snprintf(what, sizeof(what), "%s: compaction", label);
+    const Env *env = trace->env;
+    BlasDesc blas_desc;
+    blas_desc_init(
+        &blas_desc,
+        VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+            VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR
+    );
+    const VkAccelerationStructureBuildSizesInfoKHR blas_sizes =
+        build_sizes(trace, &blas_desc.build.info, blas_desc.range.primitiveCount);
+    const VkQueryPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+        .queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+        .queryCount = 1,
+    };
+    VkQueryPool pool = VK_NULL_HANDLE;
+    CHECK(vkCreateQueryPool(env->device, &pool_info, GIR_NULLPTR, &pool) == VK_SUCCESS);
+    Structure blas = {0};
+    Scratch scratch = {0};
+    const GIR_BOOL ok = pool != VK_NULL_HANDLE &&
+                        structure_new(
+                            trace,
+                            VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                            blas_sizes.accelerationStructureSize,
+                            &blas
+                        ) &&
+                        scratch_new(trace, blas_sizes.buildScratchSize, &scratch);
+    VkDeviceSize compacted_size = 0;
+    if (ok) {
+        blas_desc.build.info.dstAccelerationStructure = blas.handle;
+        const GirQueryPool queries =
+            gir_vulkan_query_pool(pool, GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE, 1);
+        const GirExternalAccelerationStructure blas_structure = external_structure(&blas);
+        GirModule *module = gir_module_new();
+        const GirValueId builds_var =
+            gir_declare_acceleration_structure_builds_var(module, "builds");
+        const GirValueId queries_var = gir_declare_query_pool_var(module, "queries");
+        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId scratch_value =
+            gir_import_buffer(module, &scratch.buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess structures[] = {
+            {gir_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
+             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+        };
+        const GirAccelerationStructureAddress addresses[] = {
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES, vertices, 0},
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_INDICES, indices, 0},
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, scratch_value, scratch.offset},
+        };
+        GirValueId built;
+        gir_build_acceleration_structures(
+            module,
+            builds_var,
+            addresses,
+            ARRAY_LEN(addresses),
+            structures,
+            1,
+            &built
+        );
+        const Run run = {
+            .module = module,
+            .root = gir_write_acceleration_structure_properties(
+                module,
+                built,
+                &blas_structure,
+                queries_var,
+                0
+            ),
+            .builds_var = builds_var,
+            .builds = &blas_desc.build,
+            .builds_len = 1,
+            .queries_var = queries_var,
+            .queries = &queries,
+        };
+        const GirResult result = trace_run(trace, &run, what);
+        gir_module_free(module);
+        CHECK(result == GIR_SUCCESS);
+        if (result == GIR_SUCCESS) {
+            const VkResult got = vkGetQueryPoolResults(
+                env->device,
+                pool,
+                0,
+                1,
+                sizeof(compacted_size),
+                &compacted_size,
+                sizeof(compacted_size),
+                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT
+            );
+            CHECK(got == VK_SUCCESS);
+            CHECK(compacted_size > 0);
+            CHECK(compacted_size <= blas_sizes.accelerationStructureSize);
+        } else {
+            fprintf(stderr, "%s: gir_execute failed: GirResult %d\n", what, (int)result);
+        }
+    }
+
+    if (ok && compacted_size > 0) {
+        Structure compacted = {0};
+        if (structure_new(
+                trace,
+                VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                compacted_size,
+                &compacted
+            )) {
+            snprintf(what, sizeof(what), "%s: compact copy", label);
+            trace_over_copy(
+                trace,
+                &blas,
+                &compacted,
+                GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+                what
+            );
+        }
+
+        structure_free(trace, &compacted);
+        Structure clone = {0};
+        if (structure_new(
+                trace,
+                VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                blas_sizes.accelerationStructureSize,
+                &clone
+            )) {
+            snprintf(what, sizeof(what), "%s: clone copy", label);
+            trace_over_copy(trace, &blas, &clone, GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE, what);
+        }
+
+        structure_free(trace, &clone);
+    }
+
+    structure_free(trace, &blas);
+    destroy_if_made(trace->context, &scratch.buffer);
+    if (pool != VK_NULL_HANDLE) {
+        vkDestroyQueryPool(env->device, pool, GIR_NULLPTR);
+    }
+}
+
+// A BLAS build followed by a property write into a query pool the driver makes itself.
+static void
+case_transient_query_pool(Trace *trace, const char *label) {
+    char what[192];
+    snprintf(what, sizeof(what), "%s: transient query pool", label);
+    BlasDesc blas_desc;
+    blas_desc_init(
+        &blas_desc,
+        VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+            VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR
+    );
+    const VkAccelerationStructureBuildSizesInfoKHR blas_sizes =
+        build_sizes(trace, &blas_desc.build.info, blas_desc.range.primitiveCount);
+    Structure blas = {0};
+    Scratch scratch = {0};
+    const GIR_BOOL ok = structure_new(
+                            trace,
+                            VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                            blas_sizes.accelerationStructureSize,
+                            &blas
+                        ) &&
+                        scratch_new(trace, blas_sizes.buildScratchSize, &scratch);
+    if (ok) {
+        blas_desc.build.info.dstAccelerationStructure = blas.handle;
+        const GirExternalAccelerationStructure blas_structure = external_structure(&blas);
+        GirModule *module = gir_module_new();
+        const GirValueId builds_var =
+            gir_declare_acceleration_structure_builds_var(module, "builds");
+        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId scratch_value =
+            gir_import_buffer(module, &scratch.buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess structures[] = {
+            {gir_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
+             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
+        };
+        const GirAccelerationStructureAddress addresses[] = {
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES, vertices, 0},
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_INDICES, indices, 0},
+            {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, scratch_value, scratch.offset},
+        };
+        GirValueId built;
+        gir_build_acceleration_structures(
+            module,
+            builds_var,
+            addresses,
+            ARRAY_LEN(addresses),
+            structures,
+            1,
+            &built
+        );
+        const GirValueId queries = gir_transient_query_pool(
+            module,
+            GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE,
+            1
+        );
+        const Run run = {
+            .module = module,
+            .root = gir_write_acceleration_structure_properties(
+                module,
+                built,
+                &blas_structure,
+                queries,
+                0
+            ),
+            .builds_var = builds_var,
+            .builds = &blas_desc.build,
+            .builds_len = 1,
+            .queries_var = GIR_INVALID_VALUE,
+        };
+        const GirResult result = trace_run(trace, &run, what);
+        gir_module_free(module);
+        CHECK(result == GIR_SUCCESS);
+        if (result != GIR_SUCCESS) {
+            fprintf(stderr, "%s: gir_execute failed: GirResult %d\n", what, (int)result);
+        }
+    }
+
+    structure_free(trace, &blas);
+    destroy_if_made(trace->context, &scratch.buffer);
+}
+
+static void
+test_acceleration(const Env *env) {
+    char label[192];
+    snprintf(label, sizeof(label), "%s: acceleration structures", env->label);
+    snprintf(current_env, sizeof(current_env), "%s", label);
+    if (!env->has_acceleration) {
+        printf(
+            "note: %s: needs a Vulkan 1.3 env on a device with acceleration structures, ray "
+            "queries and buffer device addresses, skipping\n",
+            label
+        );
+
+        return;
+    }
+
+    Trace trace;
+    if (!trace_new(env, &trace)) {
+        return;
+    }
+
+    trace_basic(&trace, PATCH_GOOD, label);
+    // a failed execute leaves the context usable, so every good run after it traces again
+    char bad[192];
+    snprintf(bad, sizeof(bad), "%s: geometry index out of range", label);
+    trace_basic(&trace, PATCH_BAD_GEOMETRY, bad);
+    snprintf(bad, sizeof(bad), "%s: wrong kind for the geometry", label);
+    trace_basic(&trace, PATCH_BAD_KIND, bad);
+    snprintf(bad, sizeof(bad), "%s: after the bad patches", label);
+    trace_basic(&trace, PATCH_GOOD, bad);
+    case_compaction(&trace, label);
+    case_transient_query_pool(&trace, label);
+    trace_free(&trace);
+}
+
 static void
 test_env(const Env *env) {
     snprintf(current_env, sizeof(current_env), "%s", env->label);
@@ -2872,6 +3856,7 @@ test_env(const Env *env) {
     case_back_to_back(env, 2);
     case_back_to_back(env, 3);
     test_swapchain(env);
+    test_acceleration(env);
 }
 
 int
@@ -2886,7 +3871,7 @@ main(void) {
     };
     Env envs[ARRAY_LEN(kinds)] = {{0}};
     GIR_BOOL is_ready[ARRAY_LEN(kinds)] = {false};
-    for (u32 i = 0; i < ARRAY_LEN(kinds); ++i) {
+    for (u32 i = 0; i < ARRAY_LEN(kinds); i++) {
         is_ready[i] = env_init(&envs[i], kinds[i]) == 0;
         if (!is_ready[i]) {
             printf("note: env %u cannot run on this machine\n", i);
@@ -2899,14 +3884,14 @@ main(void) {
     } else {
         test_execution_model_bitmask(&envs[0]);
         test_pipeline_registry(&envs[0]);
-        for (u32 i = 0; i < ARRAY_LEN(kinds); ++i) {
+        for (u32 i = 0; i < ARRAY_LEN(kinds); i++) {
             if (is_ready[i]) {
                 test_env(&envs[i]);
             }
         }
     }
 
-    for (u32 i = 0; i < ARRAY_LEN(kinds); ++i) {
+    for (u32 i = 0; i < ARRAY_LEN(kinds); i++) {
         env_free(&envs[i]);
     }
 

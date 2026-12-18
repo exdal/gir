@@ -38,7 +38,7 @@ gir_constant_equal(GirConstant a, GirConstant b) {
     case GIR_CONST_STRING: return a.string == b.string;
     case GIR_CONST_ACCESS: return a.access == b.access;
     case GIR_CONST_CLEAR_VALUE: {
-        for (u32 i = 0; i < 4; ++i) {
+        for (u32 i = 0; i < 4; i++) {
             if (a.clear_value.color_u32[i] != b.clear_value.color_u32[i]) {
                 return false;
             }
@@ -70,7 +70,7 @@ gir_constant_hash(GirConstant c) {
     case GIR_CONST_STRING: hash = gir_hash_u64(hash, c.string); break;
     case GIR_CONST_ACCESS: hash = gir_hash_u64(hash, c.access); break;
     case GIR_CONST_CLEAR_VALUE:
-        for (u32 i = 0; i < 4; ++i) {
+        for (u32 i = 0; i < 4; i++) {
             hash = gir_hash_u64(hash, c.clear_value.color_u32[i]);
         }
 
@@ -468,7 +468,7 @@ gir_module_resource_elements(GirModule *module, GirValueId id, GirValueArray *el
         return;
     }
 
-    for (u32 i = 0; i < array->array.elements_len; ++i) {
+    for (u32 i = 0; i < array->array.elements_len; i++) {
         gir_module_resource_elements(module, array->array.elements[i], elements);
     }
 }
@@ -874,7 +874,7 @@ gir_module_declare_label(GirModule *module) {
 
 void
 gir_module_place_label(GirModule *module, GirLabelId label) {
-    for (u32 i = 0; i < module->blocks.len; ++i) {
+    for (u32 i = 0; i < module->blocks.len; i++) {
         if (module->blocks.data[i] == label) {
             fprintf(stderr, "gir: label %u is placed more than once\n", label);
             return;
@@ -971,10 +971,10 @@ gir_end_if(GirModule *module, const GirValueId *skipped, u32 len, GirValueId *me
     GIR_ASSERT(len == selection.taken_len);
 
     const GirLabelId skipped_block = module->current_block;
-    --module->selections.len;
+    module->selections.len--;
     gir_module_close_arm(module, selection.labels.merge);
     gir_module_place_label(module, selection.labels.merge);
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         merged[i] = gir_module_phi(
             module,
             selection.taken[i],
@@ -1633,7 +1633,7 @@ gir_build_acceleration_structures(
     if (is_valid) {
         uses = push_array(module->arena, GirResourceAccess, resources_len + addresses_len);
         memcpy(uses, resources, sizeof(GirResourceAccess) * resources_len);
-        for (u32 i = 0; i < addresses_len; ++i) {
+        for (u32 i = 0; i < addresses_len; i++) {
             const GIR_BOOL is_scratch =
                 addresses[i].kind == GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH;
             uses[resources_len + i] = (GirResourceAccess){
@@ -1643,13 +1643,13 @@ gir_build_acceleration_structures(
             };
         }
 
-        for (u32 i = 0; i < resources_len + addresses_len; ++i) {
+        for (u32 i = 0; i < resources_len + addresses_len; i++) {
             is_valid &= gir_module_is_buffer(module, uses[i].resource);
         }
     }
 
     if (!is_valid) {
-        for (u32 i = 0; i < resources_len; ++i) {
+        for (u32 i = 0; i < resources_len; i++) {
             results[i] = resources[i].resource;
         }
 
@@ -1674,7 +1674,7 @@ gir_build_acceleration_structures(
         }
     );
 
-    for (u32 i = 0; i < resources_len; ++i) {
+    for (u32 i = 0; i < resources_len; i++) {
         results[i] = gir_module_emit(
             module,
             (GirIR){

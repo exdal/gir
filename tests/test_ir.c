@@ -13,7 +13,7 @@ operands_equal(const GirIR *ir, usize expected_len, const GirValueId *expected) 
             return false;
         }
 
-        ++len;
+        len++;
     }
 
     return len == expected_len;
@@ -31,7 +31,7 @@ effects_equal(const GirIR *ir, usize expected_len, const GirResourceEffect *expe
             return false;
         }
 
-        ++len;
+        len++;
     }
 
     return len == expected_len;
@@ -174,7 +174,7 @@ test_side_effects(void) {
         {GIR_IR_QUEUE_SYNC, GIR_SIDE_EFFECT_SYNC | GIR_SIDE_EFFECT_COMMAND},
     };
     CHECK(sizeof cases / sizeof cases[0] == GIR_IR_QUEUE_SYNC + 1);
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         const GirIR ir = {.kind = cases[i].kind};
         const GIR_BOOL is_terminator = cases[i].expected & GIR_SIDE_EFFECT_TERMINATOR;
         CHECK(gir_ir_side_effects(&ir) == cases[i].expected);
@@ -243,7 +243,7 @@ test_underlying_object(void) {
         {empty_phi, GIR_UNDERLYING_NONE, GIR_INVALID_VALUE},
         {ty, GIR_UNDERLYING_NONE, GIR_INVALID_VALUE},
     };
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         const GirUnderlyingObject object =
             gir_ir_underlying_object(gir_module_get(module, cases[i].id));
         CHECK(object.kind == cases[i].kind);
@@ -438,7 +438,7 @@ test_operands(void) {
             (GirType){GIR_TYPE_KIND_U64, GIR_FORMAT_UNDEFINED, GIR_SAMPLES_1}
         ),
     };
-    for (usize i = 0; i < sizeof none / sizeof none[0]; ++i) {
+    for (usize i = 0; i < sizeof none / sizeof none[0]; i++) {
         CHECK(operands_equal(gir_module_get(module, none[i]), 0, GIR_NULLPTR));
     }
 

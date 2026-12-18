@@ -93,7 +93,7 @@ gir_scaled(u64 count, f32 scale) {
 
     u32 rounded = (u32)result;
     if ((f64)rounded < result) {
-        ++rounded;
+        rounded++;
     }
 
     return rounded;
@@ -709,7 +709,7 @@ gir_ir_operand_slot(const GirIR *ir, u32 slot, GirValueId *operand) {
 GIR_BOOL
 gir_ir_next_operand(const GirIR *ir, u32 *cursor, GirValueId *operand) {
     while (gir_ir_operand_slot(ir, *cursor, operand)) {
-        ++*cursor;
+        (*cursor)++;
         if (*operand != GIR_INVALID_VALUE) {
             return true;
         }
@@ -882,7 +882,7 @@ gir_ir_effect_slot(const GirIR *ir, u32 slot, GirResourceEffect *effect) {
 GIR_BOOL
 gir_ir_next_resource_effect(const GirIR *ir, u32 *cursor, GirResourceEffect *effect) {
     while (gir_ir_effect_slot(ir, *cursor, effect)) {
-        ++*cursor;
+        (*cursor)++;
         if (effect->resource != GIR_INVALID_VALUE) {
             return true;
         }

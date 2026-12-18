@@ -23,7 +23,7 @@ gir_vulkan_new_descriptor_pool(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
     VkDescriptorPoolSize sizes[GIR_VULKAN_POOL_TYPES + 1];
     u32 sizes_len = 0;
-    for (u32 i = 0; i < GIR_VULKAN_POOL_TYPES; ++i) {
+    for (u32 i = 0; i < GIR_VULKAN_POOL_TYPES; i++) {
         sizes[sizes_len++] = (VkDescriptorPoolSize){
             gir_vulkan_pool_types[i],
             GIR_VULKAN_POOL_DESCRIPTORS,
@@ -86,14 +86,14 @@ gir_vulkan_allocate_set(GirDriverFrame *frame, VkDescriptorSetLayout layout, VkD
             return GIR_ERROR_OUT_OF_MEMORY;
         }
 
-        ++frame->descriptor_pool;
+        frame->descriptor_pool++;
     }
 }
 
 void
 gir_vulkan_reset_descriptors(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
-    for (u32 i = 0; i < frame->descriptor_pools.len; ++i) {
+    for (u32 i = 0; i < frame->descriptor_pools.len; i++) {
         context->fn.vkResetDescriptorPool(context->device, frame->descriptor_pools.data[i], 0);
     }
 
@@ -103,7 +103,7 @@ gir_vulkan_reset_descriptors(GirDriverFrame *frame) {
 void
 gir_vulkan_destroy_descriptors(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
-    for (u32 i = 0; i < frame->descriptor_pools.len; ++i) {
+    for (u32 i = 0; i < frame->descriptor_pools.len; i++) {
         context->fn
             .vkDestroyDescriptorPool(context->device, frame->descriptor_pools.data[i], GIR_NULLPTR);
     }
@@ -222,14 +222,14 @@ gir_vulkan_write_descriptor(
     } break;
     }
 
-    ++writes->len;
+    writes->len++;
 
     return GIR_SUCCESS;
 }
 
 static const GirDescriptorBinding *
 gir_vulkan_find_binding(const GirVulkanPipeline *pipeline, u32 set, u32 binding) {
-    for (u32 i = 0; i < pipeline->bindings_len; ++i) {
+    for (u32 i = 0; i < pipeline->bindings_len; i++) {
         const GirDescriptorBinding *found = &pipeline->bindings[i];
         if (found->set == set && found->binding == binding) {
             return found;
@@ -241,7 +241,7 @@ gir_vulkan_find_binding(const GirVulkanPipeline *pipeline, u32 set, u32 binding)
 
 static GIR_BOOL
 gir_vulkan_set_is_read(const GirVulkanPipeline *pipeline, u32 set) {
-    for (u32 i = 0; i < pipeline->bindings_len; ++i) {
+    for (u32 i = 0; i < pipeline->bindings_len; i++) {
         if (pipeline->bindings[i].set == set) {
             return true;
         }
@@ -275,7 +275,7 @@ gir_vulkan_cmd_set_descriptors(
     };
     VkDescriptorSet *sets =
         push_array(arena, VkDescriptorSet, GIR_MAX(pipeline->set_layouts_len, 1));
-    for (u32 set = 0; set < pipeline->set_layouts_len; ++set) {
+    for (u32 set = 0; set < pipeline->set_layouts_len; set++) {
         const GIR_BOOL is_bindless = pipeline->has_bindless_set && set == pipeline->bindless_set;
         if (is_bindless || !gir_vulkan_set_is_read(pipeline, set)) {
             continue;
@@ -286,7 +286,7 @@ gir_vulkan_cmd_set_descriptors(
             return result;
         }
 
-        for (u32 i = 0; i < descriptors_len; ++i) {
+        for (u32 i = 0; i < descriptors_len; i++) {
             const GirDriverDescriptor *descriptor = &descriptors[i];
             const GirDescriptorBinding *binding =
                 descriptor->set == set ? gir_vulkan_find_binding(pipeline, set, descriptor->binding)
@@ -309,7 +309,7 @@ gir_vulkan_cmd_set_descriptors(
     }
 
     const VkCommandBuffer buffer = gir_vulkan_command_buffer(frame, list);
-    for (u32 set = 0; set < pipeline->set_layouts_len; ++set) {
+    for (u32 set = 0; set < pipeline->set_layouts_len; set++) {
         if (!sets[set]) {
             continue;
         }

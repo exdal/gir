@@ -112,7 +112,7 @@ compile(GirModule *module, GirValueId root) {
 static usize
 count_kind(const GirModule *module, const GirProgram *program, GirIRKind kind) {
     usize count = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         count += gir_module_get(module, program->instructions[i])->kind == kind;
     }
 
@@ -121,7 +121,7 @@ count_kind(const GirModule *module, const GirProgram *program, GirIRKind kind) {
 
 static GirValueId
 nth_id(const GirModule *module, const GirProgram *program, GirIRKind kind, usize n) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         if (gir_module_get(module, id)->kind == kind && n-- == 0) {
             return id;
@@ -143,7 +143,7 @@ nth(const GirModule *module, const GirProgram *program, GirIRKind kind, usize n)
 
 static usize
 position_of(const GirProgram *program, GirValueId id) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] == id) {
             return i;
         }
@@ -313,7 +313,7 @@ test_pass_domain(void) {
         GIR_DOMAIN_COMPUTE | GIR_DOMAIN_TRANSFER,
         GIR_DOMAIN_GRAPHICS | GIR_DOMAIN_COMPUTE,
     };
-    for (usize i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+    for (usize i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
         CHECK(compute_pass_on(invalid[i]) == GIR_DOMAIN_GRAPHICS);
     }
 
@@ -347,7 +347,7 @@ test_misuse_drops_operations(void) {
     gir_set_primitive_topology(module, GIR_PRIMITIVE_TOPOLOGY_LINE_LIST);
     gir_push_constant_bytes(module, 0, 4, &(u32){1});
     gir_bind_index_buffer(module, 0, GIR_INDEX_TYPE_U32, 0);
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         const GirIRKind kind = module->instructions.data[i].kind;
         CHECK(kind != GIR_IR_DRAW && kind != GIR_IR_DISPATCH && kind != GIR_IR_BIND_PIPELINE);
         CHECK(kind != GIR_IR_SET_STATE && kind != GIR_IR_BIND_INDEX_BUFFER);
@@ -470,7 +470,7 @@ test_viewport_values(void) {
         GIR_DYNAMIC_STATE_VIEWPORT | GIR_DYNAMIC_STATE_SCISSOR,
         GIR_DYNAMIC_STATE_NONE,
     };
-    for (usize i = 0; i < 2; ++i) {
+    for (usize i = 0; i < 2; i++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId target = gir_transient_image(module, &info);
@@ -546,7 +546,7 @@ test_push_constants(void) {
     GirProgram *program = compile(module, end);
     CHECK(count_kind(module, program, GIR_IR_DRAW) == 4);
     const GirDraw *draws[4];
-    for (usize i = 0; i < 4; ++i) {
+    for (usize i = 0; i < 4; i++) {
         draws[i] = &nth(module, program, GIR_IR_DRAW, i)->draw;
     }
 
@@ -671,7 +671,7 @@ test_runtime_sized_image(void) {
 
 static void
 test_indirect_draws(void) {
-    for (u32 is_indexed = 0; is_indexed <= 1; ++is_indexed) {
+    for (u32 is_indexed = 0; is_indexed <= 1; is_indexed++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId target = gir_transient_image(module, &info);
@@ -1101,7 +1101,7 @@ test_descriptor_writes_are_recorded(void) {
 
     u32 writes[16];
     u32 writes_len = 0;
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         if (module->instructions.data[i].kind == GIR_IR_WRITE_DESCRIPTOR) {
             writes[writes_len++] = i;
         }
@@ -1109,7 +1109,7 @@ test_descriptor_writes_are_recorded(void) {
 
     CHECK(writes_len == 7);
     const GirIR *ir[7];
-    for (u32 i = 0; i < 7; ++i) {
+    for (u32 i = 0; i < 7; i++) {
         ir[i] = gir_module_get(module, writes[i]);
     }
 
@@ -1178,7 +1178,7 @@ test_descriptor_kinds_must_match_the_reflected_type(void) {
         {GIR_DESCRIPTOR_TYPE_UNIFORM_BUFFER, false},
         {GIR_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, false},
     };
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId image = gir_transient_image(module, &info);
@@ -1208,7 +1208,7 @@ test_descriptor_kinds_must_match_the_reflected_type(void) {
 
 static void
 test_descriptors_must_name_the_correct_resource_kind(void) {
-    for (u32 is_image_binding = 0; is_image_binding <= 1; ++is_image_binding) {
+    for (u32 is_image_binding = 0; is_image_binding <= 1; is_image_binding++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId wrong = is_image_binding
@@ -1276,7 +1276,7 @@ test_descriptor_naming_the_wrong_resource_fails_analysis(void) {
 
 static void
 test_null_samplers_and_invalid_ranges_are_rejected(void) {
-    for (u32 scenario = 0; scenario < 4; ++scenario) {
+    for (u32 scenario = 0; scenario < 4; scenario++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId target = gir_transient_image(module, &info);
@@ -1418,7 +1418,7 @@ test_descriptor_write_matches_and_combines_accesses(void) {
 
 static void
 test_bindless_sets(void) {
-    for (u32 is_write = 0; is_write <= 1; ++is_write) {
+    for (u32 is_write = 0; is_write <= 1; is_write++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId target = gir_transient_image(module, &info);
@@ -1468,7 +1468,7 @@ test_unwritten_bindings_are_rejected(void) {
 
 static void
 test_changing_descriptor_types_requires_a_rebind(void) {
-    for (u32 is_rebound = 0; is_rebound <= 1; ++is_rebound) {
+    for (u32 is_rebound = 0; is_rebound <= 1; is_rebound++) {
         GirModule *module = gir_module_new();
         const GirImageInfo info = untyped_info();
         const GirValueId output = gir_transient_image(module, &info);
@@ -1558,7 +1558,7 @@ test_compile_requires_every_pass_closed(void) {
 static void
 count_calls(void *user, GirRecorder *recorder) {
     (void)recorder;
-    ++*(u32 *)user;
+    (*(u32 *)user)++;
 }
 
 static void
@@ -1711,7 +1711,7 @@ test_trace_rays_belongs_to_compute_passes(void) {
     GirModule *module = gir_module_new();
     gir_trace_rays(module, GIR_COUNT(1), GIR_COUNT(1), GIR_COUNT(1));
     gir_bind_ray_tracing_pipeline(module, 0);
-    for (u32 i = 0; i < module->instructions.len; ++i) {
+    for (u32 i = 0; i < module->instructions.len; i++) {
         const GirIRKind kind = module->instructions.data[i].kind;
         CHECK(kind != GIR_IR_TRACE_RAYS && kind != GIR_IR_BIND_PIPELINE);
     }
@@ -1772,7 +1772,7 @@ test_acceleration_structure_descriptors(void) {
         {GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER, false},
         {GIR_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false},
     };
-    for (usize i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+    for (usize i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         GirModule *module = gir_module_new();
         const GirValueId backing = gir_transient_buffer(module, &(GirBufferInfo){.size = 256});
         const GirExternalAccelerationStructure structure = {.handle = 3};

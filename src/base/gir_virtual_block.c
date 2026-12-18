@@ -262,7 +262,7 @@ gir_tlsf_remove_free(GirTlsf *tlsf, GirTlsfBlock *block) {
 
     gir_tlsf_mark_taken(block);
     block->next_free = GIR_NULLPTR;
-    --tlsf->free_count;
+    tlsf->free_count--;
     tlsf->free_size -= block->size;
 }
 
@@ -285,7 +285,7 @@ gir_tlsf_insert_free(GirTlsf *tlsf, GirTlsfBlock *block) {
         tlsf->is_free_bitmap |= (u64)1 << memory_class;
     }
 
-    ++tlsf->free_count;
+    tlsf->free_count++;
     tlsf->free_size += block->size;
 }
 
@@ -457,12 +457,13 @@ gir_tlsf_request(
         for (GirTlsfBlock *block = tlsf->null_block->prev_physical; block;
              block = block->prev_physical) {
             if (gir_tlsf_is_free(block) && block->size >= size) {
-                blocks[--i] = block;
+                i--;
+                blocks[i] = block;
             }
         }
 
         GIR_BOOL is_found = false;
-        for (; i < tlsf->free_count && !is_found; ++i) {
+        for (; i < tlsf->free_count && !is_found; i++) {
             GirTlsfBlock *block = blocks[i];
             is_found = gir_tlsf_check(
                 tlsf,
@@ -496,15 +497,8 @@ gir_tlsf_request(
     }
 
     // the worst case searches every larger list
-    while (++next_list_index < tlsf->lists_len) {
-        if (gir_tlsf_check_list(
-                tlsf,
-                tlsf->free_lists[next_list_index],
-                next_list_index,
-                size,
-                alignment,
-                request
-            )) {
+    for (u32 index = next_list_index + 1; index < tlsf->lists_len; index++) {
+        if (gir_tlsf_check_list(tlsf, tlsf->free_lists[index], index, size, alignment, request)) {
             return true;
         }
     }
@@ -588,14 +582,14 @@ gir_tlsf_alloc(GirVirtualBlock *virtual_block, const GirTlsfRequest *request, u6
         }
     }
 
-    ++tlsf->alloc_count;
+    tlsf->alloc_count++;
 }
 
 static void
 gir_tlsf_free(GirTlsf *tlsf, GirTlsfBlock *block) {
     GIR_ASSERT(!gir_tlsf_is_free(block) && "the block is already free");
     GirTlsfBlock *next = block->next_physical;
-    --tlsf->alloc_count;
+    tlsf->alloc_count--;
 
     GirTlsfBlock *prev = block->prev_physical;
     if (prev && gir_tlsf_is_free(prev)) {
@@ -642,7 +636,7 @@ gir_tlsf_validate(const GirVirtualBlock *virtual_block) {
         return false;
     }
 
-    for (u32 list = 0; list < tlsf->lists_len; ++list) {
+    for (u32 list = 0; list < tlsf->lists_len; list++) {
         const GirTlsfBlock *block = tlsf->free_lists[list];
         if (!block) {
             continue;
@@ -686,10 +680,10 @@ gir_tlsf_validate(const GirVirtualBlock *virtual_block) {
         }
 
         if (gir_tlsf_is_free(prev)) {
-            ++free_count;
+            free_count++;
             free_size += prev->size;
         } else {
-            ++alloc_count;
+            alloc_count++;
         }
 
         if (is_listed != gir_tlsf_is_free(prev) ||
@@ -869,36 +863,36 @@ gir_linear_cleanup(GirLinear *linear) {
     const u32 first_null_count = linear->first_null_begin + linear->first_null_middle;
     GIR_ASSERT(first_null_count <= first_len);
     while (linear->first_null_begin < first_len && first->data[linear->first_null_begin].is_free) {
-        ++linear->first_null_begin;
-        --linear->first_null_middle;
+        linear->first_null_begin++;
+        linear->first_null_middle--;
     }
 
     while (linear->first_null_middle > 0 && first->data[first->len - 1].is_free) {
-        --linear->first_null_middle;
-        --first->len;
+        linear->first_null_middle--;
+        first->len--;
     }
 
     while (linear->second_null > 0 && second->data[second->len - 1].is_free) {
-        --linear->second_null;
-        --second->len;
+        linear->second_null--;
+        second->len--;
     }
 
     while (linear->second_null > 0 && second->data[0].is_free) {
-        --linear->second_null;
-        --second->len;
+        linear->second_null--;
+        second->len--;
         memmove(second->data, second->data + 1, second->len * sizeof *second->data);
     }
 
     if (gir_linear_should_compact_1st(linear)) {
         const u32 kept = first->len - (linear->first_null_begin + linear->first_null_middle);
         u32 src = linear->first_null_begin;
-        for (u32 dst = 0; dst < kept; ++dst) {
+        for (u32 dst = 0; dst < kept; dst++) {
             while (first->data[src].is_free) {
-                ++src;
+                src++;
             }
 
             first->data[dst] = first->data[src];
-            ++src;
+            src++;
         }
 
         first->len = kept;
@@ -919,8 +913,8 @@ gir_linear_cleanup(GirLinear *linear) {
             linear->first_null_middle = linear->second_null;
             while (linear->first_null_begin < second->len &&
                    second->data[linear->first_null_begin].is_free) {
-                ++linear->first_null_begin;
-                --linear->first_null_middle;
+                linear->first_null_begin++;
+                linear->first_null_middle--;
             }
 
             linear->second_null = 0;
@@ -959,7 +953,7 @@ gir_linear_free(GirLinear *linear, u64 offset) {
         if (oldest->offset == offset) {
             oldest->is_free = true;
             linear->free_size += oldest->size;
-            ++linear->first_null_begin;
+            linear->first_null_begin++;
             gir_linear_cleanup(linear);
 
             return;
@@ -971,7 +965,7 @@ gir_linear_free(GirLinear *linear, u64 offset) {
         linear->second_mode == GIR_LINEAR_SECOND_EMPTY ? first : second;
     if (newest_of->len != 0 && newest_of->data[newest_of->len - 1].offset == offset) {
         linear->free_size += newest_of->data[newest_of->len - 1].size;
-        --newest_of->len;
+        newest_of->len--;
         gir_linear_cleanup(linear);
 
         return;
@@ -980,7 +974,7 @@ gir_linear_free(GirLinear *linear, u64 offset) {
     GirSuballocation *found = gir_linear_find(first, linear->first_null_begin, offset, false);
     if (found) {
         found->is_free = true;
-        ++linear->first_null_middle;
+        linear->first_null_middle++;
         linear->free_size += found->size;
         gir_linear_cleanup(linear);
 
@@ -992,7 +986,7 @@ gir_linear_free(GirLinear *linear, u64 offset) {
         found = gir_linear_find(second, 0, offset, is_descending);
         if (found) {
             found->is_free = true;
-            ++linear->second_null;
+            linear->second_null++;
             linear->free_size += found->size;
             gir_linear_cleanup(linear);
 
@@ -1017,7 +1011,7 @@ gir_linear_validate(const GirVirtualBlock *block) {
 
     u64 used = 0;
     u32 first_free = 0;
-    for (u32 i = 0; i < first->len; ++i) {
+    for (u32 i = 0; i < first->len; i++) {
         const GirSuballocation *at = &first->data[i];
         if (i < linear->first_null_begin && !at->is_free) {
             return false;
@@ -1032,7 +1026,7 @@ gir_linear_validate(const GirVirtualBlock *block) {
     }
 
     u32 second_free = 0;
-    for (u32 i = 0; i < second->len; ++i) {
+    for (u32 i = 0; i < second->len; i++) {
         const GirSuballocation *at = &second->data[i];
         second_free += at->is_free;
         used += at->is_free ? 0 : at->size;

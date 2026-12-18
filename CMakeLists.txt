@@ -49,6 +49,7 @@ add_library(gir_vulkan STATIC
     src/drivers/vulkan/gir_vulkan_pipeline.c
     src/drivers/vulkan/gir_vulkan_rendering.c
     src/drivers/vulkan/gir_vulkan_swapchain.c
+    src/drivers/vulkan/gir_vulkan_acceleration.c
     src/drivers/vulkan/gir_vulkan_translate.c
     )
 target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include PRIVATE src)
@@ -74,6 +75,9 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
         # Vulkan 1.1 devices only take SPIR-V 1.3, and LocalSizeId needs SPIR-V 1.5
         if(shader_name MATCHES "^add_spec")
             set(shader_env vulkan1.3)
+        elseif(shader_name MATCHES "^ray_query")
+            # GL_EXT_ray_query needs SPIR-V 1.4
+            set(shader_env vulkan1.2)
         else()
             set(shader_env vulkan1.1)
         endif()

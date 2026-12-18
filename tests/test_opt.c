@@ -63,7 +63,7 @@ compile(GirModule *module, GirValueId root) {
 
 static usize
 position_of(const GirProgram *program, GirValueId id) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] == id) {
             return i;
         }
@@ -75,7 +75,7 @@ position_of(const GirProgram *program, GirValueId id) {
 static usize
 count_kind(const GirProgram *program, GirIRKind kind) {
     usize count = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         count += gir_program_get(program, program->instructions[i])->kind == kind;
     }
 
@@ -84,7 +84,7 @@ count_kind(const GirProgram *program, GirIRKind kind) {
 
 static GirValueId
 first_of(const GirProgram *program, GirIRKind kind) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (gir_program_get(program, program->instructions[i])->kind == kind) {
             return program->instructions[i];
         }
@@ -103,7 +103,7 @@ struct Barriers {
 static Barriers
 barriers_of(const GirProgram *program, GirValueId resource) {
     Barriers found = {0};
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR *ir = gir_program_get(program, id);
         if (ir->kind != GIR_IR_BARRIER) {
@@ -123,7 +123,7 @@ barriers_of(const GirProgram *program, GirValueId resource) {
 static usize
 count_memory_barriers(const GirProgram *program) {
     usize count = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirIR *ir = gir_program_get(program, program->instructions[i]);
         count += ir->kind == GIR_IR_BARRIER && gir_barrier_is_memory(&ir->barrier);
     }
@@ -133,7 +133,7 @@ count_memory_barriers(const GirProgram *program) {
 
 static GirValueId
 first_memory_barrier(const GirProgram *program) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirIR *ir = gir_program_get(program, program->instructions[i]);
         if (ir->kind == GIR_IR_BARRIER && gir_barrier_is_memory(&ir->barrier)) {
             return program->instructions[i];
@@ -147,7 +147,7 @@ static usize
 runs_between(const GirProgram *program, usize lo, usize hi) {
     usize runs = 0;
     GIR_BOOL is_open = false;
-    for (usize i = lo + 1; i < hi; ++i) {
+    for (usize i = lo + 1; i < hi; i++) {
         const GIR_BOOL is_barrier =
             gir_program_get(program, program->instructions[i])->kind == GIR_IR_BARRIER;
         runs += is_barrier && !is_open;
@@ -210,7 +210,7 @@ max_of(usize a, usize b) {
 
 static GirValueId
 rendering_begin(const GirProgram *program, usize nth) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         if (gir_program_get(program, id)->kind == GIR_IR_BEGIN_RENDERING && nth-- == 0) {
             return id;
@@ -225,7 +225,7 @@ test_clears_gather_their_barriers(void) {
     GirModule *module = gir_module_new();
     const GirValueId output = transient_image(module);
     GirValueId cleared[3];
-    for (usize i = 0; i < 3; ++i) {
+    for (usize i = 0; i < 3; i++) {
         cleared[i] = clear(module, transient_image(module));
     }
 
@@ -251,12 +251,12 @@ test_clears_gather_their_barriers(void) {
         CHECK(all.len == 7);
         CHECK(first_clear >= 4);
         if (all.len == 7 && first_clear >= 4) {
-            for (usize i = 0; i < 4; ++i) {
+            for (usize i = 0; i < 4; i++) {
                 CHECK(position_of(program, all.ids[i]) == first_clear - 4 + i);
             }
 
             const usize begin_at = position_of(program, first_of(program, GIR_IR_BEGIN_RENDERING));
-            for (usize i = 4; i < 7; ++i) {
+            for (usize i = 4; i < 7; i++) {
                 CHECK(position_of(program, all.ids[i]) == begin_at - 7 + i);
             }
         }
@@ -374,7 +374,7 @@ test_unrelated_buffer_barriers_fold_into_one_memory_barrier(void) {
 
 static void
 test_barriers_sharing_a_source_merge_their_destinations(void) {
-    for (u32 is_mixed = 0; is_mixed <= 1; ++is_mixed) {
+    for (u32 is_mixed = 0; is_mixed <= 1; is_mixed++) {
         GirModule *module = gir_module_new();
         const GirValueId target = transient_image(module);
         const GirValueId vertices = imported_buffer(module, GIR_ACCESS_HOST_WRITE);
@@ -546,7 +546,7 @@ test_clear_before_both_selection_arms_folds_into_both_load_ops(void) {
     if (program) {
         CHECK(count_kind(program, GIR_IR_CLEAR) == 0);
         CHECK(count_kind(program, GIR_IR_BEGIN_RENDERING) == 2);
-        for (usize i = 0; i < 2; ++i) {
+        for (usize i = 0; i < 2; i++) {
             const GirValueId begin = rendering_begin(program, i);
             if (begin == GIR_INVALID_VALUE) {
                 continue;
@@ -626,7 +626,7 @@ test_clears_covering_more_than_the_pass_keep_their_transfer(void) {
         COVERAGE_MIPS,
         COVERAGE_LAYERS,
     };
-    for (usize i = 0; i < sizeof scenarios / sizeof scenarios[0]; ++i) {
+    for (usize i = 0; i < sizeof scenarios / sizeof scenarios[0]; i++) {
         const Coverage scenario = scenarios[i];
         GirModule *module = gir_module_new();
         const GirFormat format =
@@ -859,7 +859,7 @@ has_ids(const Manual *manual, const GirValueId *ids, usize len) {
         return false;
     }
 
-    for (usize i = 0; i < len; ++i) {
+    for (usize i = 0; i < len; i++) {
         if (manual->program.instructions[i] != ids[i]) {
             return false;
         }
@@ -904,7 +904,7 @@ test_ownership_transfer_barrier_does_not_move(void) {
 
 static void
 test_barrier_climbs_to_join_a_run_of_its_own_domain_only(void) {
-    for (u32 is_same_domain = 0; is_same_domain <= 1; ++is_same_domain) {
+    for (u32 is_same_domain = 0; is_same_domain <= 1; is_same_domain++) {
         GirModule *module = gir_module_new();
         const GirValueId first = transient_buffer(module);
         const GirValueId second = transient_buffer(module);
@@ -1114,7 +1114,7 @@ test_fold_leaves_a_single_barrier_and_barriers_that_cannot_fold(void) {
     Manual manual = manual_program(ids, 7);
     gir_program_fold_barriers(&manual.program, module);
     CHECK(has_ids(&manual, ids, 7));
-    for (usize i = 3; i < 7; ++i) {
+    for (usize i = 3; i < 7; i++) {
         if (module->instructions.data[ids[i]].kind == GIR_IR_BARRIER) {
             CHECK(!gir_barrier_is_memory(&module->instructions.data[ids[i]].barrier));
         }
@@ -1132,7 +1132,7 @@ test_neighbouring_ranges_and_duplicates_fold_inside_the_run(void) {
     GirValueId ids[MAX_IDS] = {image};
     usize len = 1;
     const u32 levels[] = {0, 0, 2, 1, 1, 0};
-    for (usize i = 0; i < sizeof levels / sizeof levels[0]; ++i) {
+    for (usize i = 0; i < sizeof levels / sizeof levels[0]; i++) {
         ids[len++] = emit_barrier(
             module,
             image,
@@ -1208,7 +1208,7 @@ test_barriers_that_differ_in_more_than_range_are_not_merged(void) {
 
 static void
 test_overlapping_transitions_stay_ordered(void) {
-    for (u32 is_whole = 0; is_whole <= 1; ++is_whole) {
+    for (u32 is_whole = 0; is_whole <= 1; is_whole++) {
         GirModule *module = gir_module_new();
         const GirValueId image = transient_image(module);
         const GirSubresource range = is_whole ? gir_subresource_whole() : mip_range(0);
@@ -1369,9 +1369,9 @@ test_three_independent_chains_interleave_by_batch(void) {
     GirModule *module = gir_module_new();
     GirValueId begins[CHAINS][STEPS];
     GirValueId roots[CHAINS];
-    for (usize chain = 0; chain < CHAINS; ++chain) {
+    for (usize chain = 0; chain < CHAINS; chain++) {
         GirValueId current = write_pass(module, transient_image(module), &begins[chain][0]);
-        for (usize step = 1; step < STEPS; ++step) {
+        for (usize step = 1; step < STEPS; step++) {
             current = chain_pass(module, current, transient_image(module), &begins[chain][step]);
         }
 
@@ -1382,10 +1382,10 @@ test_three_independent_chains_interleave_by_batch(void) {
     if (program) {
         usize lo[STEPS];
         usize hi[STEPS];
-        for (usize step = 0; step < STEPS; ++step) {
+        for (usize step = 0; step < STEPS; step++) {
             lo[step] = ~(usize)0;
             hi[step] = 0;
-            for (usize chain = 0; chain < CHAINS; ++chain) {
+            for (usize chain = 0; chain < CHAINS; chain++) {
                 const usize at = position_of(program, begins[chain][step]);
                 lo[step] = min_of(lo[step], at);
                 hi[step] = max_of(hi[step], at);
@@ -1405,7 +1405,7 @@ test_three_independent_chains_interleave_by_batch(void) {
 
 static void
 test_a_write_stays_behind_the_pass_that_read_the_image(void) {
-    for (u32 is_color = 0; is_color <= 1; ++is_color) {
+    for (u32 is_color = 0; is_color <= 1; is_color++) {
         GirModule *module = gir_module_new();
         GirValueId init, read_begin, other, write_begin;
         const GirValueId image = write_pass(module, transient_image(module), &init);
@@ -1469,7 +1469,7 @@ test_buffer_and_image_barriers_of_one_batch_share_a_run(void) {
         CHECK(runs_between(program, first_hi, second_lo) == 1);
 
         usize between = 0;
-        for (usize i = first_hi + 1; i < second_lo; ++i) {
+        for (usize i = first_hi + 1; i < second_lo; i++) {
             between += gir_program_get(program, program->instructions[i])->kind == GIR_IR_BARRIER;
         }
 
@@ -1489,7 +1489,7 @@ test_host_callback_passes_keep_their_relative_order(void) {
     GirValueId previous = GIR_INVALID_VALUE;
     GirValueId chain_end = GIR_INVALID_VALUE;
     GirValueId other_end = GIR_INVALID_VALUE;
-    for (usize i = 0; i < 4; ++i) {
+    for (usize i = 0; i < 4; i++) {
         const GirValueId target = transient_image(module);
         const GirResourceAccess first[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
         const GirResourceAccess next[] = {
@@ -1518,7 +1518,7 @@ test_host_callback_passes_keep_their_relative_order(void) {
     const GirValueId roots[] = {chain_end, other_end};
     GirProgram *program = compile_all(module, 2, roots);
     if (program) {
-        for (usize i = 1; i < 4; ++i) {
+        for (usize i = 1; i < 4; i++) {
             CHECK(position_of(program, begins[i - 1]) < position_of(program, begins[i]));
         }
 
@@ -1583,7 +1583,7 @@ test_a_per_mip_chain_keeps_its_order(void) {
     const GirValueId pyramid = gir_transient_image(module, &info);
     GirValueId begins[3];
     GirValueId current = pyramid;
-    for (u32 level = 1; level < 4; ++level) {
+    for (u32 level = 1; level < 4; level++) {
         const GirResourceAccess attachments[] = {
             {gir_mip(module, current, level - 1), GIR_ACCESS_COMPUTE_SAMPLED},
             {gir_mip(module, current, level), GIR_ACCESS_COMPUTE_WRITE},
@@ -1605,7 +1605,7 @@ test_a_per_mip_chain_keeps_its_order(void) {
     );
     GirProgram *program = compile(module, exported);
     if (program) {
-        for (usize i = 1; i < 3; ++i) {
+        for (usize i = 1; i < 3; i++) {
             const usize previous = position_of(program, begins[i - 1]);
             const usize next = position_of(program, begins[i]);
             CHECK(previous < next);
@@ -1653,7 +1653,7 @@ test_barriers_on_an_acquired_image_follow_the_acquire(void) {
         const Barriers on_image = barriers_of(program, image);
         CHECK(defined_at != ~(usize)0);
         CHECK(on_image.len >= 1);
-        for (usize i = 0; i < on_image.len; ++i) {
+        for (usize i = 0; i < on_image.len; i++) {
             CHECK(position_of(program, on_image.ids[i]) > defined_at);
         }
 
@@ -1720,7 +1720,7 @@ is_same_ir(const GirIR *a, const GirIR *b) {
             return false;
         }
 
-        for (u32 i = 0; i < a->phi.incoming_len; ++i) {
+        for (u32 i = 0; i < a->phi.incoming_len; i++) {
             if (a->phi.incoming[i].value != b->phi.incoming[i].value ||
                 a->phi.incoming[i].label != b->phi.incoming[i].label) {
                 return false;
@@ -1737,14 +1737,14 @@ is_same_ir(const GirIR *a, const GirIR *b) {
             return false;
         }
 
-        for (u32 i = 0; i < x->attachments_len; ++i) {
+        for (u32 i = 0; i < x->attachments_len; i++) {
             if (x->attachments[i].resource != y->attachments[i].resource ||
                 x->attachments[i].access != y->attachments[i].access) {
                 return false;
             }
         }
 
-        for (u32 i = 0; i < x->clears_len; ++i) {
+        for (u32 i = 0; i < x->clears_len; i++) {
             if (x->clears[i].attachment != y->clears[i].attachment ||
                 x->clears[i].color != y->clears[i].color) {
                 return false;
@@ -1758,7 +1758,7 @@ is_same_ir(const GirIR *a, const GirIR *b) {
             return false;
         }
 
-        for (u32 i = 0; i < a->array.elements_len; ++i) {
+        for (u32 i = 0; i < a->array.elements_len; i++) {
             if (a->array.elements[i] != b->array.elements[i]) {
                 return false;
             }
@@ -1802,7 +1802,7 @@ is_same_program(const GirProgram *a, const GirProgram *b) {
         return false;
     }
 
-    for (usize i = 0; i < a->instructions_len; ++i) {
+    for (usize i = 0; i < a->instructions_len; i++) {
         if (a->instructions[i] != b->instructions[i] || !is_same_ir(
                                                             gir_program_get(a, a->instructions[i]),
                                                             gir_program_get(b, b->instructions[i])
@@ -1832,13 +1832,13 @@ test_compile_leaves_the_module_untouched(void) {
     memcpy(incoming, gir_module_get(module, built.merged)->phi.incoming, 2 * sizeof *incoming);
     u32 renderings = 0;
     GirAttachment attachments[2];
-    for (u32 i = 0; i < len; ++i) {
+    for (u32 i = 0; i < len; i++) {
         if (snapshot[i].kind == GIR_IR_BEGIN_RENDERING && renderings < 2) {
             attachments[renderings++] = snapshot[i].begin_rendering.attachments[0];
         }
     }
 
-    for (u32 pass = 0; pass < 2; ++pass) {
+    for (u32 pass = 0; pass < 2; pass++) {
         GirProgram *program = compile_all(module, pass == 0 ? 1 : 2, roots);
         if (program) {
             CHECK(program->ir->instructions.len > len);
@@ -1860,12 +1860,12 @@ test_compile_leaves_the_module_untouched(void) {
             ) == 0
         );
         u32 seen = 0;
-        for (u32 i = 0; i < len; ++i) {
+        for (u32 i = 0; i < len; i++) {
             const GirIR *ir = gir_module_get(module, i);
             if (ir->kind == GIR_IR_BEGIN_RENDERING && seen < renderings) {
                 CHECK(ir->begin_rendering.clears_len == 0);
                 CHECK(ir->begin_rendering.attachments[0].resource == attachments[seen].resource);
-                ++seen;
+                seen++;
             }
 
             CHECK(ir->kind != GIR_IR_BARRIER && ir->kind != GIR_IR_QUEUE_SYNC);
@@ -1883,7 +1883,7 @@ test_compiling_twice_gives_the_same_program(void) {
     const Built built = build_module(module);
     const GirValueId roots[] = {built.merged, built.copied};
 
-    for (u32 count = 1; count <= 2; ++count) {
+    for (u32 count = 1; count <= 2; count++) {
         GirProgram *first = compile_all(module, count, roots);
         GirProgram *second = compile_all(module, count, roots);
         if (first && second) {

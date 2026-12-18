@@ -62,7 +62,7 @@ gir_compile_visit(GirCompileWalk *walk, GirValueId root) {
             !gir_compile_next_after(walk, frame, &operand)) {
             walk->state[frame->id] = GIR_COMPILE_DONE;
             walk->order[walk->order_len++] = frame->id;
-            --depth;
+            depth--;
             continue;
         }
 
@@ -83,19 +83,19 @@ static GIR_BOOL
 gir_compile_roots(
     GirCompileWalk *walk, usize roots_len, const GirValueId *roots, const GirValueArray *kept
 ) {
-    for (usize i = 0; i < roots_len; ++i) {
+    for (usize i = 0; i < roots_len; i++) {
         if (!gir_compile_visit(walk, roots[i])) {
             return false;
         }
     }
 
-    for (u32 i = 0; i < kept->len; ++i) {
+    for (u32 i = 0; i < kept->len; i++) {
         if (!gir_compile_visit(walk, kept->data[i])) {
             return false;
         }
     }
 
-    for (usize i = 0; i < walk->instructions_len; ++i) {
+    for (usize i = 0; i < walk->instructions_len; i++) {
         const GirIR *ir = &walk->instructions[i];
 
         GirValueId root;
@@ -128,7 +128,7 @@ gir_compile_order_exports(Arena *arena, GirCompileWalk *walk) {
     // a module builds one pass at a time, so a pass is a contiguous span ending at its end
     GirValueId *unit = push_array_no_zero(arena, GirValueId, GIR_MAX(len, 1));
     GirValueId end = GIR_INVALID_VALUE;
-    for (usize i = len; i > 0; --i) {
+    for (usize i = len; i > 0; i--) {
         const GirIR *ir = &instructions[i - 1];
         if (gir_ir_closes_region(ir)) {
             end = (GirValueId)(i - 1);
@@ -143,7 +143,7 @@ gir_compile_order_exports(Arena *arena, GirCompileWalk *walk) {
     u8 *is_alias = push_array(arena, u8, GIR_MAX(len, 1));
     GirValueArray *after = push_array(arena, GirValueArray, GIR_MAX(len, 1));
     GIR_BOOL has_after = false;
-    for (usize x = 0; x < len; ++x) {
+    for (usize x = 0; x < len; x++) {
         const GirIR *exported = &instructions[x];
         if (walk->state[x] != GIR_COMPILE_DONE || exported->kind != GIR_IR_EXPORT) {
             continue;
@@ -152,14 +152,14 @@ gir_compile_order_exports(Arena *arena, GirCompileWalk *walk) {
         // views come after what they view, so one pass in order finds views of views
         memset(is_alias, 0, len);
         is_alias[exported->export.resource] = 1;
-        for (usize i = exported->export.resource + 1; i < len; ++i) {
+        for (usize i = exported->export.resource + 1; i < len; i++) {
             const GirIR *ir = &instructions[i];
             if (ir->kind == GIR_IR_VIEW && is_alias[ir->view.image]) {
                 is_alias[i] = 1;
             }
         }
 
-        for (usize i = 0; i < len; ++i) {
+        for (usize i = 0; i < len; i++) {
             const GirIR *ir = &instructions[i];
             if (i == x || walk->state[i] != GIR_COMPILE_DONE || is_alias[i] ||
                 ir->kind == GIR_IR_EXPORT) {
@@ -175,7 +175,7 @@ gir_compile_order_exports(Arena *arena, GirCompileWalk *walk) {
 
             GirValueArray *list = &after[x];
             GIR_BOOL is_listed = false;
-            for (u32 j = 0; is_use && j < list->len && !is_listed; ++j) {
+            for (u32 j = 0; is_use && j < list->len && !is_listed; j++) {
                 is_listed = list->data[j] == unit[i];
             }
 
@@ -241,7 +241,7 @@ struct GirLayoutSpan {
 static usize
 gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *instructions) {
     usize markers_len = 0;
-    for (usize i = 0; i < walk->instructions_len; ++i) {
+    for (usize i = 0; i < walk->instructions_len; i++) {
         markers_len += gir_compile_is_block_marker(walk->instructions[i].kind);
     }
 
@@ -249,14 +249,14 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *
     GirLayoutSpan *spans = push_array(arena, GirLayoutSpan, spans_len);
     usize *span_of = push_array_no_zero(arena, usize, walk->instructions_len);
     usize span = 1;
-    for (usize i = 0; i < walk->instructions_len; ++i) {
+    for (usize i = 0; i < walk->instructions_len; i++) {
         span_of[i] = span;
         if (gir_compile_is_block_marker(walk->instructions[i].kind)) {
             spans[span++].marker = (GirValueId)i;
         }
     }
 
-    for (usize i = 0; i < walk->order_len; ++i) {
+    for (usize i = 0; i < walk->order_len; i++) {
         const GirValueId id = walk->order[i];
         const GirIR *ir = &walk->instructions[id];
         if (gir_compile_is_block_marker(ir->kind)) {
@@ -267,11 +267,11 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *
             span_of[id] = 0;
         }
 
-        ++spans[span_of[id]].count;
+        spans[span_of[id]].count++;
     }
 
     usize length = spans[0].count;
-    for (usize i = 1; i < spans_len; ++i) {
+    for (usize i = 1; i < spans_len; i++) {
         const GIR_BOOL has_marker = i <= markers_len;
         spans[i].next = length;
         length += spans[i].count;
@@ -280,7 +280,7 @@ gir_compile_layout_blocks(Arena *arena, const GirCompileWalk *walk, GirValueId *
         }
     }
 
-    for (usize i = 0; i < walk->order_len; ++i) {
+    for (usize i = 0; i < walk->order_len; i++) {
         const GirValueId id = walk->order[i];
         if (!gir_compile_is_block_marker(walk->instructions[id].kind)) {
             instructions[spans[span_of[id]].next++] = id;
@@ -313,7 +313,7 @@ gir_compile_targets_exist(const GirProgram *program, const GirIR *ir) {
     case GIR_IR_SELECTION_MERGE:
         return gir_program_label_index(program, ir->selection_merge.merge, GIR_NULLPTR);
     case GIR_IR_PHI: {
-        for (u32 i = 0; i < ir->phi.incoming_len; ++i) {
+        for (u32 i = 0; i < ir->phi.incoming_len; i++) {
             const GirLabelId label = ir->phi.incoming[i].label;
             if (label != GIR_ENTRY_LABEL && !gir_program_label_index(program, label, GIR_NULLPTR)) {
                 return false;
@@ -330,7 +330,7 @@ gir_compile_targets_exist(const GirProgram *program, const GirIR *ir) {
 
 static GIR_BOOL
 gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirIR *ir = &instructions[program->instructions[i]];
         if (ir->kind != GIR_IR_LABEL) {
             continue;
@@ -343,7 +343,7 @@ gir_compile_resolve_labels(GirProgram *program, const GirIR *instructions) {
         gir_map_set(program->arena, &program->labels, ir->label.label, i);
     }
 
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (!gir_compile_targets_exist(program, &instructions[program->instructions[i]])) {
             return false;
         }
@@ -478,7 +478,7 @@ gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorTy
 static GirVariableDecl *
 gir_program_variable(GirProgram *program, GirValueId variable, GirVariableTag tag) {
     GirVariableArray *variables = &program->ir->variables;
-    for (u32 i = 0; i < variables->len; ++i) {
+    for (u32 i = 0; i < variables->len; i++) {
         GirVariableDecl *decl = &variables->data[i];
         if (decl->id == variable) {
             return decl->kind.tag == tag ? decl : GIR_NULLPTR;

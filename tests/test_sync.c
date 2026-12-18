@@ -83,7 +83,7 @@ compile(GirModule *module, GirValueId root) {
 
 static usize
 position_of(const GirProgram *program, GirValueId id) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (program->instructions[i] == id) {
             return i;
         }
@@ -94,7 +94,7 @@ position_of(const GirProgram *program, GirValueId id) {
 
 static GirValueId
 first_of(const GirProgram *program, GirIRKind kind) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         if (gir_program_get(program, program->instructions[i])->kind == kind) {
             return program->instructions[i];
         }
@@ -113,7 +113,7 @@ struct Barriers {
 static Barriers
 barriers_of(const GirProgram *program, GirValueId resource) {
     Barriers found = {0};
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR *ir = gir_program_get(program, id);
         if (ir->kind != GIR_IR_BARRIER) {
@@ -637,7 +637,7 @@ test_unknown_buffer_root_starts_at_host_write(void) {
 
         GirValueId without_constructs[MAX_BARRIERS];
         usize without_constructs_len = 0;
-        for (usize i = 0; i < program->instructions_len; ++i) {
+        for (usize i = 0; i < program->instructions_len; i++) {
             const GirValueId id = program->instructions[i];
             if (gir_program_get(program, id)->kind != GIR_IR_CONSTRUCT_BUFFER) {
                 without_constructs[without_constructs_len++] = id;
@@ -882,7 +882,7 @@ test_vertex_index_and_indirect_buffers(void) {
         CHECK(all.len == 2);
         CHECK(begin_at >= 2);
         if (all.len == 2 && begin_at >= 2) {
-            for (usize i = 0; i < 2; ++i) {
+            for (usize i = 0; i < 2; i++) {
                 CHECK(program->instructions[begin_at - 2 + i] == all.ids[i]);
             }
 
@@ -932,7 +932,7 @@ test_indirect_dispatch_reads_before_the_pass(void) {
 
 static void
 test_load_clear_discards_the_old_contents(void) {
-    for (u32 is_load_clear = 0; is_load_clear <= 1; ++is_load_clear) {
+    for (u32 is_load_clear = 0; is_load_clear <= 1; is_load_clear++) {
         GirModule *module = gir_module_new();
         const GirValueId target = transient_image(module, 2);
         const GirValueId written = clear(module, gir_mip(module, target, 0));
@@ -946,7 +946,7 @@ test_load_clear_discards_the_old_contents(void) {
         if (is_load_clear) {
             GirAttachmentClear *clears = push_array(module->arena, GirAttachmentClear, 1);
             clears[0] = (GirAttachmentClear){.attachment = target, .color = GIR_INVALID_VALUE};
-            for (u32 i = 0; i < module->instructions.len; ++i) {
+            for (u32 i = 0; i < module->instructions.len; i++) {
                 GirIR *ir = &module->instructions.data[i];
                 if (ir->kind == GIR_IR_BEGIN_RENDERING) {
                     ir->begin_rendering.clears = clears;
@@ -1047,7 +1047,7 @@ test_barriers_sit_in_the_block_of_their_instruction(void) {
 
 static GirValueId
 branch_in_block(const GirProgram *program, GirLabelId block) {
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         if (gir_program_get(program, id)->kind == GIR_IR_BRANCH &&
             gir_module_block_of(program->ir, id) == block) {

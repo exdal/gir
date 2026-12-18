@@ -157,7 +157,7 @@ gir_sync_difference(GirDomainFlag domains, GirDomainFlag removed) {
 static GirDomainFlag
 gir_sync_sharers_of(const GirAccess *shared) {
     GirDomainFlag result = GIR_DOMAIN_NONE;
-    for (u32 i = 0; i < GIR_SYNC_QUEUES; ++i) {
+    for (u32 i = 0; i < GIR_SYNC_QUEUES; i++) {
         if (shared[i] != GIR_ACCESS_EMPTY) {
             result |= gir_sync_queues[i];
         }
@@ -253,8 +253,8 @@ gir_sync_merge_segments(GirImageSegmentArray *segments) {
     GIR_BOOL is_merged = true;
     while (is_merged) {
         is_merged = false;
-        for (u32 i = 0; i < segments->len && !is_merged; ++i) {
-            for (u32 j = i + 1; j < segments->len && !is_merged; ++j) {
+        for (u32 i = 0; i < segments->len && !is_merged; i++) {
+            for (u32 j = i + 1; j < segments->len && !is_merged; j++) {
                 GirImageSegment *first = &segments->data[i];
                 const GirImageSegment *second = &segments->data[j];
                 if (!gir_sync_is_same_state(&first->state, &second->state)) {
@@ -296,7 +296,7 @@ gir_sync_merge_segments(GirImageSegmentArray *segments) {
                     &segments->data[j + 1],
                     (usize)(segments->len - j - 1) * sizeof *segments->data
                 );
-                --segments->len;
+                segments->len--;
                 is_merged = true;
             }
         }
@@ -330,22 +330,22 @@ gir_sync_open_at(GirSyncState *sync, usize at) {
 static void
 gir_sync_place(GirSyncState *sync, GirValueId id) {
     gir_sync_insert_order(sync, sync->insert_at, &id, 1);
-    ++sync->insert_at;
+    sync->insert_at++;
 }
 
 static void
 gir_sync_place_release(GirSyncState *sync, GirValueId id) {
     gir_sync_insert_order(sync, sync->release_at, &id, 1);
-    ++sync->release_at;
-    ++sync->sync_at;
-    ++sync->insert_at;
+    sync->release_at++;
+    sync->sync_at++;
+    sync->insert_at++;
 }
 
 static void
 gir_sync_place_sync(GirSyncState *sync, GirValueId id) {
     gir_sync_insert_order(sync, sync->sync_at, &id, 1);
-    ++sync->sync_at;
-    ++sync->insert_at;
+    sync->sync_at++;
+    sync->insert_at++;
 }
 
 static GirValueId
@@ -451,7 +451,7 @@ gir_sync_is_exclusive(const GirSyncState *sync, GirValueId root) {
         return true;
     }
 
-    for (u32 i = 0; i < sync->module->variables.len; ++i) {
+    for (u32 i = 0; i < sync->module->variables.len; i++) {
         if (sync->module->variables.data[i].resource == root) {
             return true;
         }
@@ -537,7 +537,7 @@ gir_sync_domain_text(GirDomainFlag domains) {
 
     GirDomainText text = {0};
     usize len = 0;
-    for (usize i = 0; i < sizeof names / sizeof names[0]; ++i) {
+    for (usize i = 0; i < sizeof names / sizeof names[0]; i++) {
         if ((domains & names[i].domain) != 0) {
             len += (usize)snprintf(
                 text.data + len,
@@ -568,7 +568,7 @@ gir_sync_is_shareable(const GirSyncState *sync, GirValueId root, GirDomainFlag o
 
 static void
 gir_sync_mark_concurrent(GirSyncState *sync, GirValueId root) {
-    for (u32 i = 0; i < sync->concurrent.len; ++i) {
+    for (u32 i = 0; i < sync->concurrent.len; i++) {
         if (sync->concurrent.data[i] == root) {
             return;
         }
@@ -759,12 +759,12 @@ gir_sync_settle(GirSyncState *sync, GirValueId selection) {
 
     GirDomainFlag pending[GIR_SYNC_QUEUES] = {0};
     const GirValueArray *roots = &sync->construct_roots.data[*found];
-    for (u32 i = 0; i < roots->len; ++i) {
+    for (u32 i = 0; i < roots->len; i++) {
         const GirValueId root = roots->data[i];
         const u64 *image = gir_map_get(&sync->image_index, root);
         if (image && *image < sync->images.len) {
             GirImageSegmentArray *segments = &sync->images.data[*image];
-            for (u32 j = 0; j < segments->len; ++j) {
+            for (u32 j = 0; j < segments->len; j++) {
                 GirImageState *state = &segments->data[j].state;
                 gir_sync_take_readers(state->owner, state->shared, pending);
             }
@@ -778,7 +778,7 @@ gir_sync_settle(GirSyncState *sync, GirValueId selection) {
     }
 
     const GirDomainFlag queue = sync->queue;
-    for (u32 i = 0; i < GIR_SYNC_QUEUES; ++i) {
+    for (u32 i = 0; i < GIR_SYNC_QUEUES; i++) {
         if (pending[i] == GIR_DOMAIN_NONE) {
             continue;
         }
@@ -895,11 +895,11 @@ gir_sync_transition(
     GirImageSegmentArray *segments = gir_sync_segments_of(sync, root);
 
     GirImageSegmentArray pieces = {0};
-    for (u32 i = 0; i < segments->len; ++i) {
+    for (u32 i = 0; i < segments->len; i++) {
         gir_sync_split(sync->arena, &pieces, &segments->data[i], range);
     }
 
-    for (u32 i = 0; i < pieces.len; ++i) {
+    for (u32 i = 0; i < pieces.len; i++) {
         GirImageSegment *piece = &pieces.data[i];
         if (!gir_subresource_contains(range, piece->range)) {
             continue;
@@ -977,11 +977,11 @@ gir_sync_discard(GirSyncState *sync, GirValueId resource) {
     GirImageSegmentArray *segments = gir_sync_segments_of(sync, root);
 
     GirImageSegmentArray pieces = {0};
-    for (u32 i = 0; i < segments->len; ++i) {
+    for (u32 i = 0; i < segments->len; i++) {
         gir_sync_split(sync->arena, &pieces, &segments->data[i], range);
     }
 
-    for (u32 i = 0; i < pieces.len; ++i) {
+    for (u32 i = 0; i < pieces.len; i++) {
         if (gir_subresource_contains(range, pieces.data[i].range)) {
             pieces.data[i].state.is_undefined = true;
         }
@@ -999,7 +999,7 @@ gir_sync_merge_use(
     const GirModule *module = sync->module;
     const GirValueId root = gir_module_resource_root(module, resource);
     const GirSubresource range = gir_module_resource_range(module, resource);
-    for (u32 i = 0; i < uses->len; ++i) {
+    for (u32 i = 0; i < uses->len; i++) {
         GirSyncUse *use = &uses->data[i];
         const GIR_BOOL is_same_root = gir_module_resource_root(module, use->resource) == root;
         const GirSubresource used = gir_module_resource_range(module, use->resource);
@@ -1022,7 +1022,7 @@ gir_sync_merge_elements(
 ) {
     GirValueArray elements = {0};
     gir_module_resource_elements(sync->module, resource, &elements);
-    for (u32 i = 0; i < elements.len; ++i) {
+    for (u32 i = 0; i < elements.len; i++) {
         gir_sync_merge_use(sync, uses, elements.data[i], access, false);
     }
 }
@@ -1034,7 +1034,7 @@ gir_sync_collect_region(
 ) {
     const GirProgram *program = sync->program;
     const GirModule *module = sync->module;
-    for (usize i = begin + 1; i < program->instructions_len; ++i) {
+    for (usize i = begin + 1; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR *ir = &module->instructions.data[id];
         if (gir_ir_closes_region(ir)) {
@@ -1111,7 +1111,7 @@ gir_sync_open_region(GirSyncState *sync, usize index, const GirIR *ir) {
     const u32 declared_len =
         is_rendering ? ir->begin_rendering.attachments_len : ir->begin_compute.attachments_len;
     if (is_rendering) {
-        for (u32 i = 0; i < ir->begin_rendering.clears_len; ++i) {
+        for (u32 i = 0; i < ir->begin_rendering.clears_len; i++) {
             gir_sync_discard(sync, ir->begin_rendering.clears[i].attachment);
         }
     }
@@ -1122,11 +1122,11 @@ gir_sync_open_region(GirSyncState *sync, usize index, const GirIR *ir) {
     GirSyncUseArray region_buffers = {0};
     GirSyncUseArray declared_buffers = {0};
     gir_sync_collect_region(sync, index, &image_uses, &region_buffers);
-    for (u32 i = 0; i < declared_len; ++i) {
+    for (u32 i = 0; i < declared_len; i++) {
         const GirAccess access = gir_module_resolve_access(module, declared[i].access);
         GirValueArray elements = {0};
         gir_module_resource_elements(sync->module, declared[i].resource, &elements);
-        for (u32 j = 0; j < elements.len; ++j) {
+        for (u32 j = 0; j < elements.len; j++) {
             const GirValueId element = elements.data[j];
             if (gir_module_is_buffer(module, element)) {
                 const GirValueId root = gir_module_resource_root(module, element);
@@ -1141,7 +1141,7 @@ gir_sync_open_region(GirSyncState *sync, usize index, const GirIR *ir) {
         }
     }
 
-    for (u32 i = 0; i < image_uses.len; ++i) {
+    for (u32 i = 0; i < image_uses.len; i++) {
         gir_sync_transition(
             sync,
             image_uses.data[i].resource,
@@ -1150,7 +1150,7 @@ gir_sync_open_region(GirSyncState *sync, usize index, const GirIR *ir) {
         );
     }
 
-    for (u32 i = 0; i < declared_buffers.len; ++i) {
+    for (u32 i = 0; i < declared_buffers.len; i++) {
         gir_sync_buffer_barrier(
             sync,
             declared_buffers.data[i].resource,
@@ -1158,7 +1158,7 @@ gir_sync_open_region(GirSyncState *sync, usize index, const GirIR *ir) {
         );
     }
 
-    for (u32 i = 0; i < region_buffers.len; ++i) {
+    for (u32 i = 0; i < region_buffers.len; i++) {
         gir_sync_buffer_barrier(
             sync,
             region_buffers.data[i].resource,
@@ -1190,7 +1190,7 @@ static GirImageTable
 gir_sync_copy_images(GirSyncState *sync, const GirImageTable *table) {
     GirImageTable copy = {0};
     gir_array_copy(sync->arena, &copy, table);
-    for (u32 i = 0; i < copy.len; ++i) {
+    for (u32 i = 0; i < copy.len; i++) {
         gir_array_copy(sync->arena, &copy.data[i], &table->data[i]);
     }
 
@@ -1219,7 +1219,7 @@ static GirValueArray
 gir_sync_live_order(GirSyncState *sync, const GirValueArray *roots, GirLabelId merge) {
     const u64 *count = gir_map_get(&sync->live_counts, merge);
     GirValueArray order = {0};
-    for (u32 i = 0; i < roots->len; ++i) {
+    for (u32 i = 0; i < roots->len; i++) {
         const u64 *position = gir_map_get(&sync->live_positions, roots->data[i]);
         if (!count || !position || *position >= *count) {
             continue;
@@ -1229,7 +1229,7 @@ gir_sync_live_order(GirSyncState *sync, const GirValueArray *roots, GirLabelId m
         gir_array_push(sync->arena, &order, i);
         while (at > 0 && roots->data[order.data[at - 1]] > roots->data[i]) {
             order.data[at] = order.data[at - 1];
-            --at;
+            at--;
         }
 
         order.data[at] = i;
@@ -1243,21 +1243,21 @@ static void
 gir_sync_fill_undefined(
     GirSyncState *sync, GirImageSegmentArray *target, GirSyncArmArray *arms, u32 index
 ) {
-    for (u32 n = 1; n < arms->len; ++n) {
+    for (u32 n = 1; n < arms->len; n++) {
         const GirImageSegmentArray *written =
             gir_sync_table_segments(sync, &arms->data[n].state.images, index);
-        for (u32 i = 0; i < written->len; ++i) {
+        for (u32 i = 0; i < written->len; i++) {
             const GirImageSegment *segment = &written->data[i];
             if (segment->state.is_undefined) {
                 continue;
             }
 
             GirImageSegmentArray pieces = {0};
-            for (u32 j = 0; j < target->len; ++j) {
+            for (u32 j = 0; j < target->len; j++) {
                 gir_sync_split(sync->arena, &pieces, &target->data[j], segment->range);
             }
 
-            for (u32 j = 0; j < pieces.len; ++j) {
+            for (u32 j = 0; j < pieces.len; j++) {
                 const GIR_BOOL is_inside =
                     gir_subresource_contains(segment->range, pieces.data[j].range);
                 if (is_inside && pieces.data[j].state.is_undefined) {
@@ -1302,9 +1302,9 @@ gir_sync_patch_image(
     const GirValueId root = sync->image_roots.data[index];
     GirImageSegmentArray *targets = gir_sync_table_segments(sync, &target->images, index);
     const GirImageSegmentArray *held = gir_sync_table_segments(sync, &arm->state.images, index);
-    for (u32 i = 0; i < targets->len; ++i) {
+    for (u32 i = 0; i < targets->len; i++) {
         GirImageSegment *joined = &targets->data[i];
-        for (u32 j = 0; j < held->len; ++j) {
+        for (u32 j = 0; j < held->len; j++) {
             const GirImageSegment *current = &held->data[j];
             if (!gir_subresource_overlaps(current->range, joined->range)) {
                 continue;
@@ -1383,14 +1383,14 @@ static void
 gir_sync_forget_arm_openers(
     GirSyncState *sync, GirSyncConstruct *construct, GirSyncSnapshot *joined
 ) {
-    for (u32 i = 0; i < sync->image_roots.len; ++i) {
+    for (u32 i = 0; i < sync->image_roots.len; i++) {
         GirImageSegmentArray *segments = gir_sync_table_segments(sync, &joined->images, i);
         const GirImageSegmentArray *entry =
             gir_sync_table_segments(sync, &construct->entry.images, i);
-        for (u32 j = 0; j < segments->len; ++j) {
+        for (u32 j = 0; j < segments->len; j++) {
             GirImageSegment *segment = &segments->data[j];
             GIR_BOOL is_from_entry = false;
-            for (u32 k = 0; k < entry->len && !is_from_entry; ++k) {
+            for (u32 k = 0; k < entry->len && !is_from_entry; k++) {
                 is_from_entry = gir_subresource_equal(entry->data[k].range, segment->range) &&
                                 entry->data[k].state.opened_by == segment->state.opened_by;
             }
@@ -1401,7 +1401,7 @@ gir_sync_forget_arm_openers(
         }
     }
 
-    for (u32 i = 0; i < sync->buffer_roots.len; ++i) {
+    for (u32 i = 0; i < sync->buffer_roots.len; i++) {
         GirBufferState *state = gir_sync_table_buffer(sync, &joined->buffers, i);
         const GirBufferState *entry = gir_sync_table_buffer(sync, &construct->entry.buffers, i);
         if (entry->opened_by != state->opened_by) {
@@ -1426,7 +1426,7 @@ gir_sync_take_owners(GirImageSegment *segment, const GirImageSegmentArray *held)
         return;
     }
 
-    for (u32 i = 0; i < held->len; ++i) {
+    for (u32 i = 0; i < held->len; i++) {
         if (gir_subresource_overlaps(held->data[i].range, segment->range)) {
             segment->state.owner |= held->data[i].state.owner;
         }
@@ -1440,13 +1440,13 @@ gir_sync_merge_owners(
     GirSyncState *sync, const GirSyncConstruct *construct, GirSyncSnapshot *joined,
     GIR_BOOL is_join_from_arm
 ) {
-    for (u32 i = 0; i < joined->images.len; ++i) {
+    for (u32 i = 0; i < joined->images.len; i++) {
         const GirValueId root = sync->image_roots.data[i];
         const GirImageTable *entry = &construct->entry.images;
         GirImageSegmentArray *segments = &joined->images.data[i];
-        for (u32 j = 0; j < segments->len; ++j) {
+        for (u32 j = 0; j < segments->len; j++) {
             GirImageSegment *segment = &segments->data[j];
-            for (u32 n = 0; n < construct->arms.len; ++n) {
+            for (u32 n = 0; n < construct->arms.len; n++) {
                 const GirImageTable *arm = &construct->arms.data[n].state.images;
                 gir_sync_take_owners(segment, gir_sync_held_segments(arm, entry, i));
             }
@@ -1476,9 +1476,9 @@ gir_sync_merge_owners(
         }
     }
 
-    for (u32 i = 0; i < joined->buffers.len; ++i) {
+    for (u32 i = 0; i < joined->buffers.len; i++) {
         GirBufferState *state = &joined->buffers.data[i];
-        for (u32 n = 0; n < construct->arms.len; ++n) {
+        for (u32 n = 0; n < construct->arms.len; n++) {
             const GirBufferTable *arm = &construct->arms.data[n].state.buffers;
             const GirBufferTable *entry = &construct->entry.buffers;
             if (i < arm->len) {
@@ -1507,7 +1507,7 @@ gir_sync_join(GirSyncState *sync, GirSyncConstruct *construct) {
         is_join_from_arm ? &construct->arms.data[0].state : &construct->entry
     );
     if (is_join_from_arm) {
-        for (u32 i = 0; i < sync->image_roots.len; ++i) {
+        for (u32 i = 0; i < sync->image_roots.len; i++) {
             GirImageSegmentArray *segments = gir_sync_table_segments(sync, &target.images, i);
             gir_sync_fill_undefined(sync, segments, &construct->arms, i);
         }
@@ -1515,14 +1515,14 @@ gir_sync_join(GirSyncState *sync, GirSyncConstruct *construct) {
 
     const GirValueArray images = gir_sync_live_order(sync, &sync->image_roots, construct->merge);
     const GirValueArray buffers = gir_sync_live_order(sync, &sync->buffer_roots, construct->merge);
-    for (u32 n = construct->arms.len; n > 0; --n) {
+    for (u32 n = construct->arms.len; n > 0; n--) {
         GirSyncArm *arm = &construct->arms.data[n - 1];
         GirValueArray patches = {0};
-        for (u32 i = 0; i < images.len; ++i) {
+        for (u32 i = 0; i < images.len; i++) {
             gir_sync_patch_image(sync, arm, &target, images.data[i], &patches);
         }
 
-        for (u32 i = 0; i < buffers.len; ++i) {
+        for (u32 i = 0; i < buffers.len; i++) {
             gir_sync_patch_buffer(sync, arm, &target, buffers.data[i], &patches);
         }
 
@@ -1538,14 +1538,14 @@ gir_sync_join(GirSyncState *sync, GirSyncConstruct *construct) {
 // a barrier in an earlier block does not cover every way into the next one
 static void
 gir_sync_forget_openers(GirSyncState *sync) {
-    for (u32 i = 0; i < sync->images.len; ++i) {
+    for (u32 i = 0; i < sync->images.len; i++) {
         GirImageSegmentArray *segments = &sync->images.data[i];
-        for (u32 j = 0; j < segments->len; ++j) {
+        for (u32 j = 0; j < segments->len; j++) {
             segments->data[j].state.opened_by = GIR_INVALID_VALUE;
         }
     }
 
-    for (u32 i = 0; i < sync->buffers.len; ++i) {
+    for (u32 i = 0; i < sync->buffers.len; i++) {
         sync->buffers.data[i].opened_by = GIR_INVALID_VALUE;
     }
 }
@@ -1587,7 +1587,8 @@ gir_sync_control(GirSyncState *sync, GirValueId id, const GirIR *ir) {
     case GIR_IR_LABEL: {
         const GirLabelId label = ir->label.label;
         if (constructs->len != 0 && constructs->data[constructs->len - 1].merge == label) {
-            GirSyncConstruct construct = constructs->data[--constructs->len];
+            constructs->len--;
+            GirSyncConstruct construct = constructs->data[constructs->len];
             gir_sync_join(sync, &construct);
             break;
         }
@@ -1604,7 +1605,7 @@ gir_sync_control(GirSyncState *sync, GirValueId id, const GirIR *ir) {
 static void
 gir_sync_count_predecessors(GirSyncState *sync) {
     const GirProgram *program = sync->program;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirIR *ir = &sync->module->instructions.data[program->instructions[i]];
         GirLabelId targets[2] = {GIR_INVALID_LABEL, GIR_INVALID_LABEL};
         if (ir->kind == GIR_IR_BRANCH) {
@@ -1614,7 +1615,7 @@ gir_sync_count_predecessors(GirSyncState *sync) {
             targets[1] = ir->branch_conditional.false_label;
         }
 
-        for (u32 j = 0; j < 2; ++j) {
+        for (u32 j = 0; j < 2; j++) {
             if (targets[j] == GIR_INVALID_LABEL) {
                 continue;
             }
@@ -1630,7 +1631,7 @@ static void
 gir_sync_collect_live(GirSyncState *sync) {
     const GirProgram *program = sync->program;
     GirModule *module = sync->module;
-    for (usize i = program->instructions_len; i > 0; --i) {
+    for (usize i = program->instructions_len; i > 0; i--) {
         const GirIR *ir = &module->instructions.data[program->instructions[i - 1]];
         if (ir->kind == GIR_IR_LABEL) {
             gir_map_set(sync->arena, &sync->live_counts, ir->label.label, sync->live_roots.len);
@@ -1641,7 +1642,7 @@ gir_sync_collect_live(GirSyncState *sync) {
         while (gir_ir_next_resource_effect(ir, &cursor, &effect)) {
             GirValueArray elements = {0};
             gir_module_resource_elements(module, effect.resource, &elements);
-            for (u32 j = 0; j < elements.len; ++j) {
+            for (u32 j = 0; j < elements.len; j++) {
                 const GirValueId root = gir_module_resource_root(module, elements.data[j]);
                 if (gir_map_get(&sync->live_positions, root)) {
                     continue;
@@ -1666,7 +1667,7 @@ static void
 gir_sync_add_construct_root(
     GirSyncState *sync, GirMap *seen, const GirOpenSelectionArray *open, GirValueId root
 ) {
-    for (u32 i = 0; i < open->len; ++i) {
+    for (u32 i = 0; i < open->len; i++) {
         const u32 index = open->data[i].index;
         const u64 key = ((u64)index << 32) | root;
         if (gir_map_get(seen, key)) {
@@ -1686,7 +1687,7 @@ gir_sync_collect_constructs(GirSyncState *sync) {
     GirMap seen = {0};
     GirOpenSelectionArray open = {0};
     GirValueArray elements = {0};
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR *ir = &module->instructions.data[id];
         if (ir->kind == GIR_IR_SELECTION_MERGE) {
@@ -1703,7 +1704,7 @@ gir_sync_collect_constructs(GirSyncState *sync) {
 
         if (ir->kind == GIR_IR_LABEL && open.len != 0 &&
             open.data[open.len - 1].merge == ir->label.label) {
-            --open.len;
+            open.len--;
             continue;
         }
 
@@ -1716,7 +1717,7 @@ gir_sync_collect_constructs(GirSyncState *sync) {
         while (gir_ir_next_resource_effect(ir, &cursor, &effect)) {
             elements.len = 0;
             gir_module_resource_elements(module, effect.resource, &elements);
-            for (u32 j = 0; j < elements.len; ++j) {
+            for (u32 j = 0; j < elements.len; j++) {
                 const GirValueId root = gir_module_resource_root(module, elements.data[j]);
                 gir_sync_add_construct_root(sync, &seen, &open, root);
             }
@@ -1813,7 +1814,7 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
     } break;
     case GIR_IR_BUILD_ACCELERATION_STRUCTURES: {
         const GirBuildAccelerationStructures *build = &ir->build_acceleration_structures;
-        for (u32 i = 0; i < build->resources_len; ++i) {
+        for (u32 i = 0; i < build->resources_len; i++) {
             const GirAccess access = gir_module_resolve_access(module, build->resources[i].access);
             gir_sync_buffer(sync, build->resources[i].resource, access);
         }
@@ -1865,7 +1866,7 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         GirValueArray elements = {0};
         gir_module_resource_elements(sync->module, ir->export.resource, &elements);
         sync->is_exporting = true;
-        for (u32 i = 0; i < elements.len; ++i) {
+        for (u32 i = 0; i < elements.len; i++) {
             if (gir_module_is_buffer(module, elements.data[i])) {
                 gir_sync_buffer(sync, elements.data[i], access);
             } else {
@@ -1877,14 +1878,14 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
     } break;
     case GIR_IR_RETURN: {
         // imported images rest with the graphics family between runs
-        for (u32 i = 0; i < sync->image_roots.len; ++i) {
+        for (u32 i = 0; i < sync->image_roots.len; i++) {
             const GirValueId root = sync->image_roots.data[i];
             if (!gir_sync_is_exclusive(sync, root)) {
                 continue;
             }
 
             GirImageSegmentArray *segments = gir_sync_table_segments(sync, &sync->images, i);
-            for (u32 j = 0; j < segments->len; ++j) {
+            for (u32 j = 0; j < segments->len; j++) {
                 GirImageSegment *segment = &segments->data[j];
                 const GirDomainFlag others =
                     gir_sync_difference(segment->state.owner, GIR_DOMAIN_GRAPHICS);
@@ -1931,7 +1932,7 @@ gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches) 
 
     GIR_BOOL has_batch = false;
     u64 current_batch = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR ir = module->instructions.data[id];
         sync.is_sharing = sync.constructs.len == 0;
@@ -1962,7 +1963,7 @@ gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches) 
         return false;
     }
 
-    for (u32 i = 0; i < sync.concurrent.len; ++i) {
+    for (u32 i = 0; i < sync.concurrent.len; i++) {
         GirIR *image = &module->instructions.data[sync.concurrent.data[i]];
         GIR_ASSERT(image->kind == GIR_IR_CONSTRUCT_IMAGE);
 

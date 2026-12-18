@@ -25,7 +25,7 @@ static void
 gir_opt_insert(GirValueId *ids, usize *len, usize at, GirValueId id) {
     memmove(&ids[at + 1], &ids[at], (*len - at) * sizeof *ids);
     ids[at] = id;
-    ++*len;
+    (*len)++;
 }
 
 static GirValueId
@@ -36,7 +36,7 @@ gir_opt_first_element(const GirModule *module, GirValueId id) {
     }
 
     const GirArray *array = &gir_module_get(module, root)->array;
-    for (u32 i = 0; i < array->elements_len; ++i) {
+    for (u32 i = 0; i < array->elements_len; i++) {
         const GirValueId element = gir_opt_first_element(module, array->elements[i]);
         if (element != GIR_INVALID_VALUE) {
             return element;
@@ -90,8 +90,8 @@ gir_opt_sizing_attachment(
     const GirModule *module, const GirBeginRendering *pass, GirValueId *sizing
 ) {
     const GirAccess ranges[] = {GIR_ACCESS_COLOR_RW, GIR_ACCESS_DEPTH_STENCIL_RW};
-    for (u32 range = 0; range < 2; ++range) {
-        for (u32 i = 0; i < pass->attachments_len; ++i) {
+    for (u32 range = 0; range < 2; range++) {
+        for (u32 i = 0; i < pass->attachments_len; i++) {
             const GirAttachment *attachment = &pass->attachments[i];
             if ((gir_module_resolve_access(module, attachment->access) & ranges[range]) == 0) {
                 continue;
@@ -152,7 +152,7 @@ gir_opt_pass_covers(
 
 static GIR_BOOL
 gir_opt_is_written_by(const GirModule *module, const GirBeginRendering *pass, GirValueId cleared) {
-    for (u32 i = 0; i < pass->attachments_len; ++i) {
+    for (u32 i = 0; i < pass->attachments_len; i++) {
         const GirAttachment *attachment = &pass->attachments[i];
         if (attachment->resource != cleared) {
             continue;
@@ -179,7 +179,7 @@ gir_opt_is_folded(const GirModule *module, const u8 *state, GirValueId id) {
 static void
 gir_opt_fold_rendering(GirModule *module, const u8 *state, GirBeginRendering *begin) {
     u32 folded_len = 0;
-    for (u32 i = 0; i < begin->attachments_len; ++i) {
+    for (u32 i = 0; i < begin->attachments_len; i++) {
         folded_len += gir_opt_is_folded(module, state, begin->attachments[i].resource);
     }
 
@@ -200,7 +200,7 @@ gir_opt_fold_rendering(GirModule *module, const u8 *state, GirBeginRendering *be
     }
 
     u32 clears_len = begin->clears_len;
-    for (u32 i = 0; i < begin->attachments_len; ++i) {
+    for (u32 i = 0; i < begin->attachments_len; i++) {
         if (!gir_opt_is_folded(module, state, attachments[i].resource)) {
             continue;
         }
@@ -221,7 +221,7 @@ gir_program_fold_clears(GirProgram *program, GirModule *module) {
     Arena *scratch = ARENA_ALLOC();
     u8 *state = push_array(scratch, u8, module->instructions.len);
     GIR_BOOL is_clear_present = false;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR *ir = &module->instructions.data[id];
         if (ir->kind == GIR_IR_CLEAR) {
@@ -238,7 +238,7 @@ gir_program_fold_clears(GirProgram *program, GirModule *module) {
         return;
     }
 
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirIR *ir = &module->instructions.data[program->instructions[i]];
         u32 cursor = 0;
         GirValueId operand;
@@ -272,7 +272,7 @@ gir_program_fold_clears(GirProgram *program, GirModule *module) {
 
     GirValueId *kept = push_array_no_zero(scratch, GirValueId, program->instructions_len);
     usize kept_len = 0;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         if (!gir_opt_is_folded(module, state, id)) {
             kept[kept_len++] = id;
@@ -285,7 +285,7 @@ gir_program_fold_clears(GirProgram *program, GirModule *module) {
         return;
     }
 
-    for (usize i = 0; i < kept_len; ++i) {
+    for (usize i = 0; i < kept_len; i++) {
         GirIR *ir = &module->instructions.data[kept[i]];
         switch (ir->kind) {
         case GIR_IR_BEGIN_RENDERING: {
@@ -324,7 +324,7 @@ gir_opt_find_blocks(const GirModule *module, const GirValueId *ids, usize len, G
     usize blocks_len = 0;
     GIR_BOOL is_open = true;
     GirOptBlock open = {.label = GIR_ENTRY_LABEL};
-    for (usize i = 0; i < len; ++i) {
+    for (usize i = 0; i < len; i++) {
         const GirIR *ir = &module->instructions.data[ids[i]];
         if (ir->kind == GIR_IR_LABEL) {
             open = (GirOptBlock){.label = ir->label.label, .start = i};
@@ -355,7 +355,7 @@ static GIR_BOOL
 gir_opt_is_empty_block(
     const GirModule *module, const GirValueId *ids, const GirOptBlock *block, const u8 *is_used
 ) {
-    for (usize i = block->start + 1; i < block->terminator; ++i) {
+    for (usize i = block->start + 1; i < block->terminator; i++) {
         const GirIR *ir = &module->instructions.data[ids[i]];
         if ((gir_ir_side_effects(ir) & GIR_SIDE_EFFECT_OBSERVABLE) != 0 || is_used[ids[i]]) {
             return false;
@@ -371,7 +371,7 @@ gir_opt_wire_phis(
     GirLabelId to, GirOptPhi *phis, usize *phis_len
 ) {
     *phis_len = 0;
-    for (usize i = 0; i < len; ++i) {
+    for (usize i = 0; i < len; i++) {
         const GirIR *ir = &module->instructions.data[ids[i]];
         if (ir->kind != GIR_IR_PHI) {
             continue;
@@ -380,7 +380,7 @@ gir_opt_wire_phis(
         const GirPhi *phi = &ir->phi;
 
         GIR_BOOL is_rewired = false;
-        for (u32 j = 0; j < phi->incoming_len; ++j) {
+        for (u32 j = 0; j < phi->incoming_len; j++) {
             is_rewired |= phi->incoming[j].label == from;
         }
 
@@ -390,11 +390,11 @@ gir_opt_wire_phis(
 
         GirPhiIncoming *merged = push_array_no_zero(arena, GirPhiIncoming, phi->incoming_len);
         u32 merged_len = 0;
-        for (u32 j = 0; j < phi->incoming_len; ++j) {
+        for (u32 j = 0; j < phi->incoming_len; j++) {
             const GirLabelId target = phi->incoming[j].label == from ? to : phi->incoming[j].label;
             u32 found = 0;
             while (found < merged_len && merged[found].label != target) {
-                ++found;
+                found++;
             }
 
             if (found == merged_len) {
@@ -418,7 +418,7 @@ gir_opt_wire_empty_block_in(Arena *arena, GirModule *module, GirValueId *ids, us
     const usize blocks_len = gir_opt_find_blocks(module, ids, *len, blocks);
     u8 *is_used = push_array(arena, u8, module->instructions.len);
     u8 *is_pinned = push_array(arena, u8, module->label_count);
-    for (usize i = 0; i < *len; ++i) {
+    for (usize i = 0; i < *len; i++) {
         const GirIR *ir = &data[ids[i]];
         u32 cursor = 0;
         GirValueId operand;
@@ -432,7 +432,7 @@ gir_opt_wire_empty_block_in(Arena *arena, GirModule *module, GirValueId *ids, us
     }
 
     GirOptPhi *phis = push_array_no_zero(arena, GirOptPhi, *len);
-    for (usize b = 0; b < blocks_len; ++b) {
+    for (usize b = 0; b < blocks_len; b++) {
         const GirOptBlock *block = &blocks[b];
         const GirIR *branch = &data[ids[block->terminator]];
         if (block->label == GIR_ENTRY_LABEL || branch->kind != GIR_IR_BRANCH ||
@@ -443,9 +443,9 @@ gir_opt_wire_empty_block_in(Arena *arena, GirModule *module, GirValueId *ids, us
 
         usize predecessors_len = 0;
         usize predecessor = 0;
-        for (usize p = 0; p < blocks_len; ++p) {
+        for (usize p = 0; p < blocks_len; p++) {
             if (gir_opt_targets(&data[ids[blocks[p].terminator]], block->label)) {
-                ++predecessors_len;
+                predecessors_len++;
                 predecessor = p;
             }
         }
@@ -476,7 +476,7 @@ gir_opt_wire_empty_block_in(Arena *arena, GirModule *module, GirValueId *ids, us
         default: GIR_ASSERT(false); break;
         }
 
-        for (usize i = 0; i < phis_len; ++i) {
+        for (usize i = 0; i < phis_len; i++) {
             GirPhi *phi = &data[phis[i].id].phi;
             phi->incoming = gir_array_clone(
                 module->arena,
@@ -506,7 +506,7 @@ gir_opt_wire_empty_block(Arena *arena, GirModule *module, GirValueId *ids, usize
 
 static GIR_BOOL
 gir_opt_fold_equal_targets(GirModule *module, GirValueId *ids, usize *len) {
-    for (usize i = 0; i < *len; ++i) {
+    for (usize i = 0; i < *len; i++) {
         GirIR *ir = &module->instructions.data[ids[i]];
         if (ir->kind != GIR_IR_BRANCH_CONDITIONAL ||
             ir->branch_conditional.true_label != ir->branch_conditional.false_label) {
@@ -580,7 +580,7 @@ gir_opt_is_root_of(const GirModule *module, GirValueId resource, GirValueId root
     }
 
     const GirArray *array = &gir_module_get(module, found)->array;
-    for (u32 i = 0; i < array->elements_len; ++i) {
+    for (u32 i = 0; i < array->elements_len; i++) {
         if (gir_opt_is_root_of(module, array->elements[i], root)) {
             return true;
         }
@@ -616,7 +616,7 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
     Arena *scratch = ARENA_ALLOC();
     GirValueId *result = push_array_no_zero(scratch, GirValueId, program->instructions_len);
     usize len = 0;
-    for (usize n = 0; n < program->instructions_len; ++n) {
+    for (usize n = 0; n < program->instructions_len; n++) {
         const GirValueId id = program->instructions[n];
         const GirIR *ir = &module->instructions.data[id];
         if (ir->kind != GIR_IR_BARRIER) {
@@ -624,12 +624,12 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
             // through can join the ones the next command needs
             usize run = 0;
             while (run < len && gir_opt_is_barrier(module, result[len - 1 - run])) {
-                ++run;
+                run++;
             }
 
             const usize start = len - run;
             GIR_BOOL is_free = run > 0 && !gir_opt_is_fixed(ir);
-            for (usize i = start; is_free && i < len; ++i) {
+            for (usize i = start; is_free && i < len; i++) {
                 const GirIR *barrier = &module->instructions.data[result[i]];
                 is_free = !gir_opt_touches(module, barrier->barrier.resource, ir);
             }
@@ -647,7 +647,7 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
 
         // a barrier moves only to join an earlier run, moving alone batches nothing
         usize after = 0;
-        for (usize i = len; i > 0; --i) {
+        for (usize i = len; i > 0; i--) {
             const GirValueId held_id = result[i - 1];
             const GirIR *held = &module->instructions.data[held_id];
             const GIR_BOOL is_held_back = held_id == ir->barrier.resource ||
@@ -662,7 +662,7 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
         // a run is recorded into one queue's command buffer, so a barrier joins only a run of its
         // own queue
         usize at = len;
-        for (usize i = after; i < len; ++i) {
+        for (usize i = after; i < len; i++) {
             if (!gir_opt_is_barrier(module, result[i])) {
                 continue;
             }
@@ -673,7 +673,7 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
                 const GirIR *held = &module->instructions.data[result[end]];
                 is_joinable &= held->barrier.domain == ir->barrier.domain &&
                                !gir_opt_is_ownership_transfer(held);
-                ++end;
+                end++;
             }
 
             if (is_joinable) {
@@ -727,7 +727,7 @@ gir_program_fold_barriers(GirProgram *program, GirModule *module) {
     u8 *is_dropped = push_array(scratch, u8, program->instructions_len);
     GirOptFold fold = {0};
     GIR_BOOL is_folded = false;
-    for (usize i = 0; i < program->instructions_len; ++i) {
+    for (usize i = 0; i < program->instructions_len; i++) {
         const GirIR *ir = &module->instructions.data[program->instructions[i]];
         if (!gir_opt_is_foldable(module, ir)) {
             const GIR_BOOL is_transparent =
@@ -756,7 +756,7 @@ gir_program_fold_barriers(GirProgram *program, GirModule *module) {
             continue;
         }
 
-        ++fold.len;
+        fold.len++;
         fold.src |= ir->barrier.src_access;
         fold.dst |= ir->barrier.dst_access;
         is_dropped[i] = 1;
@@ -766,7 +766,7 @@ gir_program_fold_barriers(GirProgram *program, GirModule *module) {
     gir_opt_close_fold(module, program->instructions, &fold);
     if (is_folded) {
         usize kept_len = 0;
-        for (usize i = 0; i < program->instructions_len; ++i) {
+        for (usize i = 0; i < program->instructions_len; i++) {
             if (!is_dropped[i]) {
                 kept[kept_len++] = program->instructions[i];
             }
@@ -830,19 +830,19 @@ gir_program_normalize_barriers(GirProgram *program, GirModule *module) {
         usize end = start;
         while (end < program->instructions_len &&
                gir_opt_is_barrier(module, program->instructions[end])) {
-            ++end;
+            end++;
         }
 
         // memory dependencies go first so independent resource barriers stay consecutive
         const usize run_begin = len;
-        for (usize i = start; i < end; ++i) {
+        for (usize i = start; i < end; i++) {
             const GirBarrier *barrier = &data[program->instructions[i]].barrier;
             if (!gir_barrier_is_memory(barrier)) {
                 continue;
             }
 
             GIR_BOOL is_duplicate = false;
-            for (usize j = run_begin; j < len; ++j) {
+            for (usize j = run_begin; j < len; j++) {
                 is_duplicate |= gir_opt_is_same_transition(&data[result[j]].barrier, barrier);
             }
 
@@ -852,7 +852,7 @@ gir_program_normalize_barriers(GirProgram *program, GirModule *module) {
         }
 
         usize independent = len;
-        for (usize i = start; i < end; ++i) {
+        for (usize i = start; i < end; i++) {
             const GirValueId id = program->instructions[i];
             const GirBarrier *barrier = &data[id].barrier;
             if (gir_barrier_is_memory(barrier)) {
@@ -861,7 +861,7 @@ gir_program_normalize_barriers(GirProgram *program, GirModule *module) {
 
             GIR_BOOL is_covered = false;
             GIR_BOOL is_overlapping = false;
-            for (usize j = independent; j < len; ++j) {
+            for (usize j = independent; j < len; j++) {
                 const GirBarrier *held = &data[result[j]].barrier;
                 is_covered |= gir_opt_is_same_transition(held, barrier) &&
                               gir_subresource_contains(held->range, barrier->range);
@@ -880,7 +880,7 @@ gir_program_normalize_barriers(GirProgram *program, GirModule *module) {
             result[len++] = id;
 
             // neighbouring ranges may become mergeable after another barrier joins the run
-            for (usize first = independent; first < len; ++first) {
+            for (usize first = independent; first < len; first++) {
                 for (usize second = first + 1; second < len;) {
                     GirBarrier *held = &data[result[first]].barrier;
                     const GirBarrier *other = &data[result[second]].barrier;
@@ -891,7 +891,7 @@ gir_program_normalize_barriers(GirProgram *program, GirModule *module) {
                         gir_opt_erase(result, &len, second, 1);
                         second = first + 1;
                     } else {
-                        ++second;
+                        second++;
                     }
                 }
             }
