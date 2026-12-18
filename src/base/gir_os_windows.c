@@ -48,3 +48,19 @@ gir_release_memory(void *ptr, u64 size) {
     (void)size;
     VirtualFree(ptr, 0, MEM_RELEASE);
 }
+
+u64
+gir_time_ns(void) {
+    static LARGE_INTEGER frequency;
+    if (frequency.QuadPart == 0) {
+        QueryPerformanceFrequency(&frequency);
+    }
+
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    const u64 ticks = (u64)counter.QuadPart;
+    const u64 rate = (u64)frequency.QuadPart;
+
+    // whole seconds apart from the rest, as ticks times 1e9 overflows within an hour of uptime
+    return ticks / rate * 1000000000ull + ticks % rate * 1000000000ull / rate;
+}

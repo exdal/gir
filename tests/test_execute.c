@@ -576,7 +576,7 @@ compile_and_execute_with(
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
-    const GirResult result = gir_execute(program, &driver);
+    const GirResult result = gir_execute(program, module, &driver);
     gir_program_free(program);
 
     return result;

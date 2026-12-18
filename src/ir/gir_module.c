@@ -112,11 +112,26 @@ gir_buffer_info_with_defaults(const GirBufferInfo *info) {
 
 GirModule *
 gir_module_new(void) {
-    Arena *arena = ARENA_ALLOC();
+    return gir_module_new_in(ARENA_ALLOC());
+}
+
+GirModule *
+gir_module_new_in(Arena *arena) {
+    GIR_ASSERT(arena_pos(arena) == ARENA_HEADER_SIZE);
+
     GirModule *module = push_array(arena, GirModule, 1);
     module->arena = arena;
 
     return module;
+}
+
+void
+gir_module_reset(GirModule *module) {
+    Arena *arena = module->arena;
+    // the module leads its arena, so everything past it is what was recorded
+    arena_pop_to(arena, (u64)((const u8 *)(module + 1) - (const u8 *)arena));
+    // every array and map, the pass state's included, pointed into what was just popped
+    *module = (GirModule){.arena = arena};
 }
 
 void

@@ -9,6 +9,7 @@
 
 GIR_EXTERN_C_BEGIN
 
+typedef struct GirModule GirModule;
 typedef struct GirProgram GirProgram;
 
 enum GirResult {
@@ -357,7 +358,12 @@ struct GirDriver {
     );
 };
 
-GirResult gir_execute(const GirProgram *program, const GirDriver *driver);
+// Runs program on module, which supplies every value the program does not hold: handles, extents,
+// clear colors, counts, bytes, callbacks and names. module has to have the shape of the module the
+// program was compiled from, and making sure of that is the caller's job. gir_execute only refuses
+// a module with another instruction count, with GIR_ERROR_INVALID_PROGRAM. The module is read while
+// gir_execute runs and is left unchanged.
+GirResult gir_execute(const GirProgram *program, const GirModule *module, const GirDriver *driver);
 
 GIR_EXTERN_C_END
 

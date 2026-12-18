@@ -2,6 +2,7 @@
 
 #include <sys/mman.h>
 
+#include <time.h>
 #include <unistd.h>
 
 static GirSystemInfo gir_system_info;
@@ -54,4 +55,12 @@ gir_decommit_memory(void *ptr, u64 size) {
 void
 gir_release_memory(void *ptr, u64 size) {
     munmap(ptr, size);
+}
+
+u64
+gir_time_ns(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+
+    return (u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec;
 }

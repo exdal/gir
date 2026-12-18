@@ -8,6 +8,7 @@
 #define GIR_TEST_HAS_WINDOW 1
 #endif
 
+#include "gir/gir_context.h"
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
 #include "gir/gir_vulkan.h"
@@ -655,7 +656,7 @@ run_module(
         return false;
     }
 
-    const GirResult result = gir_execute(program, driver);
+    const GirResult result = gir_execute(program, module, driver);
     gir_program_free(program);
     CHECK(result == GIR_SUCCESS);
     if (result != GIR_SUCCESS) {
@@ -2404,7 +2405,8 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
         const u32 executions = 3 * frames_in_flight;
         u32 executed = 0;
         while (programs[0] && programs[1] && executed < executions) {
-            const GirResult result = gir_execute(programs[executed % 2], &driver);
+            const GirResult result =
+                gir_execute(programs[executed % 2], modules[executed % 2], &driver);
             CHECK(result == GIR_SUCCESS);
             if (result != GIR_SUCCESS) {
                 fprintf(
@@ -2649,9 +2651,68 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
-    const GirResult result = gir_execute(program, &run->driver);
+    const GirResult result = gir_execute(program, module, &run->driver);
     gir_program_free(program);
     gir_module_free(module);
+    if (result == GIR_SUCCESS || result == GIR_SUBOPTIMAL) {
+        run->frames_len++;
+    }
+
+    return result;
+}
+
+// swap_present_frame through context, which records into its own module and compiles only when it
+// has no plan for the frame.
+static GirResult
+swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
+    if (run->frames_len == SWAP_FRAMES) {
+        return GIR_ERROR_DRIVER;
+    }
+
+    SwapFrame *frame = &run->frames[run->frames_len];
+    const u32 n = run->frames_len + 1;
+    frame->bytes[0] = (u8)((n * 37) % 256);
+    frame->bytes[1] = (u8)((n * 91 + 13) % 256);
+    frame->bytes[2] = (u8)((n * 53 + 7) % 256);
+    for (u32 i = 0; i < 3; i++) {
+        frame->color[i] = (f32)frame->bytes[i] / 255.0f;
+    }
+
+    frame->color[3] = 1.0f;
+    frame->extent = swap->extent;
+    if (!frame->pixels) {
+        if (!make_buffer(
+                run->context,
+                SWAP_MAX_SIZE * SWAP_MAX_SIZE * 4,
+                GIR_BUFFER_USAGE_TRANSFER_DST,
+                GIR_MEMORY_LOCATION_GPU_TO_CPU,
+                &frame->buffer
+            )) {
+            return GIR_ERROR_DRIVER;
+        }
+
+        frame->pixels = gir_vulkan_buffer_mapped(&frame->buffer);
+    }
+
+    memset(frame->pixels, 0xCD, (usize)swap->extent.width * swap->extent.height * 4);
+    const GirClearValue color = {
+        .color_f32 = {frame->color[0], frame->color[1], frame->color[2], frame->color[3]},
+    };
+    GirModule *module = gir_begin(context);
+    const GirValueId buffer = gir_import_buffer(module, &frame->buffer, GIR_ACCESS_NONE);
+    const GirValueId image = gir_acquire_next_image(
+        module,
+        &swap->external,
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_SAMPLES_1,
+        &swap->extent
+    );
+    const GirValueId cleared = gir_clear(module, image, &color);
+    const GirValueId copied = gir_copy_image_to_buffer(module, cleared, buffer);
+    const GirValueId presented =
+        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+    const GirValueId roots[] = {presented, copied};
+    const GirResult result = gir_submit(context, 2, roots);
     if (result == GIR_SUCCESS || result == GIR_SUBOPTIMAL) {
         run->frames_len++;
     }
@@ -2687,7 +2748,7 @@ swap_fail_frame(SwapRun *run, const Swap *swap) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
-    const GirResult result = gir_execute(program, &run->driver);
+    const GirResult result = gir_execute(program, module, &run->driver);
     gir_program_free(program);
     gir_module_free(module);
 
@@ -2906,11 +2967,113 @@ test_swapchain(const Env *env) {
     SetWindowPos(env->window, GIR_NULLPTR, 0, 0, 64, 64, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+#define CONTEXT_FRAMES 8u
+
+// Presents frames through context, each of which has to run the plan the first frame of the run
+// compiled. Returns false once one fails.
+static GIR_BOOL
+swap_submit_frames(SwapRun *run, const Swap *swap, GirContext *context, const char *what) {
+    const GirContextStats before = gir_context_stats(context);
+    for (u32 i = 0; i < CONTEXT_FRAMES; i++) {
+        const GirResult result = swap_submit_frame(run, swap, context);
+        CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
+        if (result != GIR_SUCCESS && result != GIR_SUBOPTIMAL) {
+            fprintf(stderr, "%s: frame %u: %s\n", what, i, result_name(result));
+
+            return false;
+        }
+
+        const GirContextStats stats = gir_context_stats(context);
+        CHECK(stats.misses == before.misses + (before.frames == 0 ? 1 : 0));
+        CHECK(stats.hits == before.hits + i + (before.frames == 0 ? 0 : 1));
+        CHECK(stats.failures == 0 && stats.cached == 1);
+    }
+
+    return true;
+}
+
+// Presents through a GirContext, then resizes the window, recreates the swapchain and presents
+// more. The swapchain and its extent are payload, so only the very first frame compiles.
+static void
+test_swapchain_context(const Env *env) {
+    char what[160];
+    snprintf(what, sizeof(what), "%s: swapchain through a context", env->label);
+    snprintf(current_env, sizeof(current_env), "%s", what);
+    if (!env->can_present) {
+        printf("note: %s: the graphics family cannot present to the window, skipping\n", what);
+
+        return;
+    }
+
+    Swap swap;
+    if (!swap_create(env, &swap)) {
+        return;
+    }
+
+    GirVulkanContext *vulkan = new_context(env, env->model);
+    SwapRun *run = calloc(1, sizeof(*run));
+    run->context = vulkan;
+    GirContext *context = GIR_NULLPTR;
+    if (vulkan) {
+        run->driver = gir_vulkan_driver(vulkan);
+        context = gir_context_new(&run->driver);
+        CHECK(context != GIR_NULLPTR);
+    }
+
+    if (context && swap_import(vulkan, &swap) && swap_submit_frames(run, &swap, context, what)) {
+        swap_verify(run, what);
+        const GirExtent2D before = swap.extent;
+        SetWindowPos(
+            env->window,
+            GIR_NULLPTR,
+            0,
+            0,
+            96,
+            80,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        );
+        swap_destroy(env, vulkan, &swap);
+        if (swap_create(env, &swap) && swap_import(vulkan, &swap)) {
+            printf(
+                "note: %s: resized from %ux%u to %ux%u\n",
+                what,
+                before.width,
+                before.height,
+                swap.extent.width,
+                swap.extent.height
+            );
+            CHECK(swap.extent.width != before.width || swap.extent.height != before.height);
+            if (swap_submit_frames(run, &swap, context, what)) {
+                swap_verify(run, what);
+            }
+
+            const GirContextStats stats = gir_context_stats(context);
+            CHECK(stats.frames == 2 * CONTEXT_FRAMES && stats.misses == 1);
+        }
+    }
+
+    if (vulkan) {
+        gir_vulkan_wait_idle(vulkan);
+        swap_run_free(run);
+        swap_destroy(env, vulkan, &swap);
+        gir_context_free(context);
+        gir_vulkan_context_free(vulkan);
+    }
+
+    free(run);
+    SetWindowPos(env->window, GIR_NULLPTR, 0, 0, 64, 64, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 #else
 
 static void
 test_swapchain(const Env *env) {
     printf("note: %s: no window system support, skipping swapchain\n", env->label);
+}
+
+static void
+test_swapchain_context(const Env *env) {
+    printf("note: %s: no window system support, skipping swapchain through a context\n", env->label);
 }
 
 #endif
@@ -3312,7 +3475,7 @@ trace_run(const Trace *trace, const Run *run, const char *what) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
-    const GirResult result = gir_execute(program, &trace->driver);
+    const GirResult result = gir_execute(program, run->module, &trace->driver);
     gir_program_free(program);
     CHECK(gir_vulkan_wait_idle(trace->context) == GIR_SUCCESS);
 
@@ -4535,6 +4698,7 @@ test_env(const Env *env) {
     case_back_to_back(env, 2);
     case_back_to_back(env, 3);
     test_swapchain(env);
+    test_swapchain_context(env);
     test_acceleration(env);
     test_ray_tracing(env);
 }

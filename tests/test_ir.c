@@ -539,7 +539,10 @@ test_resolution(void) {
 static void
 test_pass_instructions(void) {
     const GirIR draw_placeholder = {.kind = GIR_IR_DRAW};
-    const GirAttachment attachments[] = {{10, 11}, {12, 13}};
+    const GirAttachment attachments[] = {
+        {.resource = 10, .access = 11},
+        {.resource = 12, .access = 13},
+    };
     const GirAttachmentClear clears[] = {
         {.attachment = 10, .color = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}}},
     };
@@ -772,7 +775,8 @@ test_extended_instruction_queries(void) {
             .builds = &build_data,
             .builds_len = 1,
             .resources_len = 2,
-            .resources = (GirAttachment[]){{61, 62}, {63, 64}},
+            .resources =
+                (GirAttachment[]){{.resource = 61, .access = 62}, {.resource = 63, .access = 64}},
         },
     };
     CHECK(operands_equal(&build, 4, (GirValueId[]){61, 62, 63, 64}));

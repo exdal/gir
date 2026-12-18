@@ -63,7 +63,7 @@ void gir_assert_fail(const char *condition, const char *file, i32 line);
 GIR_EXTERN_C_END
 
 #if defined(NDEBUG)
-#define GIR_ASSERT(condition) ((void)0)
+#define GIR_ASSERT(condition) ((void)sizeof(!(condition)))
 #else
 #define GIR_ASSERT(condition)                                                                      \
     ((condition) ? (void)0 : gir_assert_fail(#condition, __FILE__, __LINE__))

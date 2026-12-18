@@ -3,6 +3,7 @@
 #include "ir/gir_module.h"
 
 #include "test.h"
+#include "test_view.h"
 #include <string.h>
 
 #define FORMAT GIR_FORMAT_RGBA8_SRGB
@@ -111,9 +112,10 @@ compile(GirModule *module, GirValueId root) {
 
 static usize
 count_kind(const GirModule *module, const GirProgram *program, GirIRKind kind) {
+    const GirProgramView view = view_of(module, program);
     usize count = 0;
     for (usize i = 0; i < program->instructions_len; i++) {
-        count += gir_module_get(module, program->instructions[i])->kind == kind;
+        count += gir_program_view_get(&view, program->instructions[i])->kind == kind;
     }
 
     return count;
@@ -121,9 +123,10 @@ count_kind(const GirModule *module, const GirProgram *program, GirIRKind kind) {
 
 static GirValueId
 nth_id(const GirModule *module, const GirProgram *program, GirIRKind kind, usize n) {
+    const GirProgramView view = view_of(module, program);
     for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
-        if (gir_module_get(module, id)->kind == kind && n-- == 0) {
+        if (gir_program_view_get(&view, id)->kind == kind && n-- == 0) {
             return id;
         }
     }
@@ -138,7 +141,7 @@ nth(const GirModule *module, const GirProgram *program, GirIRKind kind, usize n)
     static const GirIR missing;
     const GirValueId id = nth_id(module, program, kind, n);
 
-    return id == GIR_INVALID_VALUE ? &missing : gir_module_get(module, id);
+    return id == GIR_INVALID_VALUE ? &missing : program_get(module, program, id);
 }
 
 static usize

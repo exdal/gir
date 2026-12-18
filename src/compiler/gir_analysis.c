@@ -52,9 +52,7 @@ gir_write_is_sound(
         }
     }
 
-    const GIR_BOOL has_sampler = descriptor->kind == GIR_DESCRIPTOR_KIND_SAMPLER ||
-                                 descriptor->kind == GIR_DESCRIPTOR_KIND_COMBINED_IMAGE_SAMPLER;
-    if (has_sampler && descriptor->sampler.handle == 0) {
+    if (gir_descriptor_is_sampler_null(descriptor)) {
         fprintf(
             stderr,
             "gir: sampler descriptor at set %u binding %u is written with a null sampler\n",
@@ -65,7 +63,7 @@ gir_write_is_sound(
         return false;
     }
 
-    if (descriptor->kind == GIR_DESCRIPTOR_KIND_TEXEL_BUFFER && descriptor->view.handle == 0) {
+    if (gir_descriptor_is_view_null(descriptor)) {
         fprintf(
             stderr,
             "gir: texel buffer descriptor at set %u binding %u is written with a null view\n",
@@ -76,8 +74,7 @@ gir_write_is_sound(
         return false;
     }
 
-    if (descriptor->kind == GIR_DESCRIPTOR_KIND_ACCELERATION_STRUCTURE &&
-        descriptor->acceleration_structure.handle == 0) {
+    if (gir_descriptor_is_acceleration_structure_null(descriptor)) {
         fprintf(
             stderr,
             "gir: acceleration structure descriptor at set %u binding %u is written with a null "
@@ -89,9 +86,7 @@ gir_write_is_sound(
         return false;
     }
 
-    if (descriptor->kind == GIR_DESCRIPTOR_KIND_BUFFER &&
-        (descriptor->range == 0 || (descriptor->range != GIR_WHOLE_SIZE &&
-                                    descriptor->offset + descriptor->range < descriptor->offset))) {
+    if (gir_descriptor_is_range_invalid(descriptor)) {
         fprintf(
             stderr,
             "gir: buffer descriptor at set %u binding %u has an invalid range\n",

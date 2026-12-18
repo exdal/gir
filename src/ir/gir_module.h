@@ -40,6 +40,13 @@ struct GirModule {
     GirOngoingPass pass;
 };
 
+// Makes a module at the start of arena, a fresh one, which the module then owns: gir_module_free
+// releases it.
+GirModule *gir_module_new_in(Arena *arena);
+// Clears module back to empty and keeps its arena, whose memory the next recording reuses. Ids and
+// pointers into the module from before are void.
+void gir_module_reset(GirModule *module);
+
 const GirIR *gir_module_get(const GirModule *module, GirValueId id);
 GirValueId gir_module_emit(GirModule *module, GirIR ir);
 // An arena copy of name, GIR_NULLPTR for a null or empty one.
@@ -72,7 +79,7 @@ GIR_BOOL gir_pipeline_bindings_bindless_set(
 // Closes a pass that is still open, as recording something that cannot sit inside one does.
 void gir_module_expect_no_open_pass(GirModule *module, const char *when);
 
-const GirAttachment *gir_module_lower_attachments(
+GirAttachment *gir_module_lower_attachments(
     GirModule *module, const GirResourceAccess *attachments, u32 attachments_len, u32 *lowered_len
 );
 

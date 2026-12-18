@@ -136,7 +136,7 @@ gir_module_open_pass(
     }
 }
 
-const GirAttachment *
+GirAttachment *
 gir_module_lower_attachments(
     GirModule *module, const GirResourceAccess *attachments, u32 attachments_len, u32 *lowered_len
 ) {
@@ -171,6 +171,104 @@ gir_module_lower_attachments(
     return lowered;
 }
 
+static GirValueId
+gir_module_first_element(const GirModule *module, GirValueId id) {
+    const GirValueId root = gir_module_resource_root(module, id);
+    if (root >= module->instructions.len || gir_module_get(module, root)->kind != GIR_IR_ARRAY) {
+        return id;
+    }
+
+    const GirArray *array = &gir_module_get(module, root)->array;
+    for (u32 i = 0; i < array->elements_len; i++) {
+        const GirValueId element = gir_module_first_element(module, array->elements[i]);
+        if (element != GIR_INVALID_VALUE) {
+            return element;
+        }
+    }
+
+    return GIR_INVALID_VALUE;
+}
+
+// the attachment the executor sizes a rendering pass from when the pass names no area
+static GIR_BOOL
+gir_module_sizing_attachment(
+    const GirModule *module, const GirBeginRendering *pass, GirValueId *sizing
+) {
+    const GirAccess ranges[] = {GIR_ACCESS_COLOR_RW, GIR_ACCESS_DEPTH_STENCIL_RW};
+    for (u32 range = 0; range < 2; range++) {
+        for (u32 i = 0; i < pass->attachments_len; i++) {
+            const GirAttachment *attachment = &pass->attachments[i];
+            if ((gir_module_resolve_access(module, attachment->access) & ranges[range]) == 0) {
+                continue;
+            }
+
+            const GirValueId element = gir_module_first_element(module, attachment->resource);
+            if (element != GIR_INVALID_VALUE) {
+                *sizing = element;
+
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+static GIR_BOOL
+gir_module_extent_2d(const GirModule *module, GirValueId image, GirExtent2D *extent) {
+    GirExtent3D full;
+    if (!gir_module_image_extent(module, image, &full)) {
+        return false;
+    }
+
+    *extent = (GirExtent2D){.width = full.width, .height = full.height};
+
+    return true;
+}
+
+// a load op clears only the render area, so the area has to be the whole image
+static GIR_BOOL
+gir_module_pass_covers(
+    const GirModule *module, const GirBeginRendering *pass, GirValueId cleared, GirValueId source
+) {
+    if (pass->layer_count != 1) {
+        return false;
+    }
+
+    GirValueId sizing = GIR_INVALID_VALUE;
+    const GIR_BOOL has_sizing = gir_module_sizing_attachment(module, pass, &sizing);
+    if (!pass->has_render_area && has_sizing && sizing == cleared) {
+        return true;
+    }
+
+    GirExtent2D area = pass->render_area;
+    GIR_BOOL has_area = pass->has_render_area;
+    if (!has_area && has_sizing) {
+        has_area = gir_module_extent_2d(module, sizing, &area);
+    }
+
+    GirExtent2D image;
+
+    return has_area && gir_module_extent_2d(module, source, &image) && area.width == image.width &&
+           area.height == image.height;
+}
+
+// whether a clear attached to the pass may fold into its load op is decided here, where the
+// extents it depends on are at hand, so compiling a recording never reads an extent
+static GIR_BOOL
+gir_module_covers_clear(
+    const GirModule *module, const GirBeginRendering *pass, GirValueId attachment
+) {
+    if (attachment >= module->instructions.len) {
+        return false;
+    }
+
+    const GirIR *ir = gir_module_get(module, attachment);
+
+    return ir->kind == GIR_IR_CLEAR &&
+           gir_module_pass_covers(module, pass, attachment, ir->clear.attachment);
+}
+
 static void
 gir_module_begin_rendering(
     GirModule *module, const GirResourceAccess *attachments, u32 attachments_len,
@@ -179,22 +277,22 @@ gir_module_begin_rendering(
     GIR_ASSERT(attachments_len != 0);
 
     u32 lowered_len;
-    const GirAttachment *lowered =
+    GirAttachment *lowered =
         gir_module_lower_attachments(module, attachments, attachments_len, &lowered_len);
-    const GirValueId id = gir_module_emit(
-        module,
-        (GirIR){
-            .kind = GIR_IR_BEGIN_RENDERING,
-            .begin_rendering = {
-                .attachments_len = lowered_len,
-                .attachments = lowered,
-                .has_render_area = render_area != GIR_NULLPTR,
-                .render_area = render_area ? *render_area : (GirExtent2D){0},
-                .layer_count = layer_count,
-                .view_mask = view_mask,
-            },
-        }
-    );
+    const GirBeginRendering begin = {
+        .attachments_len = lowered_len,
+        .attachments = lowered,
+        .has_render_area = render_area != GIR_NULLPTR,
+        .render_area = render_area ? *render_area : (GirExtent2D){0},
+        .layer_count = layer_count,
+        .view_mask = view_mask,
+    };
+    for (u32 i = 0; i < lowered_len; i++) {
+        lowered[i].is_covered = gir_module_covers_clear(module, &begin, lowered[i].resource);
+    }
+
+    const GirValueId id =
+        gir_module_emit(module, (GirIR){.kind = GIR_IR_BEGIN_RENDERING, .begin_rendering = begin});
 
     gir_module_open_pass(module, GIR_PASS_KIND_RENDERING, id, attachments_len, attachments);
 }

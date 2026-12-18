@@ -1,7 +1,9 @@
 #include "compiler/gir_program.h"
+#include "compiler/gir_shape.h"
 #include "ir/gir_module.h"
 
 #include "test.h"
+#include "test_view.h"
 #include <string.h>
 
 static GirImageInfo
@@ -58,10 +60,11 @@ is_global_kind(GirIRKind kind) {
 }
 
 static usize
-program_count(const GirProgram *program, GirIRKind kind) {
+program_count(const GirModule *module, const GirProgram *program, GirIRKind kind) {
+    const GirProgramView view = view_of(module, program);
     usize count = 0;
     for (usize i = 0; i < program->instructions_len; i++) {
-        count += gir_program_get(program, program->instructions[i])->kind == kind;
+        count += gir_program_view_get(&view, program->instructions[i])->kind == kind;
     }
 
     return count;
@@ -391,7 +394,7 @@ test_generate_mips(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_BLIT) == 2);
+        CHECK(program_count(module, program, GIR_IR_BLIT) == 2);
         gir_program_free(program);
     }
 
@@ -402,7 +405,7 @@ test_generate_mips(void) {
     program = gir_module_compile(module, GIR_NULLPTR, 1, &single_root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_BLIT) == 0);
+        CHECK(program_count(module, program, GIR_IR_BLIT) == 0);
         gir_program_free(program);
     }
 
@@ -470,7 +473,7 @@ test_export_and_resource_lookups(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &exported);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_EXPORT) == 300);
+        CHECK(program_count(module, program, GIR_IR_EXPORT) == 300);
         gir_program_free(program);
     }
 
@@ -519,8 +522,8 @@ test_keep(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_FILL_BUFFER) == 1);
-        CHECK(program_count(program, GIR_IR_CLEAR) == 1);
+        CHECK(program_count(module, program, GIR_IR_FILL_BUFFER) == 1);
+        CHECK(program_count(module, program, GIR_IR_CLEAR) == 1);
         gir_program_free(program);
     }
 
@@ -588,13 +591,13 @@ test_buffer_transfers(void) {
         // the types, constants and constructs lead the program
         usize globals = 0;
         while (globals < program->instructions_len &&
-               is_global_kind(gir_program_get(program, program->instructions[globals])->kind)) {
+               is_global_kind(program_get(module, program, program->instructions[globals])->kind)) {
             globals++;
         }
 
         CHECK(globals != 0 && program_index(program, dst) < globals);
         const usize entry = globals - 1;
-        const usize barriers = program_count(program, GIR_IR_BARRIER);
+        const usize barriers = program_count(module, program, GIR_IR_BARRIER);
         CHECK(barriers == 4);
         CHECK(program->instructions_len == globals + 5 + barriers);
         const GirValueId ordered[] = {whole, fill, update, copy, root};
@@ -603,7 +606,8 @@ test_buffer_transfers(void) {
             do {
                 at++;
             } while (at < program->instructions_len &&
-                     gir_program_get(program, program->instructions[at])->kind == GIR_IR_BARRIER);
+                     program_get(module, program, program->instructions[at])->kind ==
+                         GIR_IR_BARRIER);
             CHECK(at < program->instructions_len && program->instructions[at] == ordered[i]);
         }
 
@@ -629,8 +633,8 @@ test_buffer_region_survive_compilation(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &copied);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_FILL_BUFFER) == 1);
-        CHECK(program_count(program, GIR_IR_COPY_BUFFER) == 1);
+        CHECK(program_count(module, program, GIR_IR_FILL_BUFFER) == 1);
+        CHECK(program_count(module, program, GIR_IR_COPY_BUFFER) == 1);
         CHECK(program_index(program, filled) < program_index(program, copied));
         const GirIR *fill = gir_module_get(module, filled);
         CHECK(fill->fill_buffer.data == 0xaabbccddu);
@@ -919,11 +923,12 @@ test_export_follows_a_pass_that_reads(void) {
     CHECK(program != GIR_NULLPTR);
     if (program) {
         const usize at = position_of(program, exported);
-        CHECK(gir_program_get(program, begin)->kind == GIR_IR_BEGIN_COMPUTE);
+        CHECK(program_get(module, program, begin)->kind == GIR_IR_BEGIN_COMPUTE);
         CHECK(position_of(program, begin) < at);
-        CHECK(program_count(program, GIR_IR_END_COMPUTE) == 1);
+        CHECK(program_count(module, program, GIR_IR_END_COMPUTE) == 1);
         for (usize i = 0; i < program->instructions_len; i++) {
-            if (gir_program_get(program, program->instructions[i])->kind == GIR_IR_END_COMPUTE) {
+            if (program_get(module, program, program->instructions[i])->kind ==
+                GIR_IR_END_COMPUTE) {
                 CHECK(i < at);
             }
         }
@@ -990,7 +995,7 @@ test_buffer_through_passes(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_CONSTRUCT_BUFFER) == 1);
+        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_BUFFER) == 1);
         gir_program_free(program);
     }
 
@@ -1046,7 +1051,7 @@ test_image_queries(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &image);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_CONSTRUCT_IMAGE) == 1);
+        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_IMAGE) == 1);
         gir_program_free(program);
     }
 
@@ -1087,7 +1092,7 @@ test_query_pools(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_CONSTRUCT_QUERY_POOL) == 1);
+        CHECK(program_count(module, program, GIR_IR_CONSTRUCT_QUERY_POOL) == 1);
         gir_program_free(program);
     }
 
@@ -1146,7 +1151,7 @@ test_acceleration_structure_builds(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &end);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_BUILD_ACCELERATION_STRUCTURES) == 1);
+        CHECK(program_count(module, program, GIR_IR_BUILD_ACCELERATION_STRUCTURES) == 1);
         CHECK(
             program_index(program, geometry) <
             program_index(program, result->pass_result.completion)
@@ -1348,8 +1353,8 @@ test_acceleration_structure_queries_and_copies(void) {
     GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &copied);
     CHECK(program != GIR_NULLPTR);
     if (program) {
-        CHECK(program_count(program, GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES) == 2);
-        CHECK(program_count(program, GIR_IR_COPY_ACCELERATION_STRUCTURE) == 1);
+        CHECK(program_count(module, program, GIR_IR_WRITE_ACCELERATION_STRUCTURE_PROPERTIES) == 2);
+        CHECK(program_count(module, program, GIR_IR_COPY_ACCELERATION_STRUCTURE) == 1);
         CHECK(program_index(program, pool) < program_index(program, from_pool));
         CHECK(program_index(program, from_imported) < program_index(program, copied));
         CHECK(program_index(program, imported_pool) < program_index(program, from_imported));
@@ -1506,6 +1511,209 @@ test_payload_does_not_change_numbering(void) {
     gir_module_free(a);
 }
 
+// what a frame carries besides its structure, in every kind of instruction that holds some
+typedef struct ShapePayload ShapePayload;
+struct ShapePayload {
+    GirExtent3D extent;
+    u64 handle;
+    u64 size;
+    u64 offset;
+    GirClearValue clear;
+    u32 data[4];
+    u32 count;
+    f32 scale[3];
+    u32 user;
+    const char *name;
+};
+
+static GirValueId
+record_shaped_frame(GirModule *module, const ShapePayload *payload) {
+    GirImageInfo info = untyped_info();
+    info.extent = payload->extent;
+    info.name = payload->name;
+    const GirValueId target = gir_transient_image(module, &info);
+    GirImage external_image = imported_image();
+    external_image.external =
+        (GirExternalImage){.handle = payload->handle, .view = payload->handle};
+    external_image.extent = payload->extent;
+    const GirValueId texture = gir_import_image(module, &external_image, GIR_ACCESS_NONE);
+    const GirBuffer external_buffer = {
+        .external = {.handle = payload->handle},
+        .offset = payload->offset,
+        .size = payload->size,
+    };
+    const GirValueId vertices = gir_import_buffer(module, &external_buffer, GIR_ACCESS_HOST_WRITE);
+    const GirValueId staging =
+        gir_transient_buffer(module, &(GirBufferInfo){.size = payload->size, .name = payload->name});
+    const GirValueId uploaded =
+        gir_update_buffer(module, staging, sizeof(payload->data), payload->data, payload->offset);
+    const GirValueId filled =
+        gir_fill_buffer(module, uploaded, payload->data[0], payload->offset, payload->size);
+    const GirBufferCopy copy = {.src_offset = payload->offset, .size = payload->size};
+    const GirValueId copied = gir_copy_buffer(module, filled, vertices, &copy);
+    const GirBufferImageCopy region = {
+        .buffer_offset = payload->offset,
+        .image_offset = {(i32)payload->count, 0, 0},
+        .image_extent = {payload->count, payload->count, 1},
+        .mip_level = 1,
+        .layer_count = 1,
+    };
+    const GirValueId uploaded_texture =
+        gir_copy_buffer_to_image_region(module, filled, texture, &region);
+    const GirValueId cleared = gir_clear(module, target, &payload->clear);
+
+    // sized by the cleared target, so the clear folds whatever its extent
+    const GirResourceAccess attachments[] = {
+        {cleared, GIR_ACCESS_COLOR_RW},
+        {uploaded_texture, GIR_ACCESS_FRAGMENT_SAMPLED},
+    };
+    const GirExternalSampler sampler = {.handle = payload->handle};
+    GirValueId rendered[2];
+    gir_begin_rendering(module, attachments, 2);
+    gir_with_name(module, payload->name);
+    gir_bind_graphics_pipeline(module, 3);
+    gir_push_constant_bytes(module, 0, sizeof(payload->data), payload->data);
+    gir_bind_texture(module, 0, 0, uploaded_texture, &sampler);
+    gir_bind_buffer_range(module, 0, 1, filled, payload->offset, payload->size);
+    gir_bind_vertex_buffer(module, 0, copied, payload->offset);
+    gir_draw_range(module, payload->count, payload->count, payload->count, payload->count);
+    gir_draw_indirect(module, filled, payload->count, payload->offset, payload->size);
+    gir_record(module, ignore_recorder, &payload->user, sizeof(payload->user));
+    gir_end_rendering(module, rendered);
+
+    const GirResourceAccess resources[] = {{rendered[0], GIR_ACCESS_COMPUTE_RW}};
+    GirValueId computed;
+    gir_begin_compute(module, resources, 1);
+    gir_with_name(module, payload->name);
+    gir_bind_compute_pipeline(module, 1);
+    gir_push_constant_bytes(module, 0, sizeof(payload->data), payload->data);
+    gir_dispatch_invocations_per_pixel(module, rendered[0], payload->scale);
+    gir_dispatch(module, payload->count, payload->count, 1);
+    gir_end_compute(module, &computed);
+
+    return computed;
+}
+
+static void
+test_payload_keeps_the_shape(void) {
+    const ShapePayload first = {
+        .extent = {64, 32, 1},
+        .handle = 100,
+        .size = 256,
+        .offset = 0,
+        .clear = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}},
+        .data = {1, 2, 3, 4},
+        .count = 3,
+        .scale = {1.0f, 1.0f, 1.0f},
+        .user = 11,
+        .name = "first",
+    };
+    const ShapePayload second = {
+        .extent = {1920, 1080, 1},
+        .handle = 200,
+        .size = 4096,
+        .offset = 64,
+        .clear = {.color_f32 = {1.0f, 0.5f, 0.25f, 0.0f}},
+        .data = {9, 8, 7, 6},
+        .count = 36,
+        .scale = {0.5f, 0.25f, 1.0f},
+        .user = 12,
+        .name = GIR_NULLPTR,
+    };
+
+    Arena *arena = ARENA_ALLOC();
+    GirModule *a = gir_module_new();
+    GirModule *b = gir_module_new();
+    const GirValueId a_root = record_shaped_frame(a, &first);
+    const GirValueId b_root = record_shaped_frame(b, &second);
+    CHECK(a_root == b_root);
+
+    const GirShape a_shape = gir_module_shape(a, 1, &a_root, arena);
+    const GirShape b_shape = gir_module_shape(b, 1, &b_root, arena);
+    CHECK(a_shape.len != 0);
+    CHECK(gir_shape_equal(&a_shape, &b_shape));
+    CHECK(a_shape.hash == b_shape.hash);
+
+    // a module recorded again from the same payload has the same shape too
+    GirModule *again = gir_module_new();
+    const GirValueId again_root = record_shaped_frame(again, &first);
+    const GirShape again_shape = gir_module_shape(again, 1, &again_root, arena);
+    CHECK(gir_shape_equal(&a_shape, &again_shape));
+
+    gir_module_free(again);
+    gir_module_free(b);
+    gir_module_free(a);
+    arena_release(arena);
+}
+
+static GirShape
+compute_shape(GIR_BOOL is_async, const char *name, Arena *arena) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirResourceAccess resources[] = {{buffer, GIR_ACCESS_COMPUTE_WRITE}};
+    GirValueId written;
+    gir_begin_compute(module, resources, 1);
+    gir_bind_compute_pipeline(module, 1);
+    gir_dispatch(module, 1, 1, 1);
+
+    // both change the begin, which is emitted by now
+    if (is_async) {
+        gir_with_domain(module, GIR_DOMAIN_COMPUTE);
+    }
+
+    gir_with_name(module, name);
+    gir_end_compute(module, &written);
+
+    const GirShape shape = gir_module_shape(module, 1, &written, arena);
+    gir_module_free(module);
+
+    return shape;
+}
+
+static void
+test_shape_is_taken_from_the_final_module(void) {
+    Arena *arena = ARENA_ALLOC();
+    const GirShape graphics = compute_shape(false, GIR_NULLPTR, arena);
+    const GirShape async = compute_shape(true, GIR_NULLPTR, arena);
+    const GirShape named = compute_shape(false, "named", arena);
+    CHECK(!gir_shape_equal(&graphics, &async));
+    CHECK(gir_shape_equal(&graphics, &named));
+    arena_release(arena);
+}
+
+static GirShape
+cleared_shape(u32 area_width, Arena *arena) {
+    GirModule *module = gir_module_new();
+    const GirValueId image = default_image(module);
+    const GirClearValue black = {0};
+    const GirValueId cleared = gir_clear(module, image, &black);
+    const GirResourceAccess attachments[] = {{cleared, GIR_ACCESS_COLOR_RW}};
+    const GirExtent2D area = {area_width, 32};
+    GirValueId rendered;
+    gir_begin_rendering_area(module, attachments, 1, &area, 1, 0);
+    gir_bind_graphics_pipeline(module, 0);
+    gir_draw(module, 3, 1);
+    gir_end_rendering(module, &rendered);
+
+    const GirShape shape = gir_module_shape(module, 1, &rendered, arena);
+    gir_module_free(module);
+
+    return shape;
+}
+
+// whether the clear folds hangs on the area covering the image, which the shape records in place
+// of either extent
+static void
+test_shape_records_whether_the_area_covers_a_clear(void) {
+    Arena *arena = ARENA_ALLOC();
+    const GirShape whole = cleared_shape(64, arena);
+    const GirShape half = cleared_shape(32, arena);
+    const GirShape quarter = cleared_shape(16, arena);
+    CHECK(!gir_shape_equal(&whole, &half));
+    CHECK(gir_shape_equal(&half, &quarter));
+    arena_release(arena);
+}
+
 int
 main(void) {
     test_interning();
@@ -1540,6 +1748,9 @@ main(void) {
     test_acceleration_structure_misuse_is_dropped();
     test_acceleration_structure_queries_and_copies();
     test_payload_does_not_change_numbering();
+    test_payload_keeps_the_shape();
+    test_shape_is_taken_from_the_final_module();
+    test_shape_records_whether_the_area_covers_a_clear();
 
     return gir_test_failed;
 }

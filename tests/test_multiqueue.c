@@ -3,6 +3,7 @@
 #include "ir/gir_module.h"
 
 #include "test.h"
+#include "test_view.h"
 
 #define MAX_FOUND 16
 
@@ -116,11 +117,12 @@ struct Found {
 };
 
 static Found
-all_of(const GirProgram *program, GirIRKind kind) {
+all_of(const GirModule *module, const GirProgram *program, GirIRKind kind) {
+    const GirProgramView view = view_of(module, program);
     Found found = {0};
     for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
-        if (gir_program_get(program, id)->kind == kind && found.len < MAX_FOUND) {
+        if (gir_program_view_get(&view, id)->kind == kind && found.len < MAX_FOUND) {
             found.ids[found.len++] = id;
         }
     }
@@ -129,27 +131,27 @@ all_of(const GirProgram *program, GirIRKind kind) {
 }
 
 static const GirBarrier *
-barrier_at(const GirProgram *program, GirValueId id) {
-    const GirIR *ir = gir_program_get(program, id);
+barrier_at(const GirModule *module, const GirProgram *program, GirValueId id) {
+    const GirIR *ir = program_get(module, program, id);
     CHECK(ir->kind == GIR_IR_BARRIER);
 
     return &ir->barrier;
 }
 
 static const GirQueueSync *
-sync_at(const GirProgram *program, GirValueId id) {
-    const GirIR *ir = gir_program_get(program, id);
+sync_at(const GirModule *module, const GirProgram *program, GirValueId id) {
+    const GirIR *ir = program_get(module, program, id);
     CHECK(ir->kind == GIR_IR_QUEUE_SYNC);
 
     return &ir->queue_sync;
 }
 
 static usize
-count_owner_barriers(const GirProgram *program) {
+count_owner_barriers(const GirModule *module, const GirProgram *program) {
     usize count = 0;
-    const Found barriers = all_of(program, GIR_IR_BARRIER);
+    const Found barriers = all_of(module, program, GIR_IR_BARRIER);
     for (usize i = 0; i < barriers.len; i++) {
-        const GirBarrier *barrier = barrier_at(program, barriers.ids[i]);
+        const GirBarrier *barrier = barrier_at(module, program, barriers.ids[i]);
         count += barrier->src_owner != GIR_DOMAIN_NONE || barrier->dst_owner != GIR_DOMAIN_NONE;
     }
 
@@ -157,16 +159,18 @@ count_owner_barriers(const GirProgram *program) {
 }
 
 static GIR_BOOL
-is_concurrent(const GirProgram *program, GirValueId image) {
-    return gir_program_get(program, image)->construct_image.is_concurrent;
+is_concurrent(const GirModule *module, const GirProgram *program, GirValueId image) {
+    return program_get(module, program, image)->construct_image.is_concurrent;
 }
 
 static usize
-count_syncs(const GirProgram *program, GirDomainFlag src, GirDomainFlag dst) {
+count_syncs(
+    const GirModule *module, const GirProgram *program, GirDomainFlag src, GirDomainFlag dst
+) {
     usize count = 0;
-    const Found syncs = all_of(program, GIR_IR_QUEUE_SYNC);
+    const Found syncs = all_of(module, program, GIR_IR_QUEUE_SYNC);
     for (usize i = 0; i < syncs.len; i++) {
-        const GirQueueSync *queue_sync = sync_at(program, syncs.ids[i]);
+        const GirQueueSync *queue_sync = sync_at(module, program, syncs.ids[i]);
         count += queue_sync->src == src && queue_sync->dst == dst;
     }
 
@@ -174,10 +178,12 @@ count_syncs(const GirProgram *program, GirDomainFlag src, GirDomainFlag dst) {
 }
 
 static GirValueId
-sync_between(const GirProgram *program, GirDomainFlag src, GirDomainFlag dst) {
-    const Found syncs = all_of(program, GIR_IR_QUEUE_SYNC);
+sync_between(
+    const GirModule *module, const GirProgram *program, GirDomainFlag src, GirDomainFlag dst
+) {
+    const Found syncs = all_of(module, program, GIR_IR_QUEUE_SYNC);
     for (usize i = 0; i < syncs.len; i++) {
-        const GirQueueSync *queue_sync = sync_at(program, syncs.ids[i]);
+        const GirQueueSync *queue_sync = sync_at(module, program, syncs.ids[i]);
         if (queue_sync->src == src && queue_sync->dst == dst) {
             return syncs.ids[i];
         }
@@ -213,16 +219,16 @@ test_single_queue_has_no_queue_sync_and_no_owners(void) {
 
     GirProgram *program = compile(module, 2, roots);
     if (program) {
-        CHECK(all_of(program, GIR_IR_QUEUE_SYNC).len == 0);
-        CHECK(count_owner_barriers(program) == 0);
-        const Found barriers = all_of(program, GIR_IR_BARRIER);
+        CHECK(all_of(module, program, GIR_IR_QUEUE_SYNC).len == 0);
+        CHECK(count_owner_barriers(module, program) == 0);
+        const Found barriers = all_of(module, program, GIR_IR_BARRIER);
         CHECK(barriers.len != 0);
         for (usize i = 0; i < barriers.len; i++) {
-            CHECK(barrier_at(program, barriers.ids[i])->domain == GIR_DOMAIN_GRAPHICS);
+            CHECK(barrier_at(module, program, barriers.ids[i])->domain == GIR_DOMAIN_GRAPHICS);
         }
 
-        CHECK(!is_concurrent(program, image));
-        CHECK(!is_concurrent(program, imported));
+        CHECK(!is_concurrent(module, program, image));
+        CHECK(!is_concurrent(module, program, imported));
         gir_program_free(program);
     }
 
@@ -240,11 +246,11 @@ test_barriers_of_a_batch_open_it(void) {
 
     GirProgram *program = compile(module, 2, roots);
     if (program) {
-        const Found barriers = all_of(program, GIR_IR_BARRIER);
+        const Found barriers = all_of(module, program, GIR_IR_BARRIER);
         CHECK(barriers.len == 2);
         if (barriers.len == 2) {
-            CHECK(barrier_at(program, barriers.ids[0])->resource == first);
-            CHECK(barrier_at(program, barriers.ids[1])->resource == second);
+            CHECK(barrier_at(module, program, barriers.ids[0])->resource == first);
+            CHECK(barrier_at(module, program, barriers.ids[1])->resource == second);
             CHECK(position_of(program, barriers.ids[1]) + 1 == position_of(program, first_clear));
             CHECK(position_of(program, first_clear) + 1 == position_of(program, second_clear));
         }
@@ -266,10 +272,10 @@ test_transient_image_read_on_another_queue_is_shared(void) {
 
     GirProgram *program = compile(module, 1, &result);
     if (program) {
-        const Found syncs = all_of(program, GIR_IR_QUEUE_SYNC);
+        const Found syncs = all_of(module, program, GIR_IR_QUEUE_SYNC);
         CHECK(syncs.len == 1);
         if (syncs.len == 1) {
-            const GirQueueSync *queue_sync = sync_at(program, syncs.ids[0]);
+            const GirQueueSync *queue_sync = sync_at(module, program, syncs.ids[0]);
             CHECK(queue_sync->src == GIR_DOMAIN_GRAPHICS);
             CHECK(queue_sync->dst == GIR_DOMAIN_COMPUTE);
             CHECK(queue_sync->dst_access == GIR_ACCESS_COMPUTE_SAMPLED);
@@ -277,18 +283,18 @@ test_transient_image_read_on_another_queue_is_shared(void) {
             CHECK(position_of(program, cleared) < position_of(program, syncs.ids[0]));
         }
 
-        const Found barriers = all_of(program, GIR_IR_BARRIER);
+        const Found barriers = all_of(module, program, GIR_IR_BARRIER);
         CHECK(barriers.len == 2);
         if (barriers.len == 2) {
-            const GirBarrier *release = barrier_at(program, barriers.ids[1]);
+            const GirBarrier *release = barrier_at(module, program, barriers.ids[1]);
             CHECK(release->domain == GIR_DOMAIN_GRAPHICS);
             CHECK(release->src_access == GIR_ACCESS_CLEAR);
             CHECK(release->dst_access == GIR_ACCESS_COMPUTE_SAMPLED);
             CHECK(position_of(program, barriers.ids[1]) < position_of(program, syncs.ids[0]));
         }
 
-        CHECK(count_owner_barriers(program) == 0);
-        CHECK(is_concurrent(program, image));
+        CHECK(count_owner_barriers(module, program) == 0);
+        CHECK(is_concurrent(module, program, image));
         gir_program_free(program);
     }
 
@@ -307,21 +313,21 @@ test_imported_image_changes_owner_across_queues(void) {
     GirProgram *program = compile(module, 1, &result);
     if (program) {
         const GirValueId queue_sync =
-            sync_between(program, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
-        CHECK(all_of(program, GIR_IR_QUEUE_SYNC).len == 1);
+            sync_between(module, program, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
+        CHECK(all_of(module, program, GIR_IR_QUEUE_SYNC).len == 1);
         CHECK(queue_sync != GIR_INVALID_VALUE);
 
-        const Found barriers = all_of(program, GIR_IR_BARRIER);
+        const Found barriers = all_of(module, program, GIR_IR_BARRIER);
         CHECK(barriers.len == 3);
         if (barriers.len == 3) {
-            const GirBarrier *release = barrier_at(program, barriers.ids[1]);
+            const GirBarrier *release = barrier_at(module, program, barriers.ids[1]);
             CHECK(release->domain == GIR_DOMAIN_GRAPHICS);
             CHECK(release->src_owner == GIR_DOMAIN_GRAPHICS);
             CHECK(release->dst_owner == GIR_DOMAIN_COMPUTE);
             CHECK(release->src_access == GIR_ACCESS_CLEAR);
             CHECK(release->dst_access == GIR_ACCESS_COMPUTE_SAMPLED);
 
-            const GirBarrier *acquire = barrier_at(program, barriers.ids[2]);
+            const GirBarrier *acquire = barrier_at(module, program, barriers.ids[2]);
             CHECK(acquire->domain == GIR_DOMAIN_COMPUTE);
             CHECK(acquire->src_owner == GIR_DOMAIN_GRAPHICS);
             CHECK(acquire->dst_owner == GIR_DOMAIN_COMPUTE);
@@ -333,7 +339,7 @@ test_imported_image_changes_owner_across_queues(void) {
             CHECK(position_of(program, barriers.ids[2]) + 1 == position_of(program, begin));
         }
 
-        CHECK(!is_concurrent(program, image));
+        CHECK(!is_concurrent(module, program, image));
         gir_program_free(program);
     }
 
@@ -350,16 +356,16 @@ test_buffers_are_handed_over_by_the_queue_sync_alone(void) {
 
     GirProgram *program = compile(module, 1, &result);
     if (program) {
-        const Found syncs = all_of(program, GIR_IR_QUEUE_SYNC);
+        const Found syncs = all_of(module, program, GIR_IR_QUEUE_SYNC);
         CHECK(syncs.len == 1);
         if (syncs.len == 1) {
-            const GirQueueSync *queue_sync = sync_at(program, syncs.ids[0]);
+            const GirQueueSync *queue_sync = sync_at(module, program, syncs.ids[0]);
             CHECK(queue_sync->src == GIR_DOMAIN_GRAPHICS);
             CHECK(queue_sync->dst == GIR_DOMAIN_COMPUTE);
             CHECK(queue_sync->dst_access == GIR_ACCESS_COMPUTE_READ);
         }
 
-        CHECK(all_of(program, GIR_IR_BARRIER).len == 0);
+        CHECK(all_of(module, program, GIR_IR_BARRIER).len == 0);
         gir_program_free(program);
     }
 
@@ -382,18 +388,19 @@ test_owner_keeps_a_shared_image(void) {
 
     GirProgram *program = compile(module, 3, roots);
     if (program) {
-        CHECK(all_of(program, GIR_IR_QUEUE_SYNC).len == 2);
-        CHECK(count_syncs(program, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE) == 1);
-        const GirValueId wait = sync_between(program, GIR_DOMAIN_COMPUTE, GIR_DOMAIN_GRAPHICS);
+        CHECK(all_of(module, program, GIR_IR_QUEUE_SYNC).len == 2);
+        CHECK(count_syncs(module, program, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE) == 1);
+        const GirValueId wait =
+            sync_between(module, program, GIR_DOMAIN_COMPUTE, GIR_DOMAIN_GRAPHICS);
         CHECK(wait != GIR_INVALID_VALUE);
         if (wait != GIR_INVALID_VALUE) {
             CHECK(position_of(program, async_begin) < position_of(program, wait));
             CHECK(position_of(program, owner_begin) < position_of(program, wait));
             CHECK(position_of(program, wait) < position_of(program, rewritten));
-            CHECK(sync_at(program, wait)->dst_access == GIR_ACCESS_CLEAR);
+            CHECK(sync_at(module, program, wait)->dst_access == GIR_ACCESS_CLEAR);
         }
 
-        CHECK(count_owner_barriers(program) == 0);
+        CHECK(count_owner_barriers(module, program) == 0);
         gir_program_free(program);
     }
 
@@ -417,10 +424,10 @@ test_one_queue_sync_collects_every_source(void) {
 
     GirProgram *program = compile(module, 1, &result);
     if (program) {
-        const Found syncs = all_of(program, GIR_IR_QUEUE_SYNC);
+        const Found syncs = all_of(module, program, GIR_IR_QUEUE_SYNC);
         CHECK(syncs.len == 1);
         if (syncs.len == 1) {
-            const GirQueueSync *queue_sync = sync_at(program, syncs.ids[0]);
+            const GirQueueSync *queue_sync = sync_at(module, program, syncs.ids[0]);
             CHECK(queue_sync->src == (GIR_DOMAIN_GRAPHICS | GIR_DOMAIN_TRANSFER));
             CHECK(queue_sync->dst == GIR_DOMAIN_COMPUTE);
             CHECK(
@@ -454,14 +461,14 @@ test_release_then_sync_then_own_barriers(void) {
     GirProgram *program = compile(module, 1, &result);
     if (program) {
         const GirValueId queue_sync =
-            sync_between(program, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
+            sync_between(module, program, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
         CHECK(queue_sync != GIR_INVALID_VALUE);
 
         usize releases = 0;
         usize own = 0;
-        const Found barriers = all_of(program, GIR_IR_BARRIER);
+        const Found barriers = all_of(module, program, GIR_IR_BARRIER);
         for (usize i = 0; i < barriers.len; i++) {
-            const GirBarrier *barrier = barrier_at(program, barriers.ids[i]);
+            const GirBarrier *barrier = barrier_at(module, program, barriers.ids[i]);
             const usize at = position_of(program, barriers.ids[i]);
             if (at > position_of(program, begin) || at < position_of(program, written)) {
                 continue;
@@ -496,22 +503,23 @@ test_return_hands_an_imported_image_back_to_graphics(void) {
 
     GirProgram *program = compile(module, 2, roots);
     if (program) {
-        const GirValueId back = sync_between(program, GIR_DOMAIN_COMPUTE, GIR_DOMAIN_GRAPHICS);
+        const GirValueId back =
+            sync_between(module, program, GIR_DOMAIN_COMPUTE, GIR_DOMAIN_GRAPHICS);
         CHECK(back != GIR_INVALID_VALUE);
-        CHECK(all_of(program, GIR_IR_QUEUE_SYNC).len == 2);
+        CHECK(all_of(module, program, GIR_IR_QUEUE_SYNC).len == 2);
         if (back != GIR_INVALID_VALUE) {
-            CHECK(sync_at(program, back)->dst_access == GIR_ACCESS_COMPUTE_SAMPLED);
+            CHECK(sync_at(module, program, back)->dst_access == GIR_ACCESS_COMPUTE_SAMPLED);
         }
 
-        const Found barriers = all_of(program, GIR_IR_BARRIER);
+        const Found barriers = all_of(module, program, GIR_IR_BARRIER);
         CHECK(barriers.len == 5);
         if (barriers.len == 5) {
-            const GirBarrier *release = barrier_at(program, barriers.ids[3]);
+            const GirBarrier *release = barrier_at(module, program, barriers.ids[3]);
             CHECK(release->domain == GIR_DOMAIN_COMPUTE);
             CHECK(release->src_owner == GIR_DOMAIN_COMPUTE);
             CHECK(release->dst_owner == GIR_DOMAIN_GRAPHICS);
 
-            const GirBarrier *acquire = barrier_at(program, barriers.ids[4]);
+            const GirBarrier *acquire = barrier_at(module, program, barriers.ids[4]);
             CHECK(acquire->domain == GIR_DOMAIN_GRAPHICS);
             CHECK(acquire->src_owner == GIR_DOMAIN_COMPUTE);
             CHECK(acquire->dst_owner == GIR_DOMAIN_GRAPHICS);
@@ -538,8 +546,8 @@ test_return_leaves_transient_images_alone(void) {
 
     GirProgram *program = compile(module, 2, roots);
     if (program) {
-        CHECK(all_of(program, GIR_IR_QUEUE_SYNC).len == 1);
-        CHECK(count_owner_barriers(program) == 0);
+        CHECK(all_of(module, program, GIR_IR_QUEUE_SYNC).len == 1);
+        CHECK(count_owner_barriers(module, program) == 0);
         gir_program_free(program);
     }
 

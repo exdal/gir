@@ -281,6 +281,7 @@ gir_module_compile(
         .arena = arena,
         .instructions = instructions,
         .instructions_len = gir_compile_layout(arena, &walk, instructions),
+        .module_len = module->instructions.len,
     };
     if (pipelines) {
         program->pipelines = *pipelines;
@@ -288,39 +289,150 @@ gir_module_compile(
 
     temp_end(scratch);
 
-    GirModule *ir = push_array(arena, GirModule, 1);
-    program->ir = ir;
-    *ir = *module;
-    ir->arena = arena;
-    gir_array_copy(arena, &ir->instructions, &module->instructions);
-    gir_array_copy(arena, &ir->resolutions, &module->resolutions);
+    // the passes change a copy that dies with the compile, and record into the program what they
+    // change as they change it, so the program keeps nothing of the module
+    Arena *copy_arena = ARENA_ALLOC();
+    GirModule copy = *module;
+    copy.arena = copy_arena;
+    gir_array_copy(copy_arena, &copy.instructions, &module->instructions);
+    gir_array_copy(copy_arena, &copy.resolutions, &module->resolutions);
 
-    Arena *schedule_arena = ARENA_ALLOC();
     GirMap batches = {0};
-    GIR_BOOL is_ready = gir_program_analyze(program, ir, pipelines);
+    GIR_BOOL is_ready = gir_program_analyze(program, &copy, pipelines);
     if (is_ready) {
-        gir_program_fold_clears(program, ir);
-        is_ready = gir_program_schedule(program, ir, schedule_arena, &batches) &&
-                   gir_program_sync(program, ir, &batches);
+        gir_program_fold_clears(program, &copy);
+        is_ready = gir_program_schedule(program, &copy, copy_arena, &batches) &&
+                   gir_program_sync(program, &copy, &batches);
     }
 
-    arena_release(schedule_arena);
+    if (is_ready) {
+        gir_program_schedule_barriers(program, &copy);
+        gir_program_fold_barriers(program, &copy);
+        gir_program_normalize_barriers(program, &copy);
+        gir_program_take_own(program, &copy);
+    }
+
+    arena_release(copy_arena);
     if (!is_ready) {
         gir_program_free(program);
 
         return GIR_NULLPTR;
     }
 
-    gir_program_schedule_barriers(program, ir);
-    gir_program_fold_barriers(program, ir);
-    gir_program_normalize_barriers(program, ir);
-
     return program;
 }
 
+void
+gir_program_take_own(GirProgram *program, const GirModule *module) {
+    GIR_ASSERT(module->instructions.len >= program->module_len);
+
+    const u32 own_len = module->instructions.len - program->module_len;
+    const GirIR *own = &module->instructions.data[program->module_len];
+    for (u32 i = 0; i < own_len; i++) {
+        // these hold no pointers, so a copy owns all of them
+        GIR_ASSERT(own[i].kind == GIR_IR_BARRIER || own[i].kind == GIR_IR_QUEUE_SYNC);
+    }
+
+    program->own = gir_array_clone(program->arena, own, own_len, sizeof(*own));
+    program->own_len = own_len;
+}
+
+void
+gir_program_fold_into(
+    Arena *arena, const GirModule *module, GirBeginRendering *begin, const GirFoldedClear *folded,
+    u32 folded_len
+) {
+    GirAttachment *attachments =
+        gir_array_clone(arena, begin->attachments, begin->attachments_len, sizeof(*attachments));
+    GirAttachmentClear *clears =
+        push_array_no_zero(arena, GirAttachmentClear, begin->clears_len + folded_len);
+    if (begin->clears_len != 0) {
+        memcpy(clears, begin->clears, begin->clears_len * sizeof(*clears));
+    }
+
+    for (u32 i = 0; i < folded_len; i++) {
+        const GirIR *ir = gir_module_get(module, folded[i].clear);
+        GIR_ASSERT(ir->kind == GIR_IR_CLEAR && folded[i].attachment < begin->attachments_len);
+
+        attachments[folded[i].attachment].resource = ir->clear.attachment;
+        clears[begin->clears_len + i] =
+            (GirAttachmentClear){.attachment = ir->clear.attachment, .color = ir->clear.color};
+    }
+
+    begin->attachments = attachments;
+    begin->clears = clears;
+    begin->clears_len += folded_len;
+}
+
+static GirIR *
+gir_program_remake(Arena *arena, const GirIR **instructions, GirValueId id) {
+    GirIR *remade = push_array_no_zero(arena, GirIR, 1);
+    *remade = *instructions[id];
+    instructions[id] = remade;
+
+    return remade;
+}
+
+GirProgramView
+gir_program_view(const GirProgram *program, const GirModule *module, Arena *arena) {
+    if (module->instructions.len != program->module_len) {
+        return (GirProgramView){0};
+    }
+
+    const u32 len = program->module_len + program->own_len;
+    const GirIR **instructions = push_array_no_zero(arena, const GirIR *, GIR_MAX(len, 1));
+    for (u32 i = 0; i < program->module_len; i++) {
+        instructions[i] = gir_module_get(module, i);
+    }
+
+    for (u32 i = 0; i < program->own_len; i++) {
+        instructions[program->module_len + i] = &program->own[i];
+    }
+
+    const GirFoldedClearArray *folded = &program->folded_clears;
+    for (u32 first = 0; first < folded->len;) {
+        const GirValueId begin = folded->data[first].begin;
+        u32 end = first;
+        while (end < folded->len && folded->data[end].begin == begin) {
+            end++;
+        }
+
+        GirIR *remade = gir_program_remake(arena, instructions, begin);
+        GIR_ASSERT(remade->kind == GIR_IR_BEGIN_RENDERING);
+
+        gir_program_fold_into(
+            arena,
+            module,
+            &remade->begin_rendering,
+            &folded->data[first],
+            end - first
+        );
+        first = end;
+    }
+
+    for (u32 i = 0; i < program->rewired_results.len; i++) {
+        const GirRewiredResult *rewired = &program->rewired_results.data[i];
+        GirIR *remade = gir_program_remake(arena, instructions, rewired->result);
+        GIR_ASSERT(remade->kind == GIR_IR_PASS_RESULT);
+
+        remade->pass_result.resource = rewired->resource;
+    }
+
+    for (u32 i = 0; i < program->concurrent_images.len; i++) {
+        GirIR *remade = gir_program_remake(arena, instructions, program->concurrent_images.data[i]);
+        GIR_ASSERT(remade->kind == GIR_IR_CONSTRUCT_IMAGE);
+
+        remade->construct_image.is_concurrent = true;
+    }
+
+    return (GirProgramView){.instructions = instructions, .len = len};
+}
+
 const GirIR *
-gir_program_get(const GirProgram *program, GirValueId id) {
-    return gir_module_get(program->ir, id);
+gir_program_view_get(const GirProgramView *view, GirValueId id) {
+    GIR_ASSERT(id < view->len);
+
+    return view->instructions[id];
 }
 
 void

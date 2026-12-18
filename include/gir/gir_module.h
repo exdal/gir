@@ -215,9 +215,11 @@ void gir_trace_rays(GirModule *module, u32 width, u32 height, u32 depth);
 // Returns GIR_NULLPTR for invalid or cyclic value dependencies, or descriptors that do not fit the
 // pipelines they are consumed by. A GIR_NULLPTR pipelines checks nothing against a reflection, so
 // it only suits modules that write no descriptors.
-// Compiling leaves the module unchanged. The program owns a copy of the IR until gir_program_free,
-// but it shares the module's payload arrays, so the module must outlive the program. The program
-// also keeps pipelines for callbacks to resolve their descriptors, so its user must outlive it too.
+// Compiling leaves the module unchanged, and the program keeps nothing of it: it holds no payload
+// and no pointer into the module, which may be freed right after. The program runs on any module
+// whose shape equals this one's (see gir_execute), with that module's payload. What it decided also
+// rests on what pipelines reflected, so a program is only reused against the same reflection. The
+// program keeps pipelines for callbacks to resolve their descriptors, so its user must outlive it.
 GirProgram *gir_module_compile(
     const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
     const GirValueId *roots

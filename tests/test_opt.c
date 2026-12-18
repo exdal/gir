@@ -3,6 +3,7 @@
 #include "ir/gir_module.h"
 
 #include "test.h"
+#include "test_view.h"
 #include <string.h>
 
 #define FORMAT       GIR_FORMAT_RGBA8_SRGB
@@ -73,19 +74,21 @@ position_of(const GirProgram *program, GirValueId id) {
 }
 
 static usize
-count_kind(const GirProgram *program, GirIRKind kind) {
+count_kind(const GirModule *module, const GirProgram *program, GirIRKind kind) {
+    const GirProgramView view = view_of(module, program);
     usize count = 0;
     for (usize i = 0; i < program->instructions_len; i++) {
-        count += gir_program_get(program, program->instructions[i])->kind == kind;
+        count += gir_program_view_get(&view, program->instructions[i])->kind == kind;
     }
 
     return count;
 }
 
 static GirValueId
-first_of(const GirProgram *program, GirIRKind kind) {
+first_of(const GirModule *module, const GirProgram *program, GirIRKind kind) {
+    const GirProgramView view = view_of(module, program);
     for (usize i = 0; i < program->instructions_len; i++) {
-        if (gir_program_get(program, program->instructions[i])->kind == kind) {
+        if (gir_program_view_get(&view, program->instructions[i])->kind == kind) {
             return program->instructions[i];
         }
     }
@@ -101,11 +104,12 @@ struct Barriers {
 
 // Pass GIR_INVALID_VALUE to list every barrier, and a resource to list the ones for its root.
 static Barriers
-barriers_of(const GirProgram *program, GirValueId resource) {
+barriers_of(const GirModule *module, const GirProgram *program, GirValueId resource) {
+    const GirProgramView view = view_of(module, program);
     Barriers found = {0};
     for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
-        const GirIR *ir = gir_program_get(program, id);
+        const GirIR *ir = gir_program_view_get(&view, id);
         if (ir->kind != GIR_IR_BARRIER) {
             continue;
         }
@@ -121,10 +125,11 @@ barriers_of(const GirProgram *program, GirValueId resource) {
 }
 
 static usize
-count_memory_barriers(const GirProgram *program) {
+count_memory_barriers(const GirModule *module, const GirProgram *program) {
+    const GirProgramView view = view_of(module, program);
     usize count = 0;
     for (usize i = 0; i < program->instructions_len; i++) {
-        const GirIR *ir = gir_program_get(program, program->instructions[i]);
+        const GirIR *ir = gir_program_view_get(&view, program->instructions[i]);
         count += ir->kind == GIR_IR_BARRIER && gir_barrier_is_memory(&ir->barrier);
     }
 
@@ -132,9 +137,10 @@ count_memory_barriers(const GirProgram *program) {
 }
 
 static GirValueId
-first_memory_barrier(const GirProgram *program) {
+first_memory_barrier(const GirModule *module, const GirProgram *program) {
+    const GirProgramView view = view_of(module, program);
     for (usize i = 0; i < program->instructions_len; i++) {
-        const GirIR *ir = gir_program_get(program, program->instructions[i]);
+        const GirIR *ir = gir_program_view_get(&view, program->instructions[i]);
         if (ir->kind == GIR_IR_BARRIER && gir_barrier_is_memory(&ir->barrier)) {
             return program->instructions[i];
         }
@@ -144,12 +150,13 @@ first_memory_barrier(const GirProgram *program) {
 }
 
 static usize
-runs_between(const GirProgram *program, usize lo, usize hi) {
+runs_between(const GirModule *module, const GirProgram *program, usize lo, usize hi) {
+    const GirProgramView view = view_of(module, program);
     usize runs = 0;
     GIR_BOOL is_open = false;
     for (usize i = lo + 1; i < hi; i++) {
         const GIR_BOOL is_barrier =
-            gir_program_get(program, program->instructions[i])->kind == GIR_IR_BARRIER;
+            gir_program_view_get(&view, program->instructions[i])->kind == GIR_IR_BARRIER;
         runs += is_barrier && !is_open;
         is_open = is_barrier;
     }
@@ -235,7 +242,7 @@ test_clears_gather_their_barriers(void) {
         CHECK(position_of(program, cleared[2]) == position_of(program, cleared[0]) + 2);
 
         const usize first_clear = position_of(program, cleared[0]);
-        const Barriers all = barriers_of(program, GIR_INVALID_VALUE);
+        const Barriers all = barriers_of(module, program, GIR_INVALID_VALUE);
         CHECK(all.len == 7);
         CHECK(first_clear >= 4);
         if (all.len == 7 && first_clear >= 4) {
@@ -243,7 +250,8 @@ test_clears_gather_their_barriers(void) {
                 CHECK(position_of(program, all.ids[i]) == first_clear - 4 + i);
             }
 
-            const usize begin_at = position_of(program, first_of(program, GIR_IR_BEGIN_RENDERING));
+            const usize begin_at =
+                position_of(program, first_of(module, program, GIR_IR_BEGIN_RENDERING));
             for (usize i = 4; i < 7; i++) {
                 CHECK(position_of(program, all.ids[i]) == begin_at - 7 + i);
             }
@@ -273,8 +281,9 @@ test_barrier_does_not_climb_above_a_pass(void) {
 
     GirProgram *program = compile(module, results[1]);
     if (program) {
-        const usize first_end = position_of(program, first_of(program, GIR_IR_END_RENDERING));
-        const Barriers on_second = barriers_of(program, second);
+        const usize first_end =
+            position_of(program, first_of(module, program, GIR_IR_END_RENDERING));
+        const Barriers on_second = barriers_of(module, program, second);
         CHECK(on_second.len == 1);
         if (on_second.len == 1) {
             CHECK(position_of(program, on_second.ids[0]) > first_end);
@@ -304,9 +313,10 @@ test_buffer_barrier_does_not_climb_above_its_own_use(void) {
     GirProgram *program = compile(module, end);
     if (program) {
         const usize copy_at = position_of(program, copied);
-        const usize begin_at = position_of(program, first_of(program, GIR_IR_BEGIN_RENDERING));
-        const Barriers on_staging = barriers_of(program, staging);
-        const Barriers on_vertices = barriers_of(program, vertices);
+        const usize begin_at =
+            position_of(program, first_of(module, program, GIR_IR_BEGIN_RENDERING));
+        const Barriers on_staging = barriers_of(module, program, staging);
+        const Barriers on_vertices = barriers_of(module, program, vertices);
         CHECK(on_staging.len == 1 && on_vertices.len == 1);
         if (on_staging.len == 1 && on_vertices.len == 1) {
             CHECK(position_of(program, on_staging.ids[0]) < copy_at);
@@ -314,7 +324,7 @@ test_buffer_barrier_does_not_climb_above_its_own_use(void) {
             CHECK(position_of(program, on_vertices.ids[0]) < begin_at);
         }
 
-        CHECK(count_memory_barriers(program) == 0);
+        CHECK(count_memory_barriers(module, program) == 0);
         gir_program_free(program);
     }
 
@@ -338,13 +348,13 @@ test_unrelated_buffer_barriers_fold_into_one_memory_barrier(void) {
 
     GirProgram *program = compile(module, end);
     if (program) {
-        CHECK(count_memory_barriers(program) == 1);
-        CHECK(barriers_of(program, staging).len == 0);
-        CHECK(barriers_of(program, vertices).len == 0);
+        CHECK(count_memory_barriers(module, program) == 1);
+        CHECK(barriers_of(module, program, staging).len == 0);
+        CHECK(barriers_of(module, program, vertices).len == 0);
 
-        const GirValueId memory = first_memory_barrier(program);
+        const GirValueId memory = first_memory_barrier(module, program);
         if (memory != GIR_INVALID_VALUE) {
-            const GirBarrier *barrier = &gir_program_get(program, memory)->barrier;
+            const GirBarrier *barrier = &program_get(module, program, memory)->barrier;
             CHECK(position_of(program, memory) < position_of(program, copied));
             CHECK(barrier->src_access == GIR_ACCESS_HOST_WRITE);
             CHECK(barrier->dst_access == (GIR_ACCESS_COPY_READ | GIR_ACCESS_ATTRIBUTE_READ));
@@ -379,10 +389,10 @@ test_barriers_sharing_a_source_merge_their_destinations(void) {
 
         GirProgram *program = compile(module, end);
         if (program) {
-            CHECK(count_memory_barriers(program) == 1);
-            const GirValueId memory = first_memory_barrier(program);
+            CHECK(count_memory_barriers(module, program) == 1);
+            const GirValueId memory = first_memory_barrier(module, program);
             if (memory != GIR_INVALID_VALUE) {
-                const GirBarrier *barrier = &gir_program_get(program, memory)->barrier;
+                const GirBarrier *barrier = &program_get(module, program, memory)->barrier;
                 const GirAccess src = is_mixed ? GIR_ACCESS_HOST_WRITE | GIR_ACCESS_COPY_WRITE
                                                : GIR_ACCESS_HOST_WRITE;
                 CHECK(barrier->src_access == src);
@@ -425,9 +435,9 @@ test_a_pass_between_barriers_keeps_them_separate(void) {
 
     GirProgram *program = compile(module, end[0]);
     if (program) {
-        CHECK(count_memory_barriers(program) == 1);
-        CHECK(barriers_of(program, GIR_INVALID_VALUE).len == 2);
-        const GirValueId memory = first_memory_barrier(program);
+        CHECK(count_memory_barriers(module, program) == 1);
+        CHECK(barriers_of(module, program, GIR_INVALID_VALUE).len == 2);
+        const GirValueId memory = first_memory_barrier(module, program);
         CHECK(position_of(program, memory) > position_of(program, rewritten_begin));
         gir_program_free(program);
     }
@@ -443,10 +453,11 @@ test_folded_color_clear_becomes_a_load_op(void) {
 
     GirProgram *program = compile(module, end);
     if (program) {
-        CHECK(count_kind(program, GIR_IR_CLEAR) == 0);
-        CHECK(count_kind(program, GIR_IR_BEGIN_RENDERING) == 1);
+        CHECK(count_kind(module, program, GIR_IR_CLEAR) == 0);
+        CHECK(count_kind(module, program, GIR_IR_BEGIN_RENDERING) == 1);
         const GirBeginRendering *begin =
-            &gir_program_get(program, first_of(program, GIR_IR_BEGIN_RENDERING))->begin_rendering;
+            &program_get(module, program, first_of(module, program, GIR_IR_BEGIN_RENDERING))
+                 ->begin_rendering;
         CHECK(begin->clears_len == 1);
         CHECK(begin->attachments_len == 1 && begin->attachments[0].resource == target);
         if (begin->clears_len == 1) {
@@ -454,10 +465,10 @@ test_folded_color_clear_becomes_a_load_op(void) {
             CHECK(begin->clears[0].color.color_f32[3] == 1.0f);
         }
 
-        const Barriers all = barriers_of(program, GIR_INVALID_VALUE);
+        const Barriers all = barriers_of(module, program, GIR_INVALID_VALUE);
         CHECK(all.len == 1);
         if (all.len == 1) {
-            const GirBarrier *barrier = &gir_program_get(program, all.ids[0])->barrier;
+            const GirBarrier *barrier = &program_get(module, program, all.ids[0])->barrier;
             CHECK(barrier->resource == target);
             CHECK(barrier->src_access == GIR_ACCESS_NONE);
             CHECK(barrier->dst_access == GIR_ACCESS_COLOR_RW);
@@ -500,11 +511,11 @@ test_folded_depth_clear_still_waits_on_the_previous_writer(void) {
 
     GirProgram *program = compile(module, results[0]);
     if (program) {
-        CHECK(count_kind(program, GIR_IR_CLEAR) == 0);
-        const Barriers on_depth = barriers_of(program, depth);
+        CHECK(count_kind(module, program, GIR_IR_CLEAR) == 0);
+        const Barriers on_depth = barriers_of(module, program, depth);
         CHECK(on_depth.len == 1);
         if (on_depth.len == 1) {
-            const GirBarrier *barrier = &gir_program_get(program, on_depth.ids[0])->barrier;
+            const GirBarrier *barrier = &program_get(module, program, on_depth.ids[0])->barrier;
             CHECK(barrier->src_access == GIR_ACCESS_DEPTH_STENCIL_RW);
             CHECK(barrier->dst_access == GIR_ACCESS_DEPTH_STENCIL_RW);
             CHECK(barrier->is_discard);
@@ -528,9 +539,10 @@ test_clear_read_by_a_non_rendering_user_stays_a_transfer_command(void) {
 
     GirProgram *program = compile_all(module, 2, roots);
     if (program) {
-        CHECK(count_kind(program, GIR_IR_CLEAR) == 1);
+        CHECK(count_kind(module, program, GIR_IR_CLEAR) == 1);
         const GirBeginRendering *begin =
-            &gir_program_get(program, first_of(program, GIR_IR_BEGIN_RENDERING))->begin_rendering;
+            &program_get(module, program, first_of(module, program, GIR_IR_BEGIN_RENDERING))
+                 ->begin_rendering;
         CHECK(begin->clears_len == 0);
         gir_program_free(program);
     }
@@ -589,9 +601,9 @@ test_clears_covering_more_than_the_pass_keep_their_transfer(void) {
 
         GirProgram *program = compile(module, end);
         if (program) {
-            CHECK(count_kind(program, GIR_IR_CLEAR) == 1);
+            CHECK(count_kind(module, program, GIR_IR_CLEAR) == 1);
             const GirBeginRendering *begin =
-                &gir_program_get(program, first_of(program, GIR_IR_BEGIN_RENDERING))
+                &program_get(module, program, first_of(module, program, GIR_IR_BEGIN_RENDERING))
                      ->begin_rendering;
             CHECK(begin->clears_len == 0);
             gir_program_free(program);
@@ -1156,9 +1168,9 @@ test_independent_chains_gather_their_barriers_per_batch(void) {
         const usize second_lo = min_of(a2_at, b2_at);
         const usize second_hi = max_of(a2_at, b2_at);
         CHECK(first_hi < second_lo);
-        CHECK(runs_between(program, first_lo, first_hi) == 0);
-        CHECK(runs_between(program, first_hi, second_lo) == 1);
-        CHECK(runs_between(program, second_lo, second_hi) == 0);
+        CHECK(runs_between(module, program, first_lo, first_hi) == 0);
+        CHECK(runs_between(module, program, first_hi, second_lo) == 1);
+        CHECK(runs_between(module, program, second_lo, second_hi) == 0);
         gir_program_free(program);
     }
 
@@ -1193,12 +1205,12 @@ test_three_independent_chains_interleave_by_batch(void) {
                 hi[step] = max_of(hi[step], at);
             }
 
-            CHECK(runs_between(program, lo[step], hi[step]) == 0);
+            CHECK(runs_between(module, program, lo[step], hi[step]) == 0);
         }
 
         CHECK(hi[0] < lo[1]);
         CHECK(hi[1] < lo[2]);
-        CHECK(runs_between(program, lo[0], hi[2]) == 2);
+        CHECK(runs_between(module, program, lo[0], hi[2]) == 2);
         gir_program_free(program);
     }
 
@@ -1237,7 +1249,7 @@ test_a_write_stays_behind_the_pass_that_read_the_image(void) {
             const usize read_at = position_of(program, read_begin);
             const usize write_at = position_of(program, write_begin);
             CHECK(read_at < write_at);
-            CHECK(runs_between(program, read_at, write_at) >= 1);
+            CHECK(runs_between(module, program, read_at, write_at) >= 1);
             gir_program_free(program);
         }
 
@@ -1268,11 +1280,12 @@ test_buffer_and_image_barriers_of_one_batch_share_a_run(void) {
     if (program) {
         const usize first_hi = max_of(position_of(program, a1), position_of(program, b1));
         const usize second_lo = min_of(position_of(program, a2), position_of(program, b2));
-        CHECK(runs_between(program, first_hi, second_lo) == 1);
+        CHECK(runs_between(module, program, first_hi, second_lo) == 1);
 
         usize between = 0;
         for (usize i = first_hi + 1; i < second_lo; i++) {
-            between += gir_program_get(program, program->instructions[i])->kind == GIR_IR_BARRIER;
+            between +=
+                program_get(module, program, program->instructions[i])->kind == GIR_IR_BARRIER;
         }
 
         CHECK(between >= 2);
@@ -1368,7 +1381,7 @@ test_a_per_mip_chain_keeps_its_order(void) {
             const usize previous = position_of(program, begins[i - 1]);
             const usize next = position_of(program, begins[i]);
             CHECK(previous < next);
-            CHECK(runs_between(program, previous, next) >= 1);
+            CHECK(runs_between(module, program, previous, next) >= 1);
         }
 
         gir_program_free(program);
@@ -1409,7 +1422,7 @@ test_barriers_on_an_acquired_image_follow_the_acquire(void) {
     GirProgram *program = compile(module, gir_present(module, results[0]));
     if (program) {
         const usize defined_at = position_of(program, image);
-        const Barriers on_image = barriers_of(program, image);
+        const Barriers on_image = barriers_of(module, program, image);
         CHECK(defined_at != ~(usize)0);
         CHECK(on_image.len >= 1);
         for (usize i = 0; i < on_image.len; i++) {
@@ -1450,9 +1463,9 @@ build_module(GirModule *module) {
     return (Built){.redrawn = redrawn, .copied = gir_copy_image(module, cleared, sink)};
 }
 
-// program resolves the values a and b refer to, which the caller has found equal in both
+// view resolves the values a and b refer to, which the caller has found equal in both
 static GIR_BOOL
-is_same_ir(const GirProgram *program, const GirIR *a, const GirIR *b) {
+is_same_ir(const GirProgramView *view, const GirIR *a, const GirIR *b) {
     if (a->kind != b->kind) {
         return false;
     }
@@ -1513,7 +1526,7 @@ is_same_ir(const GirProgram *program, const GirIR *a, const GirIR *b) {
         // offsets live in each module's arena, so their contents are what must match
         const GirBindVertexBuffers *x = &a->bind_vertex_buffers;
         const GirBindVertexBuffers *y = &b->bind_vertex_buffers;
-        const GirIR *buffers = gir_program_get(program, x->buffers);
+        const GirIR *buffers = gir_program_view_get(view, x->buffers);
         if (x->pass != y->pass || x->first_binding != y->first_binding ||
             x->buffers != y->buffers) {
             return false;
@@ -1547,18 +1560,19 @@ is_same_ir(const GirProgram *program, const GirIR *a, const GirIR *b) {
 }
 
 static GIR_BOOL
-is_same_program(const GirProgram *a, const GirProgram *b) {
-    if (a->instructions_len != b->instructions_len ||
-        a->ir->instructions.len != b->ir->instructions.len) {
+is_same_program(
+    const GirModule *a_module, const GirProgram *a, const GirModule *b_module, const GirProgram *b
+) {
+    const GirProgramView a_view = view_of(a_module, a);
+    const GirProgramView b_view = view_of(b_module, b);
+    if (a->instructions_len != b->instructions_len || a_view.len != b_view.len) {
         return false;
     }
 
     for (usize i = 0; i < a->instructions_len; i++) {
-        if (a->instructions[i] != b->instructions[i] || !is_same_ir(
-                                                            a,
-                                                            gir_program_get(a, a->instructions[i]),
-                                                            gir_program_get(b, b->instructions[i])
-                                                        )) {
+        const GirIR *x = gir_program_view_get(&a_view, a->instructions[i]);
+        const GirIR *y = gir_program_view_get(&b_view, b->instructions[i]);
+        if (a->instructions[i] != b->instructions[i] || !is_same_ir(&a_view, x, y)) {
             return false;
         }
     }
@@ -1589,8 +1603,9 @@ test_compile_leaves_the_module_untouched(void) {
     for (u32 pass = 0; pass < 2; pass++) {
         GirProgram *program = compile_all(module, pass == 0 ? 1 : 2, roots);
         if (program) {
-            CHECK(program->ir->instructions.len > len);
-            CHECK(program->ir->instructions.data != module->instructions.data);
+            // what compile added is the program's own, the module keeps its instructions
+            CHECK(program->module_len == len);
+            CHECK(program->own_len > 0);
             gir_program_free(program);
         }
 
@@ -1626,12 +1641,12 @@ test_compiling_twice_gives_the_same_program(void) {
         GirProgram *first = compile_all(module, count, roots);
         GirProgram *second = compile_all(module, count, roots);
         if (first && second) {
-            CHECK(is_same_program(first, second));
+            CHECK(is_same_program(module, first, module, second));
             if (count == 1) {
-                CHECK(count_kind(first, GIR_IR_CLEAR) == 0);
-                CHECK(count_memory_barriers(first) == 1);
+                CHECK(count_kind(module, first, GIR_IR_CLEAR) == 0);
+                CHECK(count_memory_barriers(module, first) == 1);
             } else {
-                CHECK(count_kind(first, GIR_IR_CLEAR) == 1);
+                CHECK(count_kind(module, first, GIR_IR_CLEAR) == 1);
             }
         }
 
@@ -1660,9 +1675,9 @@ test_compile_does_not_depend_on_earlier_compiles(void) {
     GirProgram *again = compile_all(reused, 2, roots);
     GirProgram *clean = compile_all(fresh, 2, roots);
     if (warmup && again && clean) {
-        CHECK(count_kind(warmup, GIR_IR_CLEAR) == 0);
-        CHECK(count_kind(again, GIR_IR_CLEAR) == 1);
-        CHECK(is_same_program(again, clean));
+        CHECK(count_kind(reused, warmup, GIR_IR_CLEAR) == 0);
+        CHECK(count_kind(reused, again, GIR_IR_CLEAR) == 1);
+        CHECK(is_same_program(reused, again, fresh, clean));
     }
 
     if (warmup) {

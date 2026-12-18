@@ -1,3 +1,5 @@
+#include "exec/gir_execute.h"
+
 #include "compiler/gir_program.h"
 #include "exec/gir_recorder.h"
 #include "exec/gir_runtime_value.h"
@@ -64,7 +66,8 @@ typedef struct GirExec GirExec;
 struct GirExec {
     Arena *arena;
     const GirProgram *program;
-    const GirModule *ir;
+    // every instruction is read through it, so what compile changed applies to this module
+    GirProgramView view;
     const GirDriver *driver;
     GirDriverFrame *frame;
     GirRuntimeValue *values;
@@ -360,7 +363,7 @@ gir_exec_record_barriers(GirExec *exec, const GirValueId *ids, u32 len) {
 
     GirDriverBarrier *barriers = push_array(exec->arena, GirDriverBarrier, len);
     for (u32 i = 0; i < len; i++) {
-        const GirBarrier *barrier = &gir_program_get(exec->program, ids[i])->barrier;
+        const GirBarrier *barrier = &gir_program_view_get(&exec->view, ids[i])->barrier;
         GirDriverBarrier *out = &barriers[i];
         *out = (GirDriverBarrier){
             .target = GIR_BARRIER_TARGET_MEMORY,
@@ -1601,7 +1604,7 @@ gir_recorder_render_area(const GirRecorder *recorder) {
 
 GIR_BOOL
 gir_recorder_buffer(const GirRecorder *recorder, GirValueId id, GirBuffer *buffer) {
-    if (id >= recorder->exec->ir->instructions.len) {
+    if (id >= recorder->exec->view.len) {
         return false;
     }
 
@@ -1628,7 +1631,7 @@ gir_recorder_image(
     const GirRecorder *recorder, GirValueId id, GirImageView *image, GirAccess *access
 ) {
     const GirExec *exec = recorder->exec;
-    if (id >= exec->ir->instructions.len) {
+    if (id >= exec->view.len) {
         return false;
     }
 
@@ -2408,13 +2411,13 @@ gir_exec_run(GirExec *exec) {
     const GirProgram *program = exec->program;
     for (usize pc = 0; pc < program->instructions_len;) {
         const GirValueId id = program->instructions[pc];
-        const GirIR *ir = gir_program_get(program, id);
+        const GirIR *ir = gir_program_view_get(&exec->view, id);
         switch (ir->kind) {
         case GIR_IR_BARRIER: {
             const GirDomainFlag domain = ir->barrier.domain;
             const usize start = pc;
             while (pc < program->instructions_len) {
-                const GirIR *next = gir_program_get(program, program->instructions[pc]);
+                const GirIR *next = gir_program_view_get(&exec->view, program->instructions[pc]);
                 if (next->kind != GIR_IR_BARRIER || next->barrier.domain != domain) {
                     break;
                 }
@@ -2486,22 +2489,27 @@ gir_exec_finish(GirExec *exec) {
 }
 
 GirResult
-gir_execute(const GirProgram *program, const GirDriver *driver) {
-    if (!program || !driver) {
+gir_execute_in(
+    const GirProgram *program, const GirModule *module, const GirDriver *driver, Arena *scratch
+) {
+    // only the count is checked here, an equal shape is the caller's to make sure of
+    if (!program || !module || !driver || !scratch ||
+        module->instructions.len != program->module_len) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
+    const Temp temp = temp_begin(scratch);
     GirExec exec = {
-        .arena = ARENA_ALLOC(),
+        .arena = scratch,
         .program = program,
-        .ir = program->ir,
         .driver = driver,
     };
-    exec.values = push_array(exec.arena, GirRuntimeValue, program->ir->instructions.len);
+    exec.view = gir_program_view(program, module, exec.arena);
+    exec.values = push_array(exec.arena, GirRuntimeValue, exec.view.len);
 
     GirResult result = driver->begin_frame(driver->user, &exec.frame);
     if (result != GIR_SUCCESS) {
-        arena_release(exec.arena);
+        temp_end(temp);
 
         return result;
     }
@@ -2509,14 +2517,27 @@ gir_execute(const GirProgram *program, const GirDriver *driver) {
     result = gir_exec_run(&exec);
     if (result != GIR_SUCCESS) {
         driver->abort_frame(exec.frame);
-        arena_release(exec.arena);
+        temp_end(temp);
 
         return result;
     }
 
     gir_exec_finish(&exec);
     result = driver->submit_frame(exec.frame, exec.submits.data, exec.submits.len);
-    arena_release(exec.arena);
+    temp_end(temp);
+
+    return result;
+}
+
+GirResult
+gir_execute(const GirProgram *program, const GirModule *module, const GirDriver *driver) {
+    if (!program || !module || !driver) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    Arena *scratch = ARENA_ALLOC();
+    const GirResult result = gir_execute_in(program, module, driver, scratch);
+    arena_release(scratch);
 
     return result;
 }

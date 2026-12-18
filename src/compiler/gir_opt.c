@@ -28,24 +28,6 @@ gir_opt_insert(GirValueId *ids, usize *len, usize at, GirValueId id) {
     (*len)++;
 }
 
-static GirValueId
-gir_opt_first_element(const GirModule *module, GirValueId id) {
-    const GirValueId root = gir_module_resource_root(module, id);
-    if (root >= module->instructions.len || gir_module_get(module, root)->kind != GIR_IR_ARRAY) {
-        return id;
-    }
-
-    const GirArray *array = &gir_module_get(module, root)->array;
-    for (u32 i = 0; i < array->elements_len; i++) {
-        const GirValueId element = gir_opt_first_element(module, array->elements[i]);
-        if (element != GIR_INVALID_VALUE) {
-            return element;
-        }
-    }
-
-    return GIR_INVALID_VALUE;
-}
-
 // a load op clears the one mip and layer the view renders to, and only the depth aspect
 static GIR_BOOL
 gir_opt_is_single_image(const GirModule *module, GirValueId source) {
@@ -72,68 +54,16 @@ gir_opt_is_single_image(const GirModule *module, GirValueId source) {
     }
 }
 
-// the attachment the executor sizes a rendering pass from when the pass names no area
+// the pass found when it was recorded whether its area covers the image the clear writes
 static GIR_BOOL
-gir_opt_sizing_attachment(
-    const GirModule *module, const GirBeginRendering *pass, GirValueId *sizing
-) {
-    const GirAccess ranges[] = {GIR_ACCESS_COLOR_RW, GIR_ACCESS_DEPTH_STENCIL_RW};
-    for (u32 range = 0; range < 2; range++) {
-        for (u32 i = 0; i < pass->attachments_len; i++) {
-            const GirAttachment *attachment = &pass->attachments[i];
-            if ((gir_module_resolve_access(module, attachment->access) & ranges[range]) == 0) {
-                continue;
-            }
-
-            const GirValueId element = gir_opt_first_element(module, attachment->resource);
-            if (element != GIR_INVALID_VALUE) {
-                *sizing = element;
-
-                return true;
-            }
+gir_opt_is_covered(const GirBeginRendering *pass, GirValueId cleared) {
+    for (u32 i = 0; i < pass->attachments_len; i++) {
+        if (pass->attachments[i].resource == cleared) {
+            return pass->attachments[i].is_covered;
         }
     }
 
     return false;
-}
-
-static GIR_BOOL
-gir_opt_extent_of(const GirModule *module, GirValueId image, GirExtent2D *extent) {
-    GirExtent3D full;
-    if (!gir_module_image_extent(module, image, &full)) {
-        return false;
-    }
-
-    *extent = (GirExtent2D){.width = full.width, .height = full.height};
-
-    return true;
-}
-
-// a load op clears only the render area, so the area has to be the whole image
-static GIR_BOOL
-gir_opt_pass_covers(
-    const GirModule *module, const GirBeginRendering *pass, GirValueId cleared, GirValueId source
-) {
-    if (pass->layer_count != 1) {
-        return false;
-    }
-
-    GirValueId sizing = GIR_INVALID_VALUE;
-    const GIR_BOOL has_sizing = gir_opt_sizing_attachment(module, pass, &sizing);
-    if (!pass->has_render_area && has_sizing && sizing == cleared) {
-        return true;
-    }
-
-    GirExtent2D area = pass->render_area;
-    GIR_BOOL has_area = pass->has_render_area;
-    if (!has_area && has_sizing) {
-        has_area = gir_opt_extent_of(module, sizing, &area);
-    }
-
-    GirExtent2D image;
-
-    return has_area && gir_opt_extent_of(module, source, &image) && area.width == image.width &&
-           area.height == image.height;
 }
 
 static GIR_BOOL
@@ -162,44 +92,30 @@ gir_opt_is_folded(const GirModule *module, const u8 *state, GirValueId id) {
            state[id] == GIR_OPT_RENDERED;
 }
 
+// the program keeps which attachment took which clear, never the color, so a view folds the same
+// clears with the colors of the module it runs on
 static void
-gir_opt_fold_rendering(GirModule *module, const u8 *state, GirBeginRendering *begin) {
-    u32 folded_len = 0;
+gir_opt_fold_rendering(GirProgram *program, GirModule *module, const u8 *state, GirValueId id) {
+    GirBeginRendering *begin = &module->instructions.data[id].begin_rendering;
+    const u32 first = program->folded_clears.len;
     for (u32 i = 0; i < begin->attachments_len; i++) {
-        folded_len += gir_opt_is_folded(module, state, begin->attachments[i].resource);
-    }
-
-    if (folded_len == 0) {
-        return;
-    }
-
-    GirAttachment *attachments = gir_array_clone(
-        module->arena,
-        begin->attachments,
-        begin->attachments_len,
-        sizeof(*attachments)
-    );
-    GirAttachmentClear *clears =
-        push_array_no_zero(module->arena, GirAttachmentClear, begin->clears_len + folded_len);
-    if (begin->clears_len != 0) {
-        memcpy(clears, begin->clears, begin->clears_len * sizeof(*clears));
-    }
-
-    u32 clears_len = begin->clears_len;
-    for (u32 i = 0; i < begin->attachments_len; i++) {
-        if (!gir_opt_is_folded(module, state, attachments[i].resource)) {
-            continue;
+        const GirValueId attachment = begin->attachments[i].resource;
+        if (gir_opt_is_folded(module, state, attachment)) {
+            const GirFoldedClear folded = {.begin = id, .attachment = i, .clear = attachment};
+            gir_array_push(program->arena, &program->folded_clears, folded);
         }
-
-        const GirClear *clear = &module->instructions.data[attachments[i].resource].clear;
-        attachments[i].resource = clear->attachment;
-        clears[clears_len++] =
-            (GirAttachmentClear){.attachment = clear->attachment, .color = clear->color};
     }
 
-    begin->attachments = attachments;
-    begin->clears = clears;
-    begin->clears_len = clears_len;
+    const u32 folded_len = program->folded_clears.len - first;
+    if (folded_len != 0) {
+        gir_program_fold_into(
+            module->arena,
+            module,
+            begin,
+            &program->folded_clears.data[first],
+            folded_len
+        );
+    }
 }
 
 void
@@ -239,12 +155,7 @@ gir_program_fold_clears(GirProgram *program, GirModule *module) {
             case GIR_IR_BEGIN_RENDERING: {
                 state[operand] |= GIR_OPT_RENDERED;
                 is_allowed = gir_opt_is_written_by(module, &ir->begin_rendering, operand) &&
-                             gir_opt_pass_covers(
-                                 module,
-                                 &ir->begin_rendering,
-                                 operand,
-                                 used->clear.attachment
-                             );
+                             gir_opt_is_covered(&ir->begin_rendering, operand);
             } break;
             case GIR_IR_PASS_RESULT: is_allowed = ir->pass_result.resource == operand; break;
             default:;
@@ -274,13 +185,16 @@ gir_program_fold_clears(GirProgram *program, GirModule *module) {
     for (usize i = 0; i < kept_len; i++) {
         GirIR *ir = &module->instructions.data[kept[i]];
         switch (ir->kind) {
-        case GIR_IR_BEGIN_RENDERING: {
-            gir_opt_fold_rendering(module, state, &ir->begin_rendering);
-        } break;
+        case GIR_IR_BEGIN_RENDERING: gir_opt_fold_rendering(program, module, state, kept[i]); break;
         case GIR_IR_PASS_RESULT: {
             if (gir_opt_is_folded(module, state, ir->pass_result.resource)) {
-                ir->pass_result.resource =
-                    module->instructions.data[ir->pass_result.resource].clear.attachment;
+                const GirRewiredResult rewired = {
+                    .result = kept[i],
+                    .resource =
+                        module->instructions.data[ir->pass_result.resource].clear.attachment,
+                };
+                gir_array_push(program->arena, &program->rewired_results, rewired);
+                ir->pass_result.resource = rewired.resource;
             }
         } break;
         default:;

@@ -3,6 +3,7 @@
 
 #include "gir/gir_access.h"
 #include "gir/gir_common.h"
+#include "gir/gir_context.h"
 #include "gir/gir_driver.h"
 #include "gir/gir_geom.h"
 #include "gir/gir_module.h"

@@ -1284,6 +1284,7 @@ gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches) 
         GIR_ASSERT(image->kind == GIR_IR_CONSTRUCT_IMAGE);
 
         image->construct_image.is_concurrent = true;
+        gir_array_push(program->arena, &program->concurrent_images, sync.concurrent.data[i]);
     }
 
     if (sync.order.len != 0) {

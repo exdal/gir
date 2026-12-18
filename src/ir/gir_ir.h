@@ -250,6 +250,10 @@ typedef struct GirAttachment GirAttachment;
 struct GirAttachment {
     GirValueId resource;
     GirValueId access;
+    // Set only on a rendering attachment a clear produced, when the render area spans the whole
+    // image the clear writes, so the clear can become the pass's load op. Found when the pass is
+    // recorded, so compiling reads no extents.
+    GIR_BOOL is_covered;
 };
 
 typedef struct GirAttachmentClear GirAttachmentClear;
@@ -633,6 +637,12 @@ GIR_BOOL gir_descriptor_image_value(const GirDescriptor *descriptor, GirValueId 
 GIR_BOOL gir_descriptor_buffer_value(const GirDescriptor *descriptor, GirValueId *buffer);
 GIR_BOOL gir_descriptor_resource(const GirDescriptor *descriptor, GirValueId *resource);
 GIR_BOOL gir_descriptor_supports_type(const GirDescriptor *descriptor, GirDescriptorType type);
+// What a descriptor write has to pass. Compiling reads a descriptor's handles, offset and range
+// only through these.
+GIR_BOOL gir_descriptor_is_sampler_null(const GirDescriptor *descriptor);
+GIR_BOOL gir_descriptor_is_view_null(const GirDescriptor *descriptor);
+GIR_BOOL gir_descriptor_is_acceleration_structure_null(const GirDescriptor *descriptor);
+GIR_BOOL gir_descriptor_is_range_invalid(const GirDescriptor *descriptor);
 
 GIR_BOOL gir_draw_count_buffer(const GirDrawCount *count, GirValueId *buffer);
 u32 gir_scaled(u64 count, f32 scale);
@@ -648,6 +658,18 @@ GirDrawContext *gir_ir_draw_context(GirIR *ir);
 
 GIR_BOOL gir_ir_next_operand(const GirIR *ir, u32 *cursor, GirValueId *operand);
 GIR_BOOL gir_ir_next_resource_effect(const GirIR *ir, u32 *cursor, GirResourceEffect *effect);
+
+typedef struct GirShapeWriter GirShapeWriter;
+struct GirShapeWriter {
+    Arena *arena;
+    GirByteArray bytes;
+};
+
+void gir_shape_write_u32(GirShapeWriter *writer, u32 value);
+// Writes what compiling depends on in ir, by contents: its kind, every structural field, and the
+// predicates compile reads in place of the payload they test. Payload compile never reads is left
+// out, so instructions that differ only in it write the same bytes.
+void gir_ir_write_shape(GirShapeWriter *writer, const GirIR *ir);
 
 GirResourceResolution
 gir_ir_resolution_for(GirValueId id, const GirIR *ir, const GirResourceResolution *next);
