@@ -1007,7 +1007,7 @@ gir_record(GirModule *module, GirCallbackFn fn, const void *user, usize user_siz
     void *given = (void *)user;
     if (user_size != 0) {
         // aligned for any type the bytes may hold
-        given = arena_push(module->arena, user_size, GIR_ALIGNOF(max_align_t), false);
+        given = arena_push(module->arena, user_size, ARENA_MAX_ALIGN, false);
         memcpy(given, user, user_size);
     }
 

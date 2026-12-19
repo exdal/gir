@@ -1499,7 +1499,13 @@ is_same_ir(const GirProgramView *view, const GirIR *a, const GirIR *b) {
         return false;
     }
 
+    // field by field where padding or bytes past a union's member hold whatever was left there
     switch (a->kind) {
+    case GIR_IR_TYPE:
+        return a->type.kind == b->type.kind && a->type.format == b->type.format &&
+               a->type.samples == b->type.samples;
+    case GIR_IR_CONST:
+        return a->constant.kind == b->constant.kind && a->constant.access == b->constant.access;
     case GIR_IR_BARRIER:
         return a->barrier.resource == b->barrier.resource &&
                gir_subresource_equal(a->barrier.range, b->barrier.range) &&

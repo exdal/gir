@@ -454,7 +454,8 @@ gir_vulkan_create_transient_buffer(
         for (u32 i = 0; i < frame->segments.len; i++) {
             GirVulkanSegment *segment = &frame->segments.data[i];
             GirVirtualAllocation allocation;
-            u64 offset;
+            // set only when placed, which MSVC does not see through the &&
+            u64 offset = 0;
             const GIR_BOOL is_placed =
                 segment->location == location &&
                 gir_virtual_allocate(segment->linear, &request, &allocation, &offset);

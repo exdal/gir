@@ -139,7 +139,7 @@ nth_id(const GirModule *module, const GirProgram *program, GirIRKind kind, usize
 
 static const GirIR *
 nth(const GirModule *module, const GirProgram *program, GirIRKind kind, usize n) {
-    static const GirIR missing;
+    static const GirIR missing = {0};
     const GirValueId id = nth_id(module, program, kind, n);
 
     return id == GIR_INVALID_VALUE ? &missing : program_get(module, program, id);

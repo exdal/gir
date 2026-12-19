@@ -713,13 +713,13 @@ test_unknown_buffer_root_starts_at_host_write(void) {
             .module_len = module->instructions.len,
         };
         // sync runs on a copy, as in a compile, and its additions become the program's own
-        GirModule copy = *module;
-        copy.arena = unknown.arena;
-        gir_array_copy(unknown.arena, &copy.instructions, &module->instructions);
-        gir_array_copy(unknown.arena, &copy.resolutions, &module->resolutions);
+        GirModule synced = *module;
+        synced.arena = unknown.arena;
+        gir_array_copy(unknown.arena, &synced.instructions, &module->instructions);
+        gir_array_copy(unknown.arena, &synced.resolutions, &module->resolutions);
         const GirMap batches = {0};
-        CHECK(gir_program_sync(&unknown, &copy, &batches));
-        gir_program_take_own(&unknown, &copy);
+        CHECK(gir_program_sync(&unknown, &synced, &batches));
+        gir_program_take_own(&unknown, &synced);
 
         const Barriers on_source = barriers_of(module, &unknown, source);
         CHECK(on_source.len == 1);

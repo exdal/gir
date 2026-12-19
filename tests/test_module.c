@@ -1604,7 +1604,7 @@ record_shaped_frame(GirModule *module, const ShapePayload *payload) {
     gir_ssa_bind_buffer_range(module, 0, 1, filled, payload->offset, payload->size);
     gir_ssa_bind_vertex_buffer(module, 0, copied, payload->offset);
     gir_draw_range(module, payload->count, payload->count, payload->count, payload->count);
-    gir_ssa_draw_indirect(module, filled, payload->count, payload->offset, payload->size);
+    gir_ssa_draw_indirect(module, filled, payload->count, payload->offset, (u32)payload->size);
     gir_record(module, ignore_recorder, &payload->user, sizeof(payload->user));
     gir_ssa_end_rendering(module, rendered);
 

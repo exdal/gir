@@ -57,6 +57,16 @@ void arena_pop(Arena *arena, u64 amount);
 Temp temp_begin(Arena *arena);
 void temp_end(Temp temp);
 
+// has max_align_t's alignment, which MSVC's C headers do not define
+typedef union ArenaMaxAlign ArenaMaxAlign;
+union ArenaMaxAlign {
+    long double long_double;
+    long long long_long;
+    void *pointer;
+    void (*function)(void);
+};
+#define ARENA_MAX_ALIGN GIR_ALIGNOF(ArenaMaxAlign)
+
 #define push_array(a, T, c)                                                                        \
     (T *)arena_push((a), sizeof(T) * (c), (8 > GIR_ALIGNOF(T) ? 8 : GIR_ALIGNOF(T)), (GIR_BOOL)1)
 #define push_array_no_zero(a, T, c)                                                                \

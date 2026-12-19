@@ -14,8 +14,11 @@ endif()
 
 if(MSVC)
     set(GIR_WARNINGS /W4)
+    # tests check compile-time constants on purpose
+    set(GIR_TEST_WARNINGS ${GIR_WARNINGS} /wd4127)
 else()
     set(GIR_WARNINGS -Wall -Wextra -Wpedantic)
+    set(GIR_TEST_WARNINGS ${GIR_WARNINGS})
 endif()
 
 add_library(gir STATIC
@@ -64,7 +67,7 @@ foreach(name test_foundation test_module test_ir test_access test_pass test_opt 
     add_executable(${name} tests/${name}.c)
     target_include_directories(${name} PRIVATE src)
     target_link_libraries(${name} PRIVATE gir)
-    target_compile_options(${name} PRIVATE ${GIR_WARNINGS})
+    target_compile_options(${name} PRIVATE ${GIR_TEST_WARNINGS})
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
 
@@ -99,7 +102,7 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
     target_compile_definitions(test_vulkan PRIVATE _CRT_SECURE_NO_WARNINGS GIR_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
     target_include_directories(test_vulkan PRIVATE src)
     target_link_libraries(test_vulkan PRIVATE gir_vulkan gir Vulkan::Vulkan)
-    target_compile_options(test_vulkan PRIVATE ${GIR_WARNINGS})
+    target_compile_options(test_vulkan PRIVATE ${GIR_TEST_WARNINGS})
     add_test(NAME test_vulkan COMMAND test_vulkan)
     # an acquire that never returns would otherwise hang the run
     set_tests_properties(test_vulkan PROPERTIES TIMEOUT 120)
