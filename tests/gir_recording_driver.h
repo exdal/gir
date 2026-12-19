@@ -39,8 +39,13 @@ struct GirDriverFrame {
     GirDriverFrame *next;
 };
 
+struct GirDriverRing {
+    u64 id;
+};
+
 struct GirRecordingDriver {
     GirDriver driver; // pass &recording.driver to gir_execute
+    u64 next_ring;
     char *log;
     usize log_len;
     usize log_cap;
@@ -820,7 +825,32 @@ gir_recording_destroy_pipeline(void *user, GirPipelineId pipeline) {
 }
 
 static GirResult
-gir_recording_begin_frame(void *user, GirDriverFrame **frame) {
+gir_recording_create_ring(void *user, GirDriverRing **ring) {
+    GirRecordingDriver *recording = (GirRecordingDriver *)user;
+    GirDriverRing *created = (GirDriverRing *)calloc(1, sizeof(GirDriverRing));
+    if (created == GIR_NULLPTR) {
+        abort();
+    }
+
+    created->id = ++recording->next_ring;
+    *ring = created;
+    gir_recording_append(recording, "create_ring out_ring=%llu\n", GIR_RECORDING_ULL(created->id));
+
+    return GIR_SUCCESS;
+}
+
+static void
+gir_recording_destroy_ring(void *user, GirDriverRing *ring) {
+    gir_recording_append(
+        (GirRecordingDriver *)user,
+        "destroy_ring ring=%llu\n",
+        GIR_RECORDING_ULL(ring->id)
+    );
+    free(ring);
+}
+
+static GirResult
+gir_recording_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **frame) {
     GirRecordingDriver *recording = (GirRecordingDriver *)user;
     GirDriverFrame *created = (GirDriverFrame *)calloc(1, sizeof(GirDriverFrame));
     if (created == GIR_NULLPTR) {
@@ -832,15 +862,34 @@ gir_recording_begin_frame(void *user, GirDriverFrame **frame) {
     created->next = recording->frames;
     recording->frames = created;
     *frame = created;
-    gir_recording_append(recording, "begin_frame out_frame=%llu\n", GIR_RECORDING_ULL(created->id));
+    if (ring == GIR_NULLPTR) {
+        gir_recording_append(
+            recording,
+            "begin_frame out_frame=%llu\n",
+            GIR_RECORDING_ULL(created->id)
+        );
+    } else {
+        gir_recording_append(
+            recording,
+            "begin_frame ring=%llu out_frame=%llu\n",
+            GIR_RECORDING_ULL(ring->id),
+            GIR_RECORDING_ULL(created->id)
+        );
+    }
 
     return GIR_SUCCESS;
+}
+
+static void
+gir_recording_sync_point(GirRecordingDriver *recording, const GirSyncPoint *point) {
+    gir_recording_append(recording, "{%u,%llu}", point->queue, GIR_RECORDING_ULL(point->value));
 }
 
 // every domain runs on queue 0, whose value counts the submitted frames
 static GirResult
 gir_recording_submit_frame(
-    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, GirSyncPoint *sync_point
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, const GirSyncPoint *waits,
+    u32 waits_len, GirSyncPoint *sync_point
 ) {
     GirRecordingDriver *recording = frame->recording;
     *sync_point = (GirSyncPoint){.queue = 0, .value = ++recording->submitted};
@@ -850,6 +899,11 @@ gir_recording_submit_frame(
         GIR_RECORDING_ULL(frame->id)
     );
     GIR_RECORDING_ARRAY(recording, submits, submits_len, gir_recording_submit);
+    if (waits_len != 0) {
+        gir_recording_append(recording, " waits=");
+        GIR_RECORDING_ARRAY(recording, waits, waits_len, gir_recording_sync_point);
+    }
+
     gir_recording_append(recording, "\n");
 
     return GIR_SUCCESS;
@@ -1658,6 +1712,13 @@ gir_recording_driver_init(GirRecordingDriver *recording) {
             gir_recording_cmd_write_acceleration_structure_properties,
         .cmd_copy_acceleration_structure = gir_recording_cmd_copy_acceleration_structure,
     };
+}
+
+// call after gir_recording_driver_init, before the driver is used
+static inline void
+gir_recording_driver_enable_rings(GirRecordingDriver *recording) {
+    recording->driver.create_ring = gir_recording_create_ring;
+    recording->driver.destroy_ring = gir_recording_destroy_ring;
 }
 
 static void

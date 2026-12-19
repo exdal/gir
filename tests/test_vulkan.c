@@ -2443,6 +2443,8 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
 #define SYNC_POINT_FRAMES           (3 * SYNC_POINT_FRAMES_IN_FLIGHT + 1)
 // enough chained dispatches that a read without a wait is caught
 #define SYNC_POINT_HEAVY_PASSES 1500u
+// a spin pass's repeats, about 90 ms on a desktop gpu, so work not ordered after it overlaps it
+#define SYNC_POINT_SPIN 1000000u
 
 typedef struct SyncPointRun SyncPointRun;
 struct SyncPointRun {
@@ -2450,7 +2452,85 @@ struct SyncPointRun {
     GirDriver driver;
     Compute compute;
     GirPipelineId pipeline;
+    // copies one buffer into another, adding the push constant's add
+    Compute snapshot_compute;
+    GirPipelineId snapshot;
+    // adds the push constant's add as many times as it says, slowly
+    Compute spin_compute;
+    GirPipelineId spin;
 };
+
+typedef struct SpinPush SpinPush;
+struct SpinPush {
+    u32 add;
+    u32 count;
+    u32 repeats;
+};
+
+static GIR_BOOL
+create_spin_pipeline(SyncPointRun *run) {
+    static const GirDescriptorBinding bindings[] = {{
+        .set = 0,
+        .binding = 0,
+        .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .count = 1,
+        .stages = GIR_SHADER_STAGE_COMPUTE,
+        .usage = GIR_DESCRIPTOR_USAGE_READ_WRITE,
+    }};
+    compute_load(&run->spin_compute, "spin.comp", bindings, 1, sizeof(SpinPush), LOCAL_64);
+    const GirResult result =
+        run->driver.create_pipeline(run->driver.user, &run->spin_compute.info, &run->spin);
+    CHECK(result == GIR_SUCCESS);
+
+    return result == GIR_SUCCESS;
+}
+
+// one pass adding `repeats` to every element, which keeps its queue busy for a while
+static GirValueId
+spin_pass(
+    GirModule *module, const SyncPointRun *run, GirValueId buffer, GirDomainFlag domain, u32 repeats
+) {
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    const SpinPush constants = {.add = 1, .count = QUEUE_ELEMENTS, .repeats = repeats};
+    gir_ssa_begin_compute(module, attachments, 1);
+    gir_with_domain(module, domain);
+    gir_bind_compute_pipeline(module, run->spin);
+    gir_ssa_bind_buffer(module, 0, 0, buffer);
+    gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
+    gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
+    GirValueId end;
+    gir_ssa_end_compute(module, &end);
+
+    return end;
+}
+
+static GIR_BOOL
+create_snapshot_pipeline(SyncPointRun *run) {
+    static const GirDescriptorBinding bindings[] = {
+        {
+            .set = 0,
+            .binding = 0,
+            .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .count = 1,
+            .stages = GIR_SHADER_STAGE_COMPUTE,
+            .usage = GIR_DESCRIPTOR_USAGE_READ,
+        },
+        {
+            .set = 0,
+            .binding = 1,
+            .type = GIR_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .count = 1,
+            .stages = GIR_SHADER_STAGE_COMPUTE,
+            .usage = GIR_DESCRIPTOR_USAGE_READ_WRITE,
+        },
+    };
+    compute_load(&run->snapshot_compute, "snapshot.comp", bindings, 2, sizeof(AddPush), LOCAL_64);
+    const GirResult result =
+        run->driver.create_pipeline(run->driver.user, &run->snapshot_compute.info, &run->snapshot);
+    CHECK(result == GIR_SUCCESS);
+
+    return result == GIR_SUCCESS;
+}
 
 typedef struct SyncPointBuffer SyncPointBuffer;
 struct SyncPointBuffer {
@@ -2485,20 +2565,32 @@ sync_point_buffer_free(SyncPointRun *run, SyncPointBuffer *target) {
     }
 }
 
+// a module of chained passes adding `add` each and its program, null if it did not compile
+static GirProgram *
+sync_point_program(
+    SyncPointRun *run, const SyncPointBuffer *target, GirDomainFlag domain, u32 passes, u32 add,
+    GirModule **module
+) {
+    *module = gir_module_new();
+    GirValueId value = gir_ssa_import_buffer(*module, &target->buffer, GIR_ACCESS_NONE);
+    for (u32 i = 0; i < passes; i++) {
+        value = add_pass(*module, run->pipeline, value, domain, add);
+    }
+
+    GirProgram *program = gir_module_compile_roots(*module, &run->driver.pipelines, 1, &value);
+    CHECK(program != GIR_NULLPTR);
+
+    return program;
+}
+
 // executes a frame of chained passes adding `add` each, without waiting for it
 static GirResult
 sync_point_frame(
     SyncPointRun *run, const SyncPointBuffer *target, GirDomainFlag domain, u32 passes, u32 add,
     GirSyncPoint *sync_point
 ) {
-    GirModule *module = gir_module_new();
-    GirValueId value = gir_ssa_import_buffer(module, &target->buffer, GIR_ACCESS_NONE);
-    for (u32 i = 0; i < passes; i++) {
-        value = add_pass(module, run->pipeline, value, domain, add);
-    }
-
-    GirProgram *program = gir_module_compile_roots(module, &run->driver.pipelines, 1, &value);
-    CHECK(program != GIR_NULLPTR);
+    GirModule *module;
+    GirProgram *program = sync_point_program(run, target, domain, passes, add, &module);
     GirResult result = GIR_ERROR_INVALID_PROGRAM;
     if (program) {
         result = gir_execute(program, module, &run->driver, sync_point);
@@ -2661,6 +2753,397 @@ case_a_sync_point_covers_the_queues_of_its_frame(
     sync_point_buffer_free(run, &light);
 }
 
+// a spinning frame on one queue then one on another that snapshots the buffer
+// the second goes out while the first runs, so a snapshot taken without waiting is partial
+static void
+case_frames_on_two_queues_keep_their_order(
+    const Env *env, SyncPointRun *run, GirDomainFlag first, GirDomainFlag second, const char *what
+) {
+    if (!env->compute_queue) {
+        printf("note: %s: no second queue family, skipping\n", what);
+
+        return;
+    }
+
+    SyncPointBuffer target = {0};
+    SyncPointBuffer snapshot = {0};
+    GirModule *modules[2] = {0};
+    GirProgram *programs[2] = {0};
+    if (sync_point_buffer_new(run, &target) && sync_point_buffer_new(run, &snapshot)) {
+        modules[0] = gir_module_new();
+        GirValueId spun = gir_ssa_import_buffer(modules[0], &target.buffer, GIR_ACCESS_NONE);
+        spun = spin_pass(modules[0], run, spun, first, SYNC_POINT_SPIN);
+        programs[0] = gir_module_compile_roots(modules[0], &run->driver.pipelines, 1, &spun);
+        CHECK(programs[0] != GIR_NULLPTR);
+        modules[1] = gir_module_new();
+        const GirValueId src = gir_ssa_import_buffer(modules[1], &target.buffer, GIR_ACCESS_NONE);
+        const GirValueId dst = gir_ssa_import_buffer(modules[1], &snapshot.buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess attachments[] = {
+            {src, GIR_ACCESS_COMPUTE_READ},
+            {dst, GIR_ACCESS_COMPUTE_WRITE},
+        };
+        const AddPush constants = {.add = 0, .count = QUEUE_ELEMENTS};
+        gir_ssa_begin_compute(modules[1], attachments, 2);
+        gir_with_domain(modules[1], second);
+        gir_bind_compute_pipeline(modules[1], run->snapshot);
+        gir_ssa_bind_buffer(modules[1], 0, 0, src);
+        gir_ssa_bind_buffer(modules[1], 0, 1, dst);
+        gir_push_constant_bytes(modules[1], 0, sizeof(constants), &constants);
+        gir_dispatch_invocations(modules[1], QUEUE_ELEMENTS, 1, 1);
+        GirValueId ends[2];
+        gir_ssa_end_compute(modules[1], ends);
+        programs[1] = gir_module_compile_roots(modules[1], &run->driver.pipelines, 1, &ends[1]);
+        CHECK(programs[1] != GIR_NULLPTR);
+
+        // both are compiled first, so the second goes out right after the first
+        GIR_BOOL is_submitted = programs[0] && programs[1];
+        for (u32 i = 0; is_submitted && i < 2; i++) {
+            is_submitted =
+                gir_execute(programs[i], modules[i], &run->driver, GIR_NULLPTR) == GIR_SUCCESS;
+            CHECK(is_submitted);
+        }
+
+        CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+        if (is_submitted) {
+            check_added(snapshot.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, SYNC_POINT_SPIN, 0, what);
+        }
+    }
+
+    for (u32 i = 0; i < 2; i++) {
+        if (programs[i]) {
+            gir_program_free(programs[i]);
+        }
+
+        if (modules[i]) {
+            gir_module_free(modules[i]);
+        }
+    }
+
+    sync_point_buffer_free(run, &target);
+    sync_point_buffer_free(run, &snapshot);
+}
+
+// records a frame of one spin pass into context and submits it, after the point unless it is zero
+static GirResult
+sync_point_spin_frame(
+    SyncPointRun *run, GirContext *context, const SyncPointBuffer *target, GirDomainFlag domain,
+    u32 repeats, GirSyncPoint after, GirSyncPoint *sync_point
+) {
+    GirModule *module = gir_begin(context);
+    gir_after(module, after);
+    const GirValueId buffer = gir_import_buffer(module, &target->buffer, GIR_ACCESS_NONE);
+    const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
+    const SpinPush constants = {.add = 1, .count = QUEUE_ELEMENTS, .repeats = repeats};
+    gir_begin_compute(module, attachments, 1);
+    gir_with_domain(module, domain);
+    gir_bind_compute_pipeline(module, run->spin);
+    gir_bind_buffer(module, 0, 0, buffer);
+    gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
+    gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
+    gir_end_compute(module);
+    // nothing in the frame reads the buffer after, so it is kept to keep the pass
+    gir_keep(module, buffer);
+
+    return gir_submit(context, sync_point);
+}
+
+// records a frame into context that snapshots src into dst, after the point unless it is zero
+static GirResult
+sync_point_snapshot_frame(
+    SyncPointRun *run, GirContext *context, const SyncPointBuffer *src, const SyncPointBuffer *dst,
+    GirDomainFlag domain, GirSyncPoint after
+) {
+    GirModule *module = gir_begin(context);
+    gir_after(module, after);
+    const GirValueId from = gir_import_buffer(module, &src->buffer, GIR_ACCESS_NONE);
+    const GirValueId to = gir_import_buffer(module, &dst->buffer, GIR_ACCESS_NONE);
+    const GirResourceAccess attachments[] = {
+        {from, GIR_ACCESS_COMPUTE_READ},
+        {to, GIR_ACCESS_COMPUTE_WRITE},
+    };
+    const AddPush constants = {.add = 0, .count = QUEUE_ELEMENTS};
+    gir_begin_compute(module, attachments, 2);
+    gir_with_domain(module, domain);
+    gir_bind_compute_pipeline(module, run->snapshot);
+    gir_bind_buffer(module, 0, 0, from);
+    gir_bind_buffer(module, 0, 1, to);
+    gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
+    gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
+    gir_end_compute(module);
+    gir_keep(module, to);
+    GirSyncPoint ignored;
+    const GirResult result = gir_submit(context, &ignored);
+    CHECK(result == GIR_SUCCESS);
+
+    return result;
+}
+
+// a frame after another context's point starts once the point is reached
+// the same frame without the point overlaps the spin, which shows the spin is long enough
+static void
+case_a_frame_after_a_point_waits_for_it(const Env *env, SyncPointRun *run, const char *what) {
+    if (!env->compute_queue) {
+        printf("note: %s: no second queue family, skipping\n", what);
+
+        return;
+    }
+
+    GirContext *spinner = gir_context_new(&run->driver);
+    GirContext *reader = gir_context_new(&run->driver);
+    SyncPointBuffer targets[2] = {0};
+    SyncPointBuffer snapshots[2] = {0};
+    GIR_BOOL is_ready = spinner && reader;
+    for (u32 i = 0; is_ready && i < 2; i++) {
+        is_ready =
+            sync_point_buffer_new(run, &targets[i]) && sync_point_buffer_new(run, &snapshots[i]);
+    }
+
+    CHECK(is_ready);
+    // the first frame goes without the point, the second after it
+    GIR_BOOL is_submitted = is_ready;
+    for (u32 i = 0; is_submitted && i < 2; i++) {
+        GirSyncPoint spun = {0};
+        is_submitted = sync_point_spin_frame(
+                           run,
+                           spinner,
+                           &targets[i],
+                           GIR_DOMAIN_COMPUTE,
+                           SYNC_POINT_SPIN,
+                           (GirSyncPoint){0},
+                           &spun
+                       ) == GIR_SUCCESS &&
+                       sync_point_snapshot_frame(
+                           run,
+                           reader,
+                           &targets[i],
+                           &snapshots[i],
+                           GIR_DOMAIN_GRAPHICS,
+                           i == 1 ? spun : (GirSyncPoint){0}
+                       ) == GIR_SUCCESS;
+        CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    }
+
+    CHECK(is_submitted);
+    if (is_submitted) {
+        check_added(snapshots[1].values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, SYNC_POINT_SPIN, 0, what);
+        // without timelines every frame waits for all earlier ones, so nothing overlaps
+        if (env->has_timeline) {
+            GIR_BOOL is_partial = false;
+            for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
+                is_partial = is_partial || snapshots[0].values[i] != i + SYNC_POINT_SPIN;
+            }
+
+            if (!is_partial) {
+                fprintf(stderr, "%s: a frame not after the spin saw all of it\n", what);
+            }
+
+            CHECK(is_partial);
+        }
+    }
+
+    gir_context_free(spinner);
+    gir_context_free(reader);
+    for (u32 i = 0; i < 2; i++) {
+        sync_point_buffer_free(run, &targets[i]);
+        sync_point_buffer_free(run, &snapshots[i]);
+    }
+}
+
+// a context busy on another queue holds up neither another context's frames nor their slots
+// the other submits one frame more than it has in flight, so a shared ring would wait on the busy one
+static void
+case_a_busy_context_leaves_another_free(const Env *env, SyncPointRun *run, const char *what) {
+    if (!env->compute_queue) {
+        printf("note: %s: no second queue family, skipping\n", what);
+
+        return;
+    }
+
+    // without timelines every frame hands off to every queue, so contexts still run in lockstep
+    if (!env->has_timeline) {
+        printf("note: %s: contexts run in lockstep without timelines, skipping\n", what);
+
+        return;
+    }
+
+    GirContext *busy = gir_context_new(&run->driver);
+    GirContext *other = gir_context_new(&run->driver);
+    SyncPointBuffer heavy[SYNC_POINT_FRAMES_IN_FLIGHT] = {0};
+    SyncPointBuffer light = {0};
+    GIR_BOOL is_ready = busy && other && sync_point_buffer_new(run, &light);
+    for (u32 i = 0; is_ready && i < SYNC_POINT_FRAMES_IN_FLIGHT; i++) {
+        is_ready = sync_point_buffer_new(run, &heavy[i]);
+    }
+
+    CHECK(is_ready);
+    GirSyncPoint busy_point = {0};
+    GirSyncPoint other_point = {0};
+    GIR_BOOL is_submitted = is_ready;
+    for (u32 i = 0; is_submitted && i < SYNC_POINT_FRAMES_IN_FLIGHT; i++) {
+        is_submitted = sync_point_spin_frame(
+                           run,
+                           busy,
+                           &heavy[i],
+                           GIR_DOMAIN_COMPUTE,
+                           SYNC_POINT_SPIN,
+                           (GirSyncPoint){0},
+                           &busy_point
+                       ) == GIR_SUCCESS;
+    }
+
+    for (u32 i = 0; is_submitted && i <= SYNC_POINT_FRAMES_IN_FLIGHT; i++) {
+        is_submitted = sync_point_spin_frame(
+                           run,
+                           other,
+                           &light,
+                           GIR_DOMAIN_GRAPHICS,
+                           1,
+                           (GirSyncPoint){0},
+                           &other_point
+                       ) == GIR_SUCCESS;
+    }
+
+    CHECK(is_submitted);
+    if (is_submitted) {
+        CHECK(gir_wait(&run->driver, other_point, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+        const GirResult polled = gir_wait(&run->driver, busy_point, 0);
+        if (polled != GIR_TIMEOUT) {
+            fprintf(stderr, "%s: the other context's frames waited for the busy one\n", what);
+        }
+
+        CHECK(polled == GIR_TIMEOUT);
+    }
+
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    if (is_submitted) {
+        for (u32 i = 0; i < SYNC_POINT_FRAMES_IN_FLIGHT; i++) {
+            check_added(heavy[i].values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, SYNC_POINT_SPIN, 0, what);
+        }
+
+        check_added(
+            light.values,
+            QUEUE_ELEMENTS,
+            QUEUE_ELEMENTS,
+            SYNC_POINT_FRAMES_IN_FLIGHT + 1,
+            0,
+            what
+        );
+    }
+
+    gir_context_free(busy);
+    gir_context_free(other);
+    for (u32 i = 0; i < SYNC_POINT_FRAMES_IN_FLIGHT; i++) {
+        sync_point_buffer_free(run, &heavy[i]);
+    }
+
+    sync_point_buffer_free(run, &light);
+}
+
+// a point the driver never gave fails the frame before anything goes out, and the next frame runs
+static void
+case_a_frame_after_a_point_never_given_fails(SyncPointRun *run, const char *what) {
+    GirContext *context = gir_context_new(&run->driver);
+    SyncPointBuffer target = {0};
+    const GIR_BOOL is_ready = context && sync_point_buffer_new(run, &target);
+    CHECK(is_ready);
+    if (is_ready) {
+        const GirSyncPoint last = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
+        const GirSyncPoint never_given[] = {
+            {.queue = last.queue, .value = last.value + 1},
+            {.queue = 99, .value = 1},
+        };
+        for (u32 i = 0; i < 2; i++) {
+            GirSyncPoint sync_point = {.queue = 0, .value = 99};
+            const GirResult result = sync_point_spin_frame(
+                run,
+                context,
+                &target,
+                GIR_DOMAIN_GRAPHICS,
+                1,
+                never_given[i],
+                &sync_point
+            );
+            if (result != GIR_ERROR_DRIVER) {
+                fprintf(stderr, "%s: a frame after a point never given gave %d\n", what, result);
+            }
+
+            CHECK(result == GIR_ERROR_DRIVER);
+            CHECK(sync_point.value == 0);
+        }
+
+        GirSyncPoint sync_point = {0};
+        const GirResult result =
+            sync_point_spin_frame(run, context, &target, GIR_DOMAIN_GRAPHICS, 1, last, &sync_point);
+        CHECK(result == GIR_SUCCESS);
+        if (result == GIR_SUCCESS) {
+            CHECK(gir_wait(&run->driver, sync_point, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+            check_added(target.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, 1, 0, what);
+        }
+    }
+
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    gir_context_free(context);
+    sync_point_buffer_free(run, &target);
+}
+
+// freeing a context waits for its frames, so their writes are done with no other wait
+static void
+case_freeing_a_context_waits_for_its_frames(SyncPointRun *run, const char *what) {
+    GirContext *context = gir_context_new(&run->driver);
+    SyncPointBuffer target = {0};
+    const GIR_BOOL is_ready = context && sync_point_buffer_new(run, &target);
+    CHECK(is_ready);
+    if (is_ready) {
+        GirSyncPoint ignored;
+        const GirResult result = sync_point_spin_frame(
+            run,
+            context,
+            &target,
+            GIR_DOMAIN_GRAPHICS,
+            SYNC_POINT_SPIN,
+            (GirSyncPoint){0},
+            &ignored
+        );
+        CHECK(result == GIR_SUCCESS);
+        gir_context_free(context);
+        context = GIR_NULLPTR;
+        if (result == GIR_SUCCESS) {
+            check_added(target.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, SYNC_POINT_SPIN, 0, what);
+        }
+    }
+
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    gir_context_free(context);
+    sync_point_buffer_free(run, &target);
+}
+
+// a frame on one queue gives a point on that queue, with no join on another
+static void
+case_a_frame_on_one_queue_gives_its_point(const Env *env, SyncPointRun *run, const char *what) {
+    if (!env->compute_queue) {
+        printf("note: %s: no second queue family, skipping\n", what);
+
+        return;
+    }
+
+    SyncPointBuffer target = {0};
+    if (sync_point_buffer_new(run, &target)) {
+        GirSyncPoint sync_point = {0};
+        if (sync_point_frame(run, &target, GIR_DOMAIN_COMPUTE, 1, 1, &sync_point) == GIR_SUCCESS) {
+            const GirSyncPoint compute = gir_last_sync_point(&run->driver, GIR_DOMAIN_COMPUTE);
+            if (sync_point.queue != compute.queue) {
+                fprintf(stderr, "%s: a compute frame gave a point on another queue\n", what);
+            }
+
+            CHECK(sync_point.queue == compute.queue);
+            CHECK(sync_point.value == compute.value);
+        }
+    }
+
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    sync_point_buffer_free(run, &target);
+}
+
 // a frame with nothing to submit has nothing to wait for
 static void
 case_an_empty_frame_gives_a_zero_sync_point(SyncPointRun *run, const char *what) {
@@ -2695,14 +3178,19 @@ test_sync_points(const Env *env) {
     char what[192];
     snprintf(what, sizeof(what), "%s: sync points", env->label);
     snprintf(current_env, sizeof(current_env), "%s", what);
-    SyncPointRun run = {.pipeline = GIR_INVALID_PIPELINE};
+    SyncPointRun run = {
+        .pipeline = GIR_INVALID_PIPELINE,
+        .snapshot = GIR_INVALID_PIPELINE,
+        .spin = GIR_INVALID_PIPELINE,
+    };
     run.context = new_context_frames(env, env->model, SYNC_POINT_FRAMES_IN_FLIGHT);
     if (!run.context) {
         return;
     }
 
     run.driver = gir_vulkan_driver(run.context);
-    if (create_add_pipeline(&run.driver, &run.compute, &run.pipeline)) {
+    if (create_add_pipeline(&run.driver, &run.compute, &run.pipeline) &&
+        create_snapshot_pipeline(&run) && create_spin_pipeline(&run)) {
         case_a_sync_point_waits_for_its_frame(&run, what);
         case_sync_points_on_one_queue_increase(&run, what);
         case_a_sync_point_covers_the_queues_of_its_frame(
@@ -2719,6 +3207,25 @@ test_sync_points(const Env *env) {
             GIR_DOMAIN_COMPUTE,
             what
         );
+        case_frames_on_two_queues_keep_their_order(
+            env,
+            &run,
+            GIR_DOMAIN_GRAPHICS,
+            GIR_DOMAIN_COMPUTE,
+            what
+        );
+        case_frames_on_two_queues_keep_their_order(
+            env,
+            &run,
+            GIR_DOMAIN_COMPUTE,
+            GIR_DOMAIN_GRAPHICS,
+            what
+        );
+        case_a_frame_on_one_queue_gives_its_point(env, &run, what);
+        case_a_busy_context_leaves_another_free(env, &run, what);
+        case_a_frame_after_a_point_waits_for_it(env, &run, what);
+        case_a_frame_after_a_point_never_given_fails(&run, what);
+        case_freeing_a_context_waits_for_its_frames(&run, what);
         case_an_empty_frame_gives_a_zero_sync_point(&run, what);
         case_a_sync_point_beyond_the_last_submit_is_invalid(&run);
     }
@@ -2727,7 +3234,17 @@ test_sync_points(const Env *env) {
         run.driver.destroy_pipeline(run.driver.user, run.pipeline);
     }
 
+    if (run.snapshot != GIR_INVALID_PIPELINE) {
+        run.driver.destroy_pipeline(run.driver.user, run.snapshot);
+    }
+
+    if (run.spin != GIR_INVALID_PIPELINE) {
+        run.driver.destroy_pipeline(run.driver.user, run.spin);
+    }
+
     compute_free(&run.compute);
+    compute_free(&run.snapshot_compute);
+    compute_free(&run.spin_compute);
     gir_vulkan_context_free(run.context);
 }
 

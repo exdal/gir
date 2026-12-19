@@ -431,6 +431,16 @@ struct GirImageCopy {
     GirExtent3D extent;
 };
 
+// a position on one of the driver's queues, reached once the queue's work up to it is done
+// points on one queue are ordered by value, points on different queues are not
+typedef struct GirSyncPoint GirSyncPoint;
+struct GirSyncPoint {
+    // the driver's index, several domains may share a queue
+    u32 queue;
+    // 0 names nothing and is always reached
+    u64 value;
+};
+
 GIR_EXTERN_C_END
 
 #endif

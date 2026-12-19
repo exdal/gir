@@ -85,6 +85,11 @@ struct Mock {
     u32 submits_len;
     GirSubmit submits[8];
     u32 lists_len[8];
+    GirSubmitWait first_waits[8];
+    u32 begins_len;
+    GirDriverRing *begin_ring;
+    u32 frame_waits_len;
+    GirSyncPoint frame_waits[4];
     GirAcquireWait acquire_waits[8];
     GirPresent presents[8];
     u32 acquires_len;
@@ -111,8 +116,10 @@ push_event(GirDriverFrame *frame, EventKind kind, GirCommandList list) {
 }
 
 static GirResult
-mock_begin_frame(void *user, GirDriverFrame **frame) {
+mock_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **frame) {
     Mock *mock = user;
+    mock->begins_len++;
+    mock->begin_ring = ring;
     mock->is_begun = true;
     frame_storage.mock = mock;
     *frame = &frame_storage;
@@ -122,14 +129,24 @@ mock_begin_frame(void *user, GirDriverFrame **frame) {
 
 static GirResult
 mock_submit_frame(
-    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, GirSyncPoint *sync_point
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, const GirSyncPoint *waits,
+    u32 waits_len, GirSyncPoint *sync_point
 ) {
     Mock *mock = frame->mock;
+    mock->frame_waits_len = waits_len;
+    for (u32 i = 0; i < waits_len && i < 4; i++) {
+        mock->frame_waits[i] = waits[i];
+    }
+
     *sync_point = (GirSyncPoint){.queue = 0, .value = 1};
     mock->is_submitted = true;
     mock->submits_len = submits_len;
     for (u32 i = 0; i < submits_len && i < 8; i++) {
         mock->submits[i] = submits[i];
+        if (submits[i].waits_len != 0) {
+            mock->first_waits[i] = submits[i].waits[0];
+        }
+
         mock->submits[i].command_lists = GIR_NULLPTR;
         mock->submits[i].waits = GIR_NULLPTR;
         mock->submits[i].acquire_waits = GIR_NULLPTR;
@@ -847,7 +864,7 @@ test_invocations_round_up_to_groups(void) {
 }
 
 static void
-test_compute_on_its_own_queue_is_joined_by_graphics(void) {
+test_compute_alone_gets_no_join(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 64);
     const GirValueId end = compute_pass(module, buffer, GIR_DOMAIN_COMPUTE);
@@ -858,10 +875,125 @@ test_compute_on_its_own_queue_is_joined_by_graphics(void) {
     const Event *begin = find_event(&mock, EVENT_BEGIN_COMMANDS, 0);
     CHECK(begin && begin->domain == GIR_DOMAIN_COMPUTE);
     CHECK(dispatch && begin && dispatch->list == begin->list);
-    CHECK(mock.submits_len == 2);
+    CHECK(mock.submits_len == 1);
     CHECK(mock.submits[0].domain == GIR_DOMAIN_COMPUTE && mock.lists_len[0] == 1);
-    CHECK(mock.submits[1].domain == GIR_DOMAIN_GRAPHICS && mock.lists_len[1] == 0);
-    CHECK(mock.submits[1].waits_len == 1);
+    CHECK(mock.submits[0].waits_len == 0);
+    gir_module_free(module);
+}
+
+static GirResult
+compile_and_execute_pair(GirModule *module, GirValueId first, GirValueId second, Mock *mock) {
+    const GirDriver driver = mock_driver(mock);
+    const GirValueId roots[2] = {first, second};
+    GirProgram *program = gir_module_compile_roots(module, GIR_NULLPTR, 2, roots);
+    CHECK(program != GIR_NULLPTR);
+    if (!program) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    const GirResult result = gir_execute(program, module, &driver, GIR_NULLPTR);
+    gir_program_free(program);
+
+    return result;
+}
+
+static void
+test_compute_and_graphics_join_on_graphics(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId first = imported_buffer(module, 1, 64);
+    const GirValueId second = imported_buffer(module, 2, 64);
+    const GirValueId compute = compute_pass(module, first, GIR_DOMAIN_COMPUTE);
+    const GirValueId graphics = compute_pass(module, second, GIR_DOMAIN_GRAPHICS);
+
+    Mock mock;
+    CHECK(compile_and_execute_pair(module, compute, graphics, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len >= 2);
+    if (mock.submits_len >= 2) {
+        const u32 last = mock.submits_len - 1;
+        u32 compute_submit = last;
+        for (u32 i = 0; i < last; i++) {
+            if (mock.submits[i].domain == GIR_DOMAIN_COMPUTE) {
+                compute_submit = i;
+            }
+        }
+
+        CHECK(compute_submit < last);
+        CHECK(mock.submits[last].domain == GIR_DOMAIN_GRAPHICS);
+        CHECK(mock.lists_len[last] == 0);
+        CHECK(mock.submits[last].waits_len == 1);
+        CHECK(mock.first_waits[last].submit == compute_submit);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_compute_and_transfer_join_on_compute(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId first = imported_buffer(module, 1, 64);
+    const GirValueId second = imported_buffer(module, 2, 64);
+    const GirValueId compute = compute_pass(module, first, GIR_DOMAIN_COMPUTE);
+    const GirValueId transfer = compute_pass(module, second, GIR_DOMAIN_TRANSFER);
+
+    Mock mock;
+    CHECK(compile_and_execute_pair(module, compute, transfer, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len >= 2);
+    if (mock.submits_len >= 2) {
+        const u32 last = mock.submits_len - 1;
+        u32 transfer_submit = last;
+        for (u32 i = 0; i < last; i++) {
+            CHECK(mock.submits[i].domain != GIR_DOMAIN_GRAPHICS);
+            if (mock.submits[i].domain == GIR_DOMAIN_TRANSFER) {
+                transfer_submit = i;
+            }
+        }
+
+        CHECK(transfer_submit < last);
+        CHECK(mock.submits[last].domain == GIR_DOMAIN_COMPUTE);
+        CHECK(mock.lists_len[last] == 0);
+        CHECK(mock.submits[last].waits_len == 1);
+        CHECK(mock.first_waits[last].submit == transfer_submit);
+    }
+
+    gir_module_free(module);
+}
+
+static GirValueId
+filled_buffer(GirModule *module) {
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+
+    return gir_ssa_fill_buffer(module, buffer, 1, 0, GIR_WHOLE_SIZE);
+}
+
+static void
+test_execute_uses_the_default_ring_and_no_waits(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId filled = filled_buffer(module);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, filled, &mock) == GIR_SUCCESS);
+    CHECK(mock.begins_len == 1 && mock.begin_ring == GIR_NULLPTR);
+    CHECK(mock.frame_waits_len == 0);
+    gir_module_free(module);
+}
+
+static void
+test_after_points_reach_submit_frame_deduplicated(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId filled = filled_buffer(module);
+    gir_after(module, (GirSyncPoint){.queue = 0, .value = 5});
+    gir_after(module, (GirSyncPoint){.queue = 0, .value = 3});
+    gir_after(module, (GirSyncPoint){.queue = 2, .value = 7});
+    gir_after(module, (GirSyncPoint){.queue = 1, .value = 0});
+
+    Mock mock;
+    CHECK(compile_and_execute(module, filled, &mock) == GIR_SUCCESS);
+    CHECK(mock.frame_waits_len == 2);
+    if (mock.frame_waits_len == 2) {
+        CHECK(mock.frame_waits[0].queue == 0 && mock.frame_waits[0].value == 5);
+        CHECK(mock.frame_waits[1].queue == 2 && mock.frame_waits[1].value == 7);
+    }
+
     gir_module_free(module);
 }
 
@@ -1573,7 +1705,11 @@ main(void) {
     test_rendering_binds_the_pipeline_once();
     test_a_clear_before_rendering_becomes_the_load_op();
     test_invocations_round_up_to_groups();
-    test_compute_on_its_own_queue_is_joined_by_graphics();
+    test_compute_alone_gets_no_join();
+    test_compute_and_graphics_join_on_graphics();
+    test_compute_and_transfer_join_on_compute();
+    test_execute_uses_the_default_ring_and_no_waits();
+    test_after_points_reach_submit_frame_deduplicated();
     test_push_constant_address_is_patched_in();
     test_descriptors_are_sorted_and_set_once();
     test_callback_adds_to_the_pass_descriptors();

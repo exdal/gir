@@ -7,6 +7,7 @@ Graphics IR, a common intermediate representation for graphics APIs.
 - A compiled plan is cached by the frame's shape, so a frame like the last one skips compiling.
 - An error drops the call or the pass it is in, and the rest of the frame still runs.
 - A submit gives a sync point on one queue to wait on or poll. It covers the whole frame, across queues.
+- Each context has its own frames in flight, and with timeline semaphores a busy context does not hold up another. `gir_after` orders a frame after another context's sync point.
 - Passes can run on compute and transfer queues, with the sync between queues added for you.
 - Graphics, compute and ray tracing on Vulkan, with dynamic rendering or render passes, and synchronization2 or the original barriers.
 - A C11 API that C++ can use as is.

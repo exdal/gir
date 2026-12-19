@@ -27,7 +27,9 @@ struct GirContextStats {
 };
 
 // driver must outlive the context
+// a context has a ring of its own where the driver has rings, so it waits on its own frames only
 GirContext *gir_context_new(const GirDriver *driver);
+// with a ring of its own, waits for the context's frames to complete
 void gir_context_free(GirContext *context);
 
 // the context owns the module and reuses it, so ids and pointers from earlier frames are void

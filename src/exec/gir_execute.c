@@ -2464,7 +2464,9 @@ gir_exec_run(GirExec *exec) {
     return GIR_SUCCESS;
 }
 
-// async queues first, so graphics is the last to be submitted and the one the join lands on
+// async queues first, so graphics is the last to be submitted
+// a frame on several queues ends with a join on the first used of graphics, compute and transfer
+// which waits on the others, so the frame's point covers them all
 static void
 gir_exec_finish(GirExec *exec) {
     // an acquire is waited for even when nothing touched its image
@@ -2482,21 +2484,33 @@ gir_exec_finish(GirExec *exec) {
         gir_exec_flush(exec, order[i]);
     }
 
-    GirSubmitWait waits[2];
-    u32 waits_len = 0;
-    for (u32 i = 1; i < GIR_EXEC_QUEUES; i++) {
-        u32 submit;
-        if (gir_exec_last_submit(exec, gir_exec_domains[i], &submit)) {
-            waits[waits_len++] = (GirSubmitWait){.submit = submit, .access = GIR_ACCESS_MEMORY_RW};
-        }
+    u32 last[GIR_EXEC_QUEUES] = {0};
+    GIR_BOOL is_used[GIR_EXEC_QUEUES] = {0};
+    u32 used_len = 0;
+    for (u32 i = 0; i < GIR_EXEC_QUEUES; i++) {
+        is_used[i] = gir_exec_last_submit(exec, gir_exec_domains[i], &last[i]);
+        used_len += is_used[i] ? 1 : 0;
     }
 
-    if (waits_len == 0) {
+    if (used_len < 2) {
         return;
     }
 
+    u32 joined = 0;
+    while (joined + 1 < GIR_EXEC_QUEUES && !is_used[joined]) {
+        joined++;
+    }
+
+    GirSubmitWait waits[GIR_EXEC_QUEUES - 1];
+    u32 waits_len = 0;
+    for (u32 i = joined + 1; i < GIR_EXEC_QUEUES; i++) {
+        if (is_used[i]) {
+            waits[waits_len++] = (GirSubmitWait){.submit = last[i], .access = GIR_ACCESS_MEMORY_RW};
+        }
+    }
+
     const GirSubmit join = {
-        .domain = GIR_DOMAIN_GRAPHICS,
+        .domain = gir_exec_domains[joined],
         .waits_len = waits_len,
         .waits = gir_array_clone(exec->arena, waits, waits_len, sizeof(*waits)),
     };
@@ -2505,8 +2519,8 @@ gir_exec_finish(GirExec *exec) {
 
 GirResult
 gir_execute_in(
-    const GirProgram *program, const GirModule *module, const GirDriver *driver, Arena *scratch,
-    GirSyncPoint *sync_point
+    const GirProgram *program, const GirModule *module, const GirDriver *driver,
+    GirDriverRing *ring, Arena *scratch, GirSyncPoint *sync_point
 ) {
     GirSyncPoint submitted;
     if (!sync_point) {
@@ -2529,7 +2543,7 @@ gir_execute_in(
     exec.view = gir_program_view(program, module, exec.arena);
     exec.values = push_array(exec.arena, GirRuntimeValue, exec.view.len);
 
-    GirResult result = driver->begin_frame(driver->user, &exec.frame);
+    GirResult result = driver->begin_frame(driver->user, ring, &exec.frame);
     if (result != GIR_SUCCESS) {
         temp_end(temp);
 
@@ -2545,7 +2559,15 @@ gir_execute_in(
     }
 
     gir_exec_finish(&exec);
-    result = driver->submit_frame(exec.frame, exec.submits.data, exec.submits.len, sync_point);
+    const GirSyncPointArray *waits = &module->waits;
+    result = driver->submit_frame(
+        exec.frame,
+        exec.submits.data,
+        exec.submits.len,
+        waits->data,
+        waits->len,
+        sync_point
+    );
     temp_end(temp);
 
     return result;
@@ -2565,7 +2587,8 @@ gir_execute(
     }
 
     Arena *scratch = ARENA_ALLOC();
-    const GirResult result = gir_execute_in(program, module, driver, scratch, sync_point);
+    const GirResult result =
+        gir_execute_in(program, module, driver, GIR_NULLPTR, scratch, sync_point);
     arena_release(scratch);
 
     return result;

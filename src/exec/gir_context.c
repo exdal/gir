@@ -27,6 +27,8 @@ struct GirPlan {
 
 struct GirContext {
     const GirDriver *driver;
+    // null when the driver has no rings, and its frames go through the driver's
+    GirDriverRing *ring;
     GirModule *module;
     // holds the context, then what a submit needs while it runs: the key and executor allocations
     Arena *scratch;
@@ -55,6 +57,12 @@ gir_context_new(const GirDriver *driver) {
     Arena *scratch = gir_context_arena();
     GirContext *context = push_array(scratch, GirContext, 1);
     context->driver = driver;
+    if (driver->create_ring && driver->create_ring(driver->user, &context->ring) != GIR_SUCCESS) {
+        arena_release(scratch);
+
+        return GIR_NULLPTR;
+    }
+
     context->module = gir_module_new_in(gir_context_arena());
     context->scratch = scratch;
 
@@ -68,6 +76,10 @@ gir_context_free(GirContext *context) {
     }
 
     gir_context_flush(context);
+    if (context->ring) {
+        context->driver->destroy_ring(context->driver->user, context->ring);
+    }
+
     gir_module_free(context->module);
     // the context lives in its scratch arena
     arena_release(context->scratch);
@@ -261,7 +273,8 @@ gir_submit(GirContext *context, GirSyncPoint *sync_point) {
     plan->used = context->stats.frames;
     // callbacks use the program's copy of the reflection, as the driver's may predate the plan
     plan->program->pipelines = driver->pipelines;
-    const GirResult result = gir_execute_in(plan->program, module, driver, scratch, sync_point);
+    const GirResult result =
+        gir_execute_in(plan->program, module, driver, context->ring, scratch, sync_point);
     temp_end(temp);
 
     return result;

@@ -530,6 +530,24 @@ gir_keep(GirModule *module, GirValueId resource) {
 }
 
 void
+gir_after(GirModule *module, GirSyncPoint sync_point) {
+    if (sync_point.value == 0) {
+        return;
+    }
+
+    for (u32 i = 0; i < module->waits.len; i++) {
+        GirSyncPoint *wait = &module->waits.data[i];
+        if (wait->queue == sync_point.queue) {
+            wait->value = GIR_MAX(wait->value, sync_point.value);
+
+            return;
+        }
+    }
+
+    gir_array_push(module->arena, &module->waits, sync_point);
+}
+
+void
 gir_clear(GirModule *module, GirValueId image, const GirClearValue *color) {
     if (!gir_frontend_is_between_passes(module, "a clear")) {
         return;

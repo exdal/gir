@@ -670,6 +670,86 @@ test_waits_forward_to_the_driver(void) {
     gir_recording_driver_free(&recording);
 }
 
+static u32
+count_of(const char *text, const char *needle) {
+    u32 count = 0;
+    for (const char *at = strstr(text, needle); at != GIR_NULLPTR; at = strstr(at + 1, needle)) {
+        count++;
+    }
+
+    return count;
+}
+
+static void
+test_a_context_frames_in_its_own_ring(void) {
+    GirRecordingDriver recording;
+    gir_recording_driver_init(&recording);
+    gir_recording_driver_enable_rings(&recording);
+    recording.driver.pipelines = PIPELINES;
+    GirContext *first = gir_context_new(&recording.driver);
+    GirContext *second = gir_context_new(&recording.driver);
+    CHECK(first && second);
+    CHECK(count_of(gir_recording_driver_log(&recording), "create_ring out_ring=") == 2);
+    CHECK(strstr(gir_recording_driver_log(&recording), "create_ring out_ring=1\n") != GIR_NULLPTR);
+    CHECK(strstr(gir_recording_driver_log(&recording), "create_ring out_ring=2\n") != GIR_NULLPTR);
+
+    for (u32 i = 0; i < 2; i++) {
+        CHECK(run_frame(first, &FIRST, &BASE) == GIR_SUCCESS);
+    }
+
+    CHECK(run_frame(second, &FIRST, &BASE) == GIR_SUCCESS);
+    const char *log = gir_recording_driver_log(&recording);
+    CHECK(count_of(log, "begin_frame ring=1 ") == 2);
+    CHECK(count_of(log, "begin_frame ring=2 ") == 1);
+    CHECK(count_of(log, "begin_frame out_frame=") == 0);
+    CHECK(count_of(log, "destroy_ring") == 0);
+
+    gir_context_free(first);
+    CHECK(count_of(gir_recording_driver_log(&recording), "destroy_ring ring=1\n") == 1);
+    CHECK(count_of(gir_recording_driver_log(&recording), "destroy_ring ring=2\n") == 0);
+    gir_context_free(second);
+    CHECK(count_of(gir_recording_driver_log(&recording), "destroy_ring ring=2\n") == 1);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_after_reaches_the_driver_for_one_frame(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    GirModule *module = gir_begin(context);
+    record_frame(module, &FIRST, &BASE);
+    gir_after(module, (GirSyncPoint){.queue = 0, .value = 5});
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
+    CHECK(count_of(gir_recording_driver_log(&recording), " waits=[{0,5}]\n") == 1);
+
+    const usize before = strlen(gir_recording_driver_log(&recording));
+    CHECK(run_frame(context, &FIRST, &BASE) == GIR_SUCCESS);
+    CHECK(strstr(gir_recording_driver_log(&recording) + before, "submit_frame") != GIR_NULLPTR);
+    CHECK(strstr(gir_recording_driver_log(&recording) + before, " waits=") == GIR_NULLPTR);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_frames_differing_in_waits_hit_the_cache(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    for (u64 i = 0; i < 2; i++) {
+        GirModule *module = gir_begin(context);
+        record_frame(module, &FIRST, &BASE);
+        gir_after(module, (GirSyncPoint){.queue = 0, .value = 5 + 4 * i});
+        CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
+    }
+
+    CHECK_STATS(context, .frames = 2, .hits = 1, .misses = 1, .cached = 1);
+    CHECK(count_of(gir_recording_driver_log(&recording), " waits=[{0,5}]\n") == 1);
+    CHECK(count_of(gir_recording_driver_log(&recording), " waits=[{0,9}]\n") == 1);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
 int
 main(void) {
     test_hit_runs_the_new_payload();
@@ -684,6 +764,9 @@ main(void) {
     test_a_failed_compile_gives_a_zero_sync_point();
     test_a_submit_takes_no_sync_point();
     test_waits_forward_to_the_driver();
+    test_a_context_frames_in_its_own_ring();
+    test_after_reaches_the_driver_for_one_frame();
+    test_frames_differing_in_waits_hit_the_cache();
 
     return gir_test_failed;
 }

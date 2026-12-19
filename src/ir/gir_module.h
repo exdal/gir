@@ -12,6 +12,7 @@ typedef GIR_ARRAY(GirResourceResolution) GirResolutionArray;
 typedef GIR_ARRAY(GirValueId) GirValueArray;
 typedef GIR_ARRAY(u32) GirU32Array;
 typedef GIR_ARRAY(GirResourceAccess) GirResourceAccessArray;
+typedef GIR_ARRAY(GirSyncPoint) GirSyncPointArray;
 
 enum GirPassKind {
     GIR_PASS_KIND_RENDERING,
@@ -92,6 +93,8 @@ struct GirModule {
     GirPassKind pass_kind;
     // each dropped a call or a pass
     u32 errors;
+    // what gir_after gave, the highest per queue, which is payload and not part of the shape
+    GirSyncPointArray waits;
 };
 
 // reports a pass never ended and not yet dropped, which compiling leaves out

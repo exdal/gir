@@ -403,11 +403,8 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
     context->domain_queues[2] =
         info->transfer.queue ? gir_vulkan_add_queue(context, &info->transfer) : 0;
 
-    context->frames_len = info->frames_in_flight ? info->frames_in_flight : 2;
-    context->frames = push_array(arena, GirDriverFrame, context->frames_len);
-    for (u32 i = 0; i < context->frames_len; i++) {
-        gir_vulkan_frame_init(context, &context->frames[i]);
-    }
+    context->frames_in_flight = info->frames_in_flight ? info->frames_in_flight : 2;
+    context->ring = gir_vulkan_ring_new(context);
 
     const GirResult result = (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE)
                                  ? gir_vulkan_create_timelines(context)
@@ -442,8 +439,8 @@ gir_vulkan_context_free(GirVulkanContext *context) {
     }
 
     gir_vulkan_wait_idle(context);
-    for (u32 i = 0; i < context->frames_len; i++) {
-        gir_vulkan_frame_destroy(&context->frames[i]);
+    while (context->rings) {
+        gir_vulkan_ring_free(context->rings);
     }
 
     gir_vulkan_destroy_pipelines(context);

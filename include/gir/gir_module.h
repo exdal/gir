@@ -61,6 +61,10 @@ gir_export_to(GirModule *module, GirValueId resource, GirAccess access, GirDomai
 void gir_present(GirModule *module, GirValueId image);
 // keeps the work behind the final contents though nothing after the frame sees them
 void gir_keep(GirModule *module, GirValueId resource);
+// the frame's work starts after the point, as if it was submitted after it on one queue
+// for work of another context or gir_execute, the imports' accesses still sync the memory
+// a point the driver never gave fails the frame's submit with GIR_ERROR_DRIVER
+void gir_after(GirModule *module, GirSyncPoint sync_point);
 
 void gir_clear(GirModule *module, GirValueId image, const GirClearValue *color);
 void gir_blit(GirModule *module, GirValueId src, GirValueId dst, GirFilter filter);

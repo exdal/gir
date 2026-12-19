@@ -135,10 +135,11 @@ gir_vulkan_fail(GirDriverFrame *frame, GirResult result) {
     }
 }
 
-void
-gir_vulkan_frame_init(GirVulkanContext *context, GirDriverFrame *frame) {
+static void
+gir_vulkan_frame_init(GirDriverRing *ring, GirDriverFrame *frame) {
     *frame = (GirDriverFrame){
-        .context = context,
+        .context = ring->context,
+        .ring = ring,
         .arena = ARENA_ALLOC(),
         .cache_arena = ARENA_ALLOC(),
     };
@@ -216,7 +217,7 @@ gir_vulkan_destroy_semaphores(GirDriverFrame *frame) {
     frame->semaphores_used = 0;
 }
 
-void
+static void
 gir_vulkan_frame_destroy(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
     gir_vulkan_destroy_frame_resources(frame, true);
@@ -311,9 +312,66 @@ gir_vulkan_wait_reached(GirDriverFrame *frame) {
     return gir_vulkan_wait_result(context->fn.vkWaitSemaphores(context->device, &info, UINT64_MAX));
 }
 
+GirDriverRing *
+gir_vulkan_ring_new(GirVulkanContext *context) {
+    Arena *arena = ARENA_ALLOC();
+    GirDriverRing *ring = push_array(arena, GirDriverRing, 1);
+    ring->context = context;
+    ring->arena = arena;
+    ring->frames_len = context->frames_in_flight;
+    ring->frames = push_array(arena, GirDriverFrame, ring->frames_len);
+    for (u32 i = 0; i < ring->frames_len; i++) {
+        gir_vulkan_frame_init(ring, &ring->frames[i]);
+    }
+
+    ring->next = context->rings;
+    context->rings = ring;
+
+    return ring;
+}
+
+void
+gir_vulkan_ring_free(GirDriverRing *ring) {
+    GirVulkanContext *context = ring->context;
+    for (u32 i = 0; i < ring->frames_len; i++) {
+        // nothing is destroyed while the device may still use it
+        if (gir_vulkan_wait_reached(&ring->frames[i]) != GIR_SUCCESS) {
+            context->fn.vkDeviceWaitIdle(context->device);
+        }
+    }
+
+    for (u32 i = 0; i < ring->frames_len; i++) {
+        gir_vulkan_frame_destroy(&ring->frames[i]);
+    }
+
+    GirDriverRing **link = &context->rings;
+    while (*link != ring) {
+        link = &(*link)->next;
+    }
+
+    *link = ring->next;
+    arena_release(ring->arena);
+}
+
+static GirResult
+gir_vulkan_create_ring(void *user, GirDriverRing **ring) {
+    *ring = gir_vulkan_ring_new(user);
+
+    return GIR_SUCCESS;
+}
+
+static void
+gir_vulkan_destroy_ring(void *user, GirDriverRing *ring) {
+    const GirVulkanContext *context = user;
+    // the driver's own lives as long as the context
+    if (ring && ring != context->ring) {
+        gir_vulkan_ring_free(ring);
+    }
+}
+
 // with timelines the point's value is the queue's timeline value
 // without them it counts the queue's fenced batches, and the slot whose fence carries it waits
-// a value no fenced slot carries was waited on when its slot was reused or abandoned
+// a value no fenced slot carries was waited on when its slot was reused, abandoned or freed
 static GirResult
 gir_vulkan_wait(void *user, GirSyncPoint sync_point, u64 timeout_ns) {
     GirVulkanContext *context = user;
@@ -329,14 +387,16 @@ gir_vulkan_wait(void *user, GirSyncPoint sync_point, u64 timeout_ns) {
 
     const VkDevice device = context->device;
     if ((context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) == 0) {
-        for (u32 f = 0; f < context->frames_len; f++) {
-            const GirDriverFrame *frame = &context->frames[f];
-            if (frame->is_fenced[queue] && frame->reached[queue] == sync_point.value) {
-                const VkFence fence = frame->fences[queue];
-                // not reset here, begin_frame resets it when it reuses the slot
-                return gir_vulkan_wait_result(
-                    context->fn.vkWaitForFences(device, 1, &fence, true, timeout_ns)
-                );
+        for (const GirDriverRing *ring = context->rings; ring; ring = ring->next) {
+            for (u32 f = 0; f < ring->frames_len; f++) {
+                const GirDriverFrame *frame = &ring->frames[f];
+                if (frame->is_fenced[queue] && frame->reached[queue] == sync_point.value) {
+                    const VkFence fence = frame->fences[queue];
+                    // not reset here, begin_frame resets it when it reuses the slot
+                    return gir_vulkan_wait_result(
+                        context->fn.vkWaitForFences(device, 1, &fence, true, timeout_ns)
+                    );
+                }
             }
         }
 
@@ -363,15 +423,19 @@ gir_vulkan_last_sync_point(void *user, GirDomainFlag domain) {
 }
 
 static GirResult
-gir_vulkan_begin_frame(void *user, GirDriverFrame **out) {
+gir_vulkan_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **out) {
     GirVulkanContext *context = user;
-    GirDriverFrame *frame = &context->frames[context->frame_counter % context->frames_len];
+    if (!ring) {
+        ring = context->ring;
+    }
+
+    GirDriverFrame *frame = &ring->frames[ring->counter % ring->frames_len];
     const GirResult waited = gir_vulkan_wait_reached(frame);
     if (waited != GIR_SUCCESS) {
         return waited;
     }
 
-    frame->index = context->frame_counter++;
+    frame->index = ring->counter++;
     gir_vulkan_destroy_frame_resources(frame, false);
     for (u32 i = 0; i < frame->pools_len; i++) {
         context->fn.vkResetCommandPool(context->device, frame->pools[i].pool, 0);
@@ -1440,15 +1504,27 @@ gir_vulkan_submitted(GirDriverFrame *frame, VkQueue queue, const GirSubmit *subm
     return GIR_SUCCESS;
 }
 
-// each queue's first submit also waits on where the other queues stood, to keep order across queues
+// each queue's first submit waits on where the ring's other queues stood and on the frame's waits
+// on its own queue submission order keeps them
 static GirResult
-gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
+gir_vulkan_submit_timelines(
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len,
+    const GirSyncPoint *frame_waits, u32 frame_waits_len
+) {
     GirVulkanContext *context = frame->context;
+    GirDriverRing *ring = frame->ring;
     u64 start[GIR_VULKAN_QUEUES] = {0};
     GIR_BOOL is_first[GIR_VULKAN_QUEUES] = {0};
     for (u32 i = 0; i < context->queues_len; i++) {
-        start[i] = context->queues[i].value;
+        start[i] = ring->reached[i];
         is_first[i] = true;
+    }
+
+    for (u32 i = 0; i < frame_waits_len; i++) {
+        const GirSyncPoint *wait = &frame_waits[i];
+        if (wait->value != 0) {
+            start[wait->queue] = GIR_MAX(start[wait->queue], wait->value);
+        }
     }
 
     u64 *values = push_array(frame->arena, u64, GIR_MAX(submits_len, 1));
@@ -1518,6 +1594,7 @@ gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32
         state->value++;
         values[s] = state->value;
         frame->reached[queue] = state->value;
+        ring->reached[queue] = state->value;
         const GirResult presented = gir_vulkan_submitted(frame, state->queue, submit);
         if (presented != GIR_SUCCESS) {
             return presented;
@@ -1838,7 +1915,7 @@ gir_vulkan_present_unpresented(GirDriverFrame *frame) {
         .presents = presents,
     };
     if (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) {
-        gir_vulkan_submit_timelines(frame, &submit, 1);
+        gir_vulkan_submit_timelines(frame, &submit, 1, GIR_NULLPTR, 0);
 
         return;
     }
@@ -1857,9 +1934,25 @@ gir_vulkan_present_unpresented(GirDriverFrame *frame) {
     }
 }
 
+// a point this driver never gave
+static GirResult
+gir_vulkan_check_waits(const GirVulkanContext *context, const GirSyncPoint *waits, u32 waits_len) {
+    for (u32 i = 0; i < waits_len; i++) {
+        const GirSyncPoint *wait = &waits[i];
+        if (wait->value != 0 && (wait->queue >= context->queues_len ||
+                                 wait->value > context->queues[wait->queue].value)) {
+            return GIR_ERROR_DRIVER;
+        }
+    }
+
+    return GIR_SUCCESS;
+}
+
+// without timelines every frame hands off to every queue, so the waits are met already
 static GirResult
 gir_vulkan_submit_frame(
-    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, GirSyncPoint *sync_point
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, const GirSyncPoint *waits,
+    u32 waits_len, GirSyncPoint *sync_point
 ) {
     GirVulkanContext *context = frame->context;
     frame->is_recording = false;
@@ -1867,6 +1960,10 @@ gir_vulkan_submit_frame(
     GirResult result = frame->result;
     if (result == GIR_SUCCESS) {
         result = gir_vulkan_check_submits(frame, submits, submits_len);
+    }
+
+    if (result == GIR_SUCCESS) {
+        result = gir_vulkan_check_waits(context, waits, waits_len);
     }
 
     if (result != GIR_SUCCESS) {
@@ -1877,7 +1974,7 @@ gir_vulkan_submit_frame(
 
     const GIR_BOOL has_timelines = (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) != 0;
     if (has_timelines) {
-        result = gir_vulkan_submit_timelines(frame, submits, submits_len);
+        result = gir_vulkan_submit_timelines(frame, submits, submits_len, waits, waits_len);
     } else {
         result = gir_vulkan_submit_binary(frame, frame->arena, submits, submits_len);
     }
@@ -1931,6 +2028,8 @@ gir_vulkan_unsupported_mesh_indirect(
 
 void
 gir_vulkan_driver_ops(GirDriver *driver) {
+    driver->create_ring = gir_vulkan_create_ring;
+    driver->destroy_ring = gir_vulkan_destroy_ring;
     driver->begin_frame = gir_vulkan_begin_frame;
     driver->submit_frame = gir_vulkan_submit_frame;
     driver->abort_frame = gir_vulkan_abort_frame;

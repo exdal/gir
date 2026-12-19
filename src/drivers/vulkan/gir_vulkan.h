@@ -277,6 +277,7 @@ struct GirVulkanAcquire {
 
 struct GirDriverFrame {
     GirVulkanContext *context;
+    GirDriverRing *ring;
     // cleared when the frame is begun again
     Arena *arena;
     // holds what outlives one use of the frame
@@ -317,6 +318,19 @@ struct GirDriverFrame {
     // set by commands that cannot report an error themselves
     GirResult result;
     GIR_BOOL is_recording;
+};
+
+struct GirDriverRing {
+    GirVulkanContext *context;
+    // holds the ring and its frames
+    Arena *arena;
+    u32 frames_len;
+    GirDriverFrame *frames;
+    // frames begun so far, the next takes the slot it gives
+    u64 counter;
+    // per queue, the value the ring's last submit there reached, which its next frame starts after
+    u64 reached[GIR_VULKAN_QUEUES];
+    GirDriverRing *next;
 };
 
 typedef struct GirVulkanShader GirVulkanShader;
@@ -413,9 +427,11 @@ struct GirVulkanContext {
     u32 domain_queues[GIR_VULKAN_QUEUES];
     GirVulkanBlock *blocks;
     GirVulkanResource *free_resources;
-    u32 frames_len;
-    GirDriverFrame *frames;
-    u64 frame_counter;
+    u32 frames_in_flight;
+    // the driver's own ring, also in rings
+    GirDriverRing *ring;
+    // every ring, as a list through next
+    GirDriverRing *rings;
     // indexed by GirPipelineId, a pointer into it lasts until the next pipeline is created
     GIR_ARRAY(GirVulkanPipeline) pipelines;
     GirPipelineId free_pipeline;
@@ -539,8 +555,10 @@ GirResult gir_vulkan_create_image_resource(
 );
 void gir_vulkan_destroy_resource(GirVulkanContext *context, GirVulkanResource *resource);
 
-void gir_vulkan_frame_init(GirVulkanContext *context, GirDriverFrame *frame);
-void gir_vulkan_frame_destroy(GirDriverFrame *frame);
+// a ring of frames_in_flight frames, in the context's list until freed
+GirDriverRing *gir_vulkan_ring_new(GirVulkanContext *context);
+// waits for the ring's frames to complete
+void gir_vulkan_ring_free(GirDriverRing *ring);
 void gir_vulkan_driver_ops(GirDriver *driver);
 
 GirResult gir_vulkan_create_query_pool(

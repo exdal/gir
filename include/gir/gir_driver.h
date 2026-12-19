@@ -27,16 +27,6 @@ enum GirResult {
 };
 typedef enum GirResult GirResult;
 
-// a position on one of the driver's queues, reached once the queue's work up to it is done
-// points on one queue are ordered by value, points on different queues are not
-typedef struct GirSyncPoint GirSyncPoint;
-struct GirSyncPoint {
-    // the driver's index, several domains may share a queue
-    u32 queue;
-    // 0 names nothing and is always reached
-    u64 value;
-};
-
 #define GIR_WAIT_FOREVER UINT64_MAX
 
 enum GirExecutionModel {
@@ -51,6 +41,8 @@ enum GirExecutionModel {
 typedef enum GirExecutionModel GirExecutionModel;
 
 typedef struct GirDriverFrame GirDriverFrame;
+// frames in flight, a frame waits for the one that last used its slot
+typedef struct GirDriverRing GirDriverRing;
 typedef u64 GirCommandList;
 
 typedef struct GirImageView GirImageView;
@@ -213,12 +205,21 @@ struct GirDriver {
     GirResult (*create_pipeline)(void *user, const GirPipelineInfo *info, GirPipelineId *pipeline);
     void (*destroy_pipeline)(void *user, GirPipelineId pipeline);
 
-    GirResult (*begin_frame)(void *user, GirDriverFrame **frame);
+    // optional, both or neither, a ring of its own keeps a context from waiting on other contexts
+    // the frames of one ring run in order, those of different rings only as their waits say
+    GirResult (*create_ring)(void *user, GirDriverRing **ring);
+    // waits for the ring's frames to complete
+    void (*destroy_ring)(void *user, GirDriverRing *ring);
+
+    // a null ring is the driver's own
+    GirResult (*begin_frame)(void *user, GirDriverRing *ring, GirDriverFrame **frame);
     // the frame is done after this, whatever it returns
-    // sync_point is the last submit's, which the core makes wait for the frame's other submits
+    // the work starts after waits, points this driver gave, and nothing goes out if one is not
+    // sync_point is the last submit's, after the others by queue order or the core's join
     // it is set once the work went out, even if a present failed after, and zeroed otherwise
     GirResult (*submit_frame)(
-        GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, GirSyncPoint *sync_point
+        GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, const GirSyncPoint *waits,
+        u32 waits_len, GirSyncPoint *sync_point
     );
     void (*abort_frame)(GirDriverFrame *frame);
     // GIR_TIMEOUT unless the point is reached within timeout_ns, 0 only polls
@@ -372,6 +373,7 @@ struct GirDriver {
 };
 
 // module must have the program's shape, though only the instruction count is checked
+// the frame goes through the driver's ring
 // sync_point may be null, it is set as submit_frame sets it and zeroed when no frame went out
 GirResult gir_execute(
     const GirProgram *program, const GirModule *module, const GirDriver *driver,

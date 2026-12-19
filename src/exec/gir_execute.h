@@ -4,10 +4,11 @@
 #include "base/gir_arena.h"
 #include "gir/gir_driver.h"
 
-// gir_execute with what the run allocates taken from scratch, which is popped back after
+// gir_execute through ring, null for the driver's, and what the run allocates taken from scratch
+// which is popped back after
 GirResult gir_execute_in(
-    const GirProgram *program, const GirModule *module, const GirDriver *driver, Arena *scratch,
-    GirSyncPoint *sync_point
+    const GirProgram *program, const GirModule *module, const GirDriver *driver,
+    GirDriverRing *ring, Arena *scratch, GirSyncPoint *sync_point
 );
 
 #endif
