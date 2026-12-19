@@ -42,3 +42,7 @@ cmake -S . -B build -G Ninja
 cmake --build build
 cd build && ctest
 ```
+
+## License
+
+Apache 2.0, see [LICENSE](LICENSE).
