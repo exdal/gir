@@ -121,8 +121,11 @@ mock_begin_frame(void *user, GirDriverFrame **frame) {
 }
 
 static GirResult
-mock_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
+mock_submit_frame(
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, GirSyncPoint *sync_point
+) {
     Mock *mock = frame->mock;
+    *sync_point = (GirSyncPoint){.queue = 0, .value = 1};
     mock->is_submitted = true;
     mock->submits_len = submits_len;
     for (u32 i = 0; i < submits_len && i < 8; i++) {
@@ -578,7 +581,7 @@ compile_and_execute_with(
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
-    const GirResult result = gir_execute(program, module, &driver);
+    const GirResult result = gir_execute(program, module, &driver, GIR_NULLPTR);
     gir_program_free(program);
 
     return result;

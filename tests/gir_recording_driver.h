@@ -52,6 +52,8 @@ struct GirRecordingDriver {
     u64 next_query_pool;
     u64 next_command_list;
     u64 next_pipeline;
+    // the one queue's value, counting submitted frames
+    u64 submitted;
     u32 acquires_len;
 };
 
@@ -835,9 +837,13 @@ gir_recording_begin_frame(void *user, GirDriverFrame **frame) {
     return GIR_SUCCESS;
 }
 
+// every domain runs on queue 0, whose value counts the submitted frames
 static GirResult
-gir_recording_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
+gir_recording_submit_frame(
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, GirSyncPoint *sync_point
+) {
     GirRecordingDriver *recording = frame->recording;
+    *sync_point = (GirSyncPoint){.queue = 0, .value = ++recording->submitted};
     gir_recording_append(
         recording,
         "submit_frame frame=%llu submits=",
@@ -852,6 +858,27 @@ gir_recording_submit_frame(GirDriverFrame *frame, const GirSubmit *submits, u32 
 static void
 gir_recording_abort_frame(GirDriverFrame *frame) {
     gir_recording_append(frame->recording, "abort_frame frame=%llu\n", GIR_RECORDING_ULL(frame->id));
+}
+
+static GirResult
+gir_recording_wait(void *user, GirSyncPoint sync_point, u64 timeout_ns) {
+    gir_recording_append(
+        (GirRecordingDriver *)user,
+        "wait queue=%u value=%llu timeout_ns=%llu\n",
+        sync_point.queue,
+        GIR_RECORDING_ULL(sync_point.value),
+        GIR_RECORDING_ULL(timeout_ns)
+    );
+
+    return GIR_SUCCESS;
+}
+
+static GirSyncPoint
+gir_recording_last_sync_point(void *user, GirDomainFlag domain) {
+    (void)domain;
+    const GirRecordingDriver *recording = (const GirRecordingDriver *)user;
+
+    return (GirSyncPoint){.queue = 0, .value = recording->submitted};
 }
 
 static GirResult
@@ -1586,6 +1613,8 @@ gir_recording_driver_init(GirRecordingDriver *recording) {
         .begin_frame = gir_recording_begin_frame,
         .submit_frame = gir_recording_submit_frame,
         .abort_frame = gir_recording_abort_frame,
+        .wait = gir_recording_wait,
+        .last_sync_point = gir_recording_last_sync_point,
         .create_buffer = gir_recording_create_buffer,
         .create_image = gir_recording_create_image,
         .acquire_next_image = gir_recording_acquire_next_image,

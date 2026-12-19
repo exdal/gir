@@ -34,7 +34,8 @@ void gir_context_free(GirContext *context);
 GirModule *gir_begin(GirContext *context);
 // a failed compile runs nothing and returns GIR_ERROR_INVALID_PROGRAM
 // a failed execute keeps its plan
-GirResult gir_submit(GirContext *context);
+// sync_point may be null, see gir_execute, and gir_wait takes it with the context's driver
+GirResult gir_submit(GirContext *context, GirSyncPoint *sync_point);
 // frees memory only, a plan is never reused where invalid
 void gir_context_flush(GirContext *context);
 GirContextStats gir_context_stats(const GirContext *context);

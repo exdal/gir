@@ -22,8 +22,22 @@ enum GirResult {
     GIR_ERROR_INVALID_PIPELINE,
     GIR_ERROR_OUT_OF_DATE,
     GIR_SUBOPTIMAL,
+    // the sync point was not reached within the timeout
+    GIR_TIMEOUT,
 };
 typedef enum GirResult GirResult;
+
+// a position on one of the driver's queues, reached once the queue's work up to it is done
+// points on one queue are ordered by value, points on different queues are not
+typedef struct GirSyncPoint GirSyncPoint;
+struct GirSyncPoint {
+    // the driver's index, several domains may share a queue
+    u32 queue;
+    // 0 names nothing and is always reached
+    u64 value;
+};
+
+#define GIR_WAIT_FOREVER UINT64_MAX
 
 enum GirExecutionModel {
     GIR_EXECUTION_MODEL_NONE = 0,
@@ -201,8 +215,16 @@ struct GirDriver {
 
     GirResult (*begin_frame)(void *user, GirDriverFrame **frame);
     // the frame is done after this, whatever it returns
-    GirResult (*submit_frame)(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len);
+    // sync_point is the last submit's, which the core makes wait for the frame's other submits
+    // it is set once the work went out, even if a present failed after, and zeroed otherwise
+    GirResult (*submit_frame)(
+        GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, GirSyncPoint *sync_point
+    );
     void (*abort_frame)(GirDriverFrame *frame);
+    // GIR_TIMEOUT unless the point is reached within timeout_ns, 0 only polls
+    GirResult (*wait)(void *user, GirSyncPoint sync_point, u64 timeout_ns);
+    // the last point submitted on the queue that runs domain
+    GirSyncPoint (*last_sync_point)(void *user, GirDomainFlag domain);
 
     // lives until the frame's work completes on the device
     GirResult (*create_buffer)(GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer);
@@ -350,7 +372,15 @@ struct GirDriver {
 };
 
 // module must have the program's shape, though only the instruction count is checked
-GirResult gir_execute(const GirProgram *program, const GirModule *module, const GirDriver *driver);
+// sync_point may be null, it is set as submit_frame sets it and zeroed when no frame went out
+GirResult gir_execute(
+    const GirProgram *program, const GirModule *module, const GirDriver *driver,
+    GirSyncPoint *sync_point
+);
+// not concurrently with a submit to the same driver
+GirResult gir_wait(const GirDriver *driver, GirSyncPoint sync_point, u64 timeout_ns);
+// one per queue covers all work submitted so far, domains sharing a queue give the same point
+GirSyncPoint gir_last_sync_point(const GirDriver *driver, GirDomainFlag domain);
 
 GIR_EXTERN_C_END
 

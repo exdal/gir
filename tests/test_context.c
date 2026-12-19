@@ -281,7 +281,7 @@ run_frame(GirContext *context, const Payload *payload, const Structure *structur
     GirModule *module = gir_begin(context);
     record_frame(module, payload, structure);
 
-    return gir_submit(context);
+    return gir_submit(context, GIR_NULLPTR);
 }
 
 typedef struct Expected Expected;
@@ -345,7 +345,7 @@ test_hit_runs_the_new_payload(void) {
     GirRecordingDriver alone;
     gir_recording_driver_init(&alone);
     if (program) {
-        CHECK(gir_execute(program, module, &alone.driver) == GIR_SUCCESS);
+        CHECK(gir_execute(program, module, &alone.driver, GIR_NULLPTR) == GIR_SUCCESS);
         gir_program_free(program);
     }
 
@@ -507,7 +507,7 @@ static void
 test_calls_out_of_order(void) {
     GirRecordingDriver recording;
     GirContext *context = context_new(&recording);
-    CHECK(gir_submit(context) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_ERROR_INVALID_PROGRAM);
     CHECK_STATS(context, .frames = 0);
 
     // beginning again drops what was recorded
@@ -518,13 +518,13 @@ test_calls_out_of_order(void) {
     record_frame(module, &SECOND, &BASE);
     // the present is the last instruction the frame records
     const u32 recorded = module->instructions.len;
-    CHECK(gir_submit(context) == GIR_SUCCESS);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
     CHECK_STATS(context, .frames = 1, .misses = 1, .cached = 1);
 
     // a submitted frame stays readable until the next begin, and cannot be submitted twice
     CHECK(recorded != 0 && module->instructions.len == recorded);
     CHECK(gir_module_get(module, recorded - 1)->kind == GIR_IR_EXPORT);
-    CHECK(gir_submit(context) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_ERROR_INVALID_PROGRAM);
     CHECK_STATS(context, .frames = 1, .misses = 1, .cached = 1);
 
     // a pass left open is dropped and the rest of the frame runs
@@ -532,7 +532,7 @@ test_calls_out_of_order(void) {
     const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_WRITE}};
     gir_begin_compute(module, attachments, 1);
-    CHECK(gir_submit(context) == GIR_SUCCESS);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
     CHECK_STATS(context, .frames = 2, .misses = 2, .cached = 2);
     CHECK(gir_context_stats(context).record_errors == 1);
 
@@ -588,6 +588,88 @@ test_frames_reuse_the_module(void) {
     gir_recording_driver_free(&recording);
 }
 
+static GirResult
+run_frame_sync_point(GirContext *context, const Structure *structure, GirSyncPoint *sync_point) {
+    GirModule *module = gir_begin(context);
+    record_frame(module, &FIRST, structure);
+
+    return gir_submit(context, sync_point);
+}
+
+static void
+test_submits_hand_out_increasing_sync_points(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    GirSyncPoint sync_point = {0};
+    for (u64 i = 1; i <= 3; i++) {
+        CHECK(run_frame_sync_point(context, &BASE, &sync_point) == GIR_SUCCESS);
+        CHECK(sync_point.queue == 0 && sync_point.value == i);
+    }
+
+    const GirSyncPoint last = gir_last_sync_point(&recording.driver, GIR_DOMAIN_GRAPHICS);
+    CHECK(last.queue == sync_point.queue && last.value == sync_point.value);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_a_failed_compile_gives_a_zero_sync_point(void) {
+    Structure unsampled = BASE;
+    unsampled.is_sampler_null = true;
+
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    GirSyncPoint sync_point = {0};
+    CHECK(run_frame_sync_point(context, &BASE, &sync_point) == GIR_SUCCESS);
+    CHECK(sync_point.value == 1);
+
+    // the point held a value before
+    CHECK(run_frame_sync_point(context, &unsampled, &sync_point) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(sync_point.value == 0);
+    CHECK(gir_last_sync_point(&recording.driver, GIR_DOMAIN_GRAPHICS).value == 1);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_a_submit_takes_no_sync_point(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    CHECK(run_frame_sync_point(context, &BASE, GIR_NULLPTR) == GIR_SUCCESS);
+    CHECK(gir_last_sync_point(&recording.driver, GIR_DOMAIN_GRAPHICS).value == 1);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_waits_forward_to_the_driver(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    GirSyncPoint sync_point = {0};
+    CHECK(run_frame_sync_point(context, &BASE, &sync_point) == GIR_SUCCESS);
+
+    // a zero point is always reached and never goes to the driver
+    CHECK(gir_wait(&recording.driver, (GirSyncPoint){0}, 0) == GIR_SUCCESS);
+    CHECK(strstr(gir_recording_driver_log(&recording), "wait queue=") == GIR_NULLPTR);
+
+    CHECK(gir_wait(&recording.driver, sync_point, 123) == GIR_SUCCESS);
+    CHECK(
+        strstr(gir_recording_driver_log(&recording), "wait queue=0 value=1 timeout_ns=123") !=
+        GIR_NULLPTR
+    );
+
+    GirDriver without_wait = recording.driver;
+    without_wait.wait = GIR_NULLPTR;
+    CHECK(gir_wait(&without_wait, sync_point, 0) == GIR_ERROR_UNSUPPORTED);
+    CHECK(gir_wait(&without_wait, (GirSyncPoint){0}, 0) == GIR_SUCCESS);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
 int
 main(void) {
     test_hit_runs_the_new_payload();
@@ -598,6 +680,10 @@ main(void) {
     test_failed_compile_caches_nothing();
     test_calls_out_of_order();
     test_frames_reuse_the_module();
+    test_submits_hand_out_increasing_sync_points();
+    test_a_failed_compile_gives_a_zero_sync_point();
+    test_a_submit_takes_no_sync_point();
+    test_waits_forward_to_the_driver();
 
     return gir_test_failed;
 }

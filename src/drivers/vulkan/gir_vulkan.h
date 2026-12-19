@@ -171,7 +171,7 @@ struct GirVulkanQueueState {
     u32 family;
     // with GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE
     VkSemaphore timeline;
-    // the last value submitted
+    // the last value submitted, which without timelines counts the queue's fenced batches
     u64 value;
 };
 
@@ -282,7 +282,8 @@ struct GirDriverFrame {
     // holds what outlives one use of the frame
     Arena *cache_arena;
     u64 index;
-    // with timeline semaphores, the value per queue its last submit reached
+    // per queue, the value its last submit there reached, or without timelines its fence carries
+    // left as is when the frame is reused
     u64 reached[GIR_VULKAN_QUEUES];
     // without them, the fence per queue its last batch there signals
     VkFence fences[GIR_VULKAN_QUEUES];

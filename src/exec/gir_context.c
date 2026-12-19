@@ -11,7 +11,6 @@
 #include "ir/gir_ir.h"
 #include "ir/gir_module.h"
 
-#include <stdio.h>
 #include <string.h>
 
 typedef struct GirPlan GirPlan;
@@ -215,7 +214,11 @@ gir_context_keep(
 }
 
 GirResult
-gir_submit(GirContext *context) {
+gir_submit(GirContext *context, GirSyncPoint *sync_point) {
+    if (sync_point) {
+        *sync_point = (GirSyncPoint){0};
+    }
+
     if (!context || !context->is_recording) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
@@ -258,7 +261,7 @@ gir_submit(GirContext *context) {
     plan->used = context->stats.frames;
     // callbacks use the program's copy of the reflection, as the driver's may predate the plan
     plan->program->pipelines = driver->pipelines;
-    const GirResult result = gir_execute_in(plan->program, module, driver, scratch);
+    const GirResult result = gir_execute_in(plan->program, module, driver, scratch, sync_point);
     temp_end(temp);
 
     return result;

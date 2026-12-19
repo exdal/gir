@@ -6,7 +6,8 @@
 
 // gir_execute with what the run allocates taken from scratch, which is popped back after
 GirResult gir_execute_in(
-    const GirProgram *program, const GirModule *module, const GirDriver *driver, Arena *scratch
+    const GirProgram *program, const GirModule *module, const GirDriver *driver, Arena *scratch,
+    GirSyncPoint *sync_point
 );
 
 #endif

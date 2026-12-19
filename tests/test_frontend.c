@@ -166,7 +166,7 @@ run_logged(const GirProgram *program, const GirModule *module) {
     GirRecordingDriver driver;
     gir_recording_driver_init(&driver);
     if (program) {
-        CHECK(gir_execute(program, module, &driver.driver) == GIR_SUCCESS);
+        CHECK(gir_execute(program, module, &driver.driver, GIR_NULLPTR) == GIR_SUCCESS);
     }
 
     const char *log = gir_recording_driver_log(&driver);
@@ -1609,7 +1609,7 @@ check_dropped(void (*record)(GirModule *module), u32 errors, const char *absent)
     compute_pass(module, after, 1, 91, 1);
     CHECK(module->errors == errors);
 
-    CHECK(gir_submit(context) == GIR_SUCCESS);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
     CHECK(gir_context_stats(context).record_errors == errors);
     const char *log = gir_recording_driver_log(&recording);
     CHECK(strstr(log, "x=90 y=1 z=1") != GIR_NULLPTR);
@@ -1898,7 +1898,7 @@ test_callbacks_find_handles(void) {
         }
 
         found = (Found){0};
-        CHECK(gir_submit(context) == GIR_SUCCESS);
+        CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
         check_found();
     }
 

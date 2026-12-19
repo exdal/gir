@@ -6,6 +6,7 @@ Graphics IR, a common intermediate representation for graphics APIs.
 - gir compiles the frame: it drops unused work, folds clears into load ops, reorders independent passes and batches their barriers and layout transitions.
 - A compiled plan is cached by the frame's shape, so a frame like the last one skips compiling.
 - An error drops the call or the pass it is in, and the rest of the frame still runs.
+- A submit gives a sync point on one queue to wait on or poll. It covers the whole frame, across queues.
 - Passes can run on compute and transfer queues, with the sync between queues added for you.
 - Graphics, compute and ray tracing on Vulkan, with dynamic rendering or render passes, and synchronization2 or the original barriers.
 - A C11 API that C++ can use as is.
@@ -32,7 +33,7 @@ gir_draw(frame, 3, 1);
 gir_end_rendering(frame);
 
 gir_present(frame, target);
-gir_submit(context);
+gir_submit(context, NULL);
 ```
 
 ## Build

@@ -374,8 +374,8 @@ test_plan_runs_on_another_payload(void) {
     GirRecordingDriver compiled;
     gir_recording_driver_init(&reused);
     gir_recording_driver_init(&compiled);
-    CHECK(gir_execute(plan, second, &reused.driver) == GIR_SUCCESS);
-    CHECK(gir_execute(fresh, second, &compiled.driver) == GIR_SUCCESS);
+    CHECK(gir_execute(plan, second, &reused.driver, GIR_NULLPTR) == GIR_SUCCESS);
+    CHECK(gir_execute(fresh, second, &compiled.driver, GIR_NULLPTR) == GIR_SUCCESS);
     CHECK(gir_recording_logs_equal(
         gir_recording_driver_log(&reused),
         gir_recording_driver_log(&compiled)
@@ -386,7 +386,7 @@ test_plan_runs_on_another_payload(void) {
     record_frame(again, &FIRST, &BASE);
     GirRecordingDriver original;
     gir_recording_driver_init(&original);
-    CHECK(gir_execute(plan, again, &original.driver) == GIR_SUCCESS);
+    CHECK(gir_execute(plan, again, &original.driver, GIR_NULLPTR) == GIR_SUCCESS);
     CHECK(strcmp(gir_recording_driver_log(&original), gir_recording_driver_log(&reused)) != 0);
 
     gir_recording_driver_free(&original);
@@ -411,7 +411,7 @@ test_plan_refuses_a_module_of_another_length(void) {
     GirRecordingDriver driver;
     gir_recording_driver_init(&driver);
     if (plan) {
-        CHECK(gir_execute(plan, longer, &driver.driver) == GIR_ERROR_INVALID_PROGRAM);
+        CHECK(gir_execute(plan, longer, &driver.driver, GIR_NULLPTR) == GIR_ERROR_INVALID_PROGRAM);
         gir_program_free(plan);
     }
 

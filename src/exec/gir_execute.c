@@ -2505,8 +2505,15 @@ gir_exec_finish(GirExec *exec) {
 
 GirResult
 gir_execute_in(
-    const GirProgram *program, const GirModule *module, const GirDriver *driver, Arena *scratch
+    const GirProgram *program, const GirModule *module, const GirDriver *driver, Arena *scratch,
+    GirSyncPoint *sync_point
 ) {
+    GirSyncPoint submitted;
+    if (!sync_point) {
+        sync_point = &submitted;
+    }
+
+    *sync_point = (GirSyncPoint){0};
     // only the count is checked here, an equal shape is the caller's to make sure of
     if (!program || !module || !driver || !scratch ||
         module->instructions.len != program->module_len) {
@@ -2538,21 +2545,50 @@ gir_execute_in(
     }
 
     gir_exec_finish(&exec);
-    result = driver->submit_frame(exec.frame, exec.submits.data, exec.submits.len);
+    result = driver->submit_frame(exec.frame, exec.submits.data, exec.submits.len, sync_point);
     temp_end(temp);
 
     return result;
 }
 
 GirResult
-gir_execute(const GirProgram *program, const GirModule *module, const GirDriver *driver) {
+gir_execute(
+    const GirProgram *program, const GirModule *module, const GirDriver *driver,
+    GirSyncPoint *sync_point
+) {
+    if (sync_point) {
+        *sync_point = (GirSyncPoint){0};
+    }
+
     if (!program || !module || !driver) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
     Arena *scratch = ARENA_ALLOC();
-    const GirResult result = gir_execute_in(program, module, driver, scratch);
+    const GirResult result = gir_execute_in(program, module, driver, scratch, sync_point);
     arena_release(scratch);
 
     return result;
+}
+
+GirResult
+gir_wait(const GirDriver *driver, GirSyncPoint sync_point, u64 timeout_ns) {
+    if (sync_point.value == 0) {
+        return GIR_SUCCESS;
+    }
+
+    if (!driver || !driver->wait) {
+        return GIR_ERROR_UNSUPPORTED;
+    }
+
+    return driver->wait(driver->user, sync_point, timeout_ns);
+}
+
+GirSyncPoint
+gir_last_sync_point(const GirDriver *driver, GirDomainFlag domain) {
+    if (!driver || !driver->last_sync_point) {
+        return (GirSyncPoint){0};
+    }
+
+    return driver->last_sync_point(driver->user, domain);
 }
