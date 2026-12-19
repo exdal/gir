@@ -1,20 +1,8 @@
 #ifndef GIR_RECORDING_DRIVER_H
 #define GIR_RECORDING_DRIVER_H
 
-// A GirDriver that makes no device calls and writes every call it receives, with every argument
-// expanded by value, as one line of a text log. Two programs made the same driver calls with the
-// same arguments exactly when their logs are equal.
-//
-// How the log prints values:
-//   handles, addresses, access masks and flag sets are 0x hex, counts, offsets and ids are decimal,
-//   enums are their decimal value, GIR_BOOL is 0 or 1,
-//   f32 and f64 are %a, or nan:0x<bits> for a NaN, so every bit pattern is distinguishable,
-//   a string is quoted with escapes, or (null),
-//   byte buffers and clear value unions are 0x hex of their bytes,
-//   extents and offsets are (a,b,c), rectangles are (x,y,width,height),
-//   a struct is {name=value,...}, an array is [element,...], and a null array of a nonzero length
-//   is (null:length),
-//   an opaque user pointer is its address.
+// a GirDriver without a device that logs every call, arguments by value, one line each
+// floats print as %a, handles and masks as hex, so equal logs mean equal calls
 
 #include "gir/gir_driver.h"
 
@@ -1656,13 +1644,13 @@ gir_recording_driver_free(GirRecordingDriver *recording) {
     memset(recording, 0, sizeof(*recording));
 }
 
-// Every driver call made so far, one line per call, NUL-terminated.
+// every driver call made so far, one line per call, NUL-terminated
 static const char *
 gir_recording_driver_log(const GirRecordingDriver *recording) {
     return recording->log != GIR_NULLPTR ? recording->log : "";
 }
 
-// Prints the first differing line of each log to stderr and returns false when they differ.
+// prints the first differing line of each log to stderr, false when they differ
 static GIR_BOOL
 gir_recording_logs_equal(const char *a, const char *b) {
     a = a != GIR_NULLPTR ? a : "";

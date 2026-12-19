@@ -9,8 +9,8 @@
      (fn)->name =                                                                                  \
          (fn)->name ? (fn)->name : (PFN_##name)(fn)->vkGetDeviceProcAddr((device), #alias))
 
-// Commands of a newer Vulkan or of an extension. Those of a feature the context was given must be
-// there, the count draws may be missing.
+// commands of a newer Vulkan or an extension
+// those of a given feature must be there but the count draws may be missing
 static GIR_BOOL
 gir_vulkan_load_features(GirVulkanContext *context) {
     GirVulkanFunctions *fn = &context->fn;

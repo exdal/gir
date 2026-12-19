@@ -3,7 +3,6 @@
 #include <stdint.h>
 #include <string.h>
 
-// One attachment of a render pass, as much of it as a VkRenderPass is made from.
 typedef struct GirVulkanPassAttachment GirVulkanPassAttachment;
 struct GirVulkanPassAttachment {
     VkFormat format;
@@ -126,8 +125,8 @@ gir_vulkan_create_render_pass1(
     return context->fn.vkCreateRenderPass(context->device, &info, GIR_NULLPTR, out);
 }
 
-// The attachments are the colors, then the depth one if has_depth. The pass has one subpass that
-// keeps every attachment in its layout, barriers outside the pass move them between layouts.
+// the attachments are the colors, then the depth one if has_depth
+// one subpass keeps every attachment in its layout and barriers outside the pass move them
 static GirResult
 gir_vulkan_render_pass(
     GirVulkanContext *context, Arena *arena, const GirVulkanPassAttachment *attachments,
@@ -236,8 +235,7 @@ gir_vulkan_pipeline_target(
         return GIR_SUCCESS;
     }
 
-    // Compatibility asks only for the same formats and samples, so load ops and layouts are made
-    // up here.
+    // compatibility asks only for the same formats and samples, so load ops and layouts are made up
     const GirFormat depth_format =
         state->depth_format != GIR_FORMAT_UNDEFINED ? state->depth_format : state->stencil_format;
     const GIR_BOOL has_depth = depth_format != GIR_FORMAT_UNDEFINED;
@@ -290,8 +288,7 @@ gir_vulkan_clear_value(const GirClearValue *value, VkImageAspectFlags aspect) {
     return clear;
 }
 
-// The view, ops and layout of one attachment. Its view covers the one mip level an attachment
-// renders to.
+// the view, ops and layout of one attachment, whose view covers the one mip level it renders to
 static GirResult
 gir_vulkan_attachment(
     GirDriverFrame *frame, const GirRenderingAttachment *source,
@@ -308,8 +305,8 @@ gir_vulkan_attachment(
         return result;
     }
 
-    // An attachment only read keeps what a store would write over. Dynamic rendering comes with
-    // the store op that does nothing, a render pass may not have it.
+    // an attachment only read keeps what a store would write over
+    // dynamic rendering has a store op that does nothing but a render pass may not
     const GirAccess written = GIR_ACCESS_COLOR_WRITE | GIR_ACCESS_DEPTH_STENCIL_WRITE;
     const GIR_BOOL has_store_none =
         (frame->context->execution_model & GIR_EXECUTION_MODEL_DYNAMIC_RENDERING) != 0;
@@ -402,7 +399,7 @@ gir_vulkan_end_dynamic(GirDriverFrame *frame, GirCommandList list) {
     recorded->is_rendering = false;
 }
 
-// A framebuffer lives as long as the views it holds, until the frame is reused.
+// a framebuffer lives as long as its views, until the frame is reused
 static GirResult
 gir_vulkan_framebuffer(
     GirDriverFrame *frame, const GirVulkanFramebuffer *wanted, VkFramebuffer *out
@@ -553,8 +550,7 @@ gir_vulkan_end_render_pass(GirDriverFrame *frame, GirCommandList list) {
     recorded->is_rendering = false;
 }
 
-// The command buffer of a list inside a rendering scope. Null when there is none, which a failed
-// begin leaves behind.
+// the command buffer of a list inside a rendering scope, null after a failed begin
 static VkCommandBuffer
 gir_vulkan_rendering_buffer(GirDriverFrame *frame, GirCommandList list) {
     const GirVulkanList *recorded = &frame->lists.data[list];
@@ -721,7 +717,6 @@ gir_vulkan_cmd_draw_indirect(
     }
 }
 
-// The context's rendering model picks the encoder that opens and closes rendering scopes.
 void
 gir_vulkan_rendering_ops(const GirVulkanContext *context, GirDriver *driver) {
     const GIR_BOOL is_render_pass =

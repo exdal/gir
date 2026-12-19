@@ -19,8 +19,8 @@ struct GirImageState {
     GirValueId opened_by;
     // the queues whose accesses later work waits on
     GirDomainFlag owner;
-    // reads on other queues that waited on the owner instead of taking the contents over, by queue
-    // index. a write or layout change waits on them, the owner's own reads do not
+    // reads on other queues that waited on the owner instead of taking over, by queue index
+    // a write or layout change waits on them but the owner's own reads do not
     GirAccess shared[GIR_SYNC_QUEUES];
     GIR_BOOL is_undefined;
 };
@@ -64,9 +64,7 @@ struct GirSyncState {
     GirMap buffer_index;
     GirValueArray buffer_roots;
     GirBufferTable buffers;
-    // a batch opens with ownership releases on the queues it takes resources from, then the wait
-    // on those queues, then its own barriers, so a release is always recorded before the signal
-    // that hands it over
+    // a batch opens with releases on the queues it takes from, then the wait, then its barriers
     usize release_at;
     usize sync_at;
     usize insert_at;
@@ -74,8 +72,7 @@ struct GirSyncState {
     // transient images that pass between queue families, created shared instead of transferred
     GirValueArray concurrent;
     GIR_BOOL is_failed;
-    // an export sits at the end of the frame, widening an early barrier with it would make
-    // everything after that barrier wait
+    // an export sits at frame end, so widening an early barrier with it would make later work wait
     GIR_BOOL is_exporting;
 };
 
@@ -209,8 +206,7 @@ gir_sync_is_same_state(const GirImageState *a, const GirImageState *b) {
            memcmp(a->shared, b->shared, sizeof(a->shared)) == 0;
 }
 
-// joins touching segments that are in the same state, so a later access to the whole image
-// needs one barrier instead of one per segment
+// joins touching segments in the same state, so a later whole image access needs one barrier
 static void
 gir_sync_merge_segments(GirImageSegmentArray *segments) {
     GIR_BOOL is_merged = true;
@@ -357,8 +353,8 @@ gir_sync_widen(GirSyncState *sync, GirValueId barrier, GirAccess access) {
     return true;
 }
 
-// swapchain images are undefined until first used. they arrive through the graphics queue, which
-// holds the acquire wait
+// swapchain images are undefined until first used
+// they arrive through the graphics queue, which holds the acquire wait
 static GirImageSegmentArray *
 gir_sync_table_segments(GirSyncState *sync, GirImageTable *table, u64 index) {
     while (table->len <= index) {
@@ -391,8 +387,7 @@ gir_sync_extent(u32 count) {
     return count != 0 ? count : GIR_REMAINING;
 }
 
-// images the graph does not create keep their sharing mode, so moving their contents between
-// families takes an ownership transfer
+// images the graph does not create keep their sharing mode, so moves need an ownership transfer
 static GIR_BOOL
 gir_sync_is_exclusive(const GirSyncState *sync, GirValueId root) {
     const GirIR *ir = gir_module_get(sync->module, root);
@@ -498,8 +493,7 @@ gir_sync_crosses_family(const GirSyncState *sync, GirDomainFlag others) {
     return gir_sync_difference(others, sync->queue) != GIR_DOMAIN_NONE;
 }
 
-// a read on another queue can leave an image with its owner unless moving it between families
-// takes an ownership transfer
+// a read on another queue can leave an image with its owner, unless that needs an ownership transfer
 static GIR_BOOL
 gir_sync_is_shareable(const GirSyncState *sync, GirValueId root, GirDomainFlag owner) {
     return gir_sync_is_single(owner) &&
@@ -539,9 +533,7 @@ gir_sync_queue_sync(GirSyncState *sync, GirDomainFlag others, GirAccess access) 
     sync->pending_sync = id;
 }
 
-// takes over an image range other queues used last, the queue wait orders this queue after them
-// and makes their writes visible, so only a layout change or ownership transfer is left to record
-// here
+// the queue wait orders and shows writes, so only layout changes or transfers are recorded
 static GirImageState
 gir_sync_cross(
     GirSyncState *sync, GirValueId root, GirSubresource range, GirImageState state,
@@ -568,8 +560,7 @@ gir_sync_cross(
 
     gir_sync_queue_sync(sync, others, access);
 
-    // a shared read can leave this queue's own accesses in the state too, which the queue wait
-    // does not order
+    // a shared read can leave this queue's own accesses in the state, unordered by the queue wait
     const GirAccess held = state.shared[gir_sync_queue_index(sync->queue)];
     const GIR_BOOL is_owner = (state.owner & sync->queue) != 0;
     const GIR_BOOL is_own = is_owner || held != GIR_ACCESS_EMPTY;
@@ -614,8 +605,7 @@ gir_sync_cross(
     };
 }
 
-// a read on a queue that does not own an image waits on the owner and leaves the contents with
-// it, so the owner's later reads run alongside this one instead of waiting on it
+// a read on a non-owner queue waits on the owner, so the owner's later reads run alongside it
 static GIR_BOOL
 gir_sync_share(
     GirSyncState *sync, GirValueId root, GirSubresource range, GirImageState *state,
@@ -630,8 +620,7 @@ gir_sync_share(
             gir_sync_emit_barrier(sync, root, range, held, access, false);
         }
     } else {
-        // the owner moves the layout ahead of its signal, only graphics has the stages of every
-        // reader
+        // the owner moves the layout ahead of its signal, as only graphics has every reader's stages
         const GIR_BOOL is_movable = state->owner == GIR_DOMAIN_GRAPHICS && !state->is_undefined &&
                                     gir_sync_sharers_of(state->shared) == GIR_DOMAIN_NONE &&
                                     !sync->is_exporting;
@@ -639,8 +628,8 @@ gir_sync_share(
             return false;
         }
 
-        // the layout has to suit the owner's reads too. what it wrote is visible after this
-        // barrier, so only the reads are kept
+        // the layout has to suit the owner's reads too
+        // what it wrote is visible after this barrier, so only the reads are kept
         const GirAccess merged = (state->access | access) & ~GIR_ACCESS_WRITES;
         const GirValueId opened_by = gir_sync_make_barrier(
             sync,
@@ -667,8 +656,7 @@ gir_sync_share(
     return true;
 }
 
-// a buffer the host filled is visible to the GPU only after a barrier, and stays visible until
-// something writes it again
+// a host-filled buffer is visible to the GPU only after a barrier, until something writes it
 static void
 gir_sync_buffer_barrier(GirSyncState *sync, GirValueId root, GirAccess access) {
     GirBufferState last = *gir_sync_buffer_of(sync, root);
@@ -691,8 +679,8 @@ gir_sync_buffer_barrier(GirSyncState *sync, GirValueId root, GirAccess access) {
         return;
     }
 
-    // buffers are shared between families, so the queue wait alone hands one over. a write also
-    // waits on every queue still reading
+    // buffers are shared between families, so the queue wait alone hands one over
+    // a write also waits on every queue still reading
     const GirDomainFlag readers =
         gir_sync_difference(gir_sync_sharers_of(last.shared), sync->queue);
     if (others != GIR_DOMAIN_NONE || (readers != GIR_DOMAIN_NONE && gir_access_writes(access))) {
@@ -993,8 +981,7 @@ gir_sync_open_region(GirSyncState *sync, usize index, const GirIR *ir) {
         }
     }
 
-    // descriptor images and declared images over the same range are moved to the state their
-    // combined access needs in one transition
+    // images over the same range, descriptor or declared, move to their combined state at once
     GirSyncUseArray image_uses = {0};
     GirSyncUseArray region_buffers = {0};
     GirSyncUseArray declared_buffers = {0};

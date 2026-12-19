@@ -1,4 +1,5 @@
 #include "ir/gir_module.h"
+#include "ir/gir_ssa.h"
 
 #include "test.h"
 #include <string.h>
@@ -186,24 +187,29 @@ static void
 test_underlying_object(void) {
     GirModule *module = gir_module_new();
     const GirImageInfo info = untyped_info();
-    const GirValueId image = gir_transient_image(module, &info);
-    const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 16});
-    const GirValueId view = gir_mip(module, image, 1);
+    const GirValueId image = gir_ssa_transient_image(module, &info);
+    const GirValueId buffer = gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 16});
+    const GirValueId view = gir_ssa_mip(module, image, 1);
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
-    const GirValueId clear = gir_clear(module, view, &black);
-    const GirValueId other = gir_transient_image(module, &info);
-    const GirValueId blit = gir_blit(module, clear, other, GIR_FILTER_LINEAR);
-    const GirValueId copy_image = gir_copy_image(module, other, image);
-    const GirValueId resolve = gir_resolve(module, image, other);
-    const GirValueId upload = gir_copy_buffer_to_image(module, buffer, image);
-    const GirValueId readback = gir_copy_image_to_buffer(module, image, buffer);
-    const GirValueId fill = gir_fill_buffer(module, buffer, 0, 0, GIR_WHOLE_SIZE);
+    const GirValueId clear = gir_ssa_clear(module, view, &black);
+    const GirValueId other = gir_ssa_transient_image(module, &info);
+    const GirValueId blit = gir_ssa_blit(module, clear, other, GIR_FILTER_LINEAR);
+    const GirValueId copy_image = gir_ssa_copy_image(module, other, image);
+    const GirValueId resolve = gir_ssa_resolve(module, image, other);
+    const GirValueId upload = gir_ssa_copy_buffer_to_image(module, buffer, image);
+    const GirValueId readback = gir_ssa_copy_image_to_buffer(module, image, buffer);
+    const GirValueId fill = gir_ssa_fill_buffer(module, buffer, 0, 0, GIR_WHOLE_SIZE);
     const GirValueId exported =
-        gir_export_to(module, fill, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER);
+        gir_ssa_export_to(module, fill, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER);
     const GirExternalSwapchain swapchain = {.handle = 1};
     const GirExtent2D extent = {1, 1};
-    const GirValueId swapchain_image =
-        gir_acquire_next_image(module, &swapchain, GIR_FORMAT_BGRA8_SRGB, GIR_SAMPLES_1, &extent);
+    const GirValueId swapchain_image = gir_ssa_acquire_next_image(
+        module,
+        &swapchain,
+        GIR_FORMAT_BGRA8_SRGB,
+        GIR_SAMPLES_1,
+        &extent
+    );
     const GirValueId elements[] = {image, other};
     const GirValueId ty = gir_module_lower_type(
         module,
@@ -242,7 +248,7 @@ test_underlying_object(void) {
         CHECK(object.next == cases[i].next);
     }
 
-    const GirValueId update = gir_update_buffer(module, buffer, 4, &(u32){1}, 0);
+    const GirValueId update = gir_ssa_update_buffer(module, buffer, 4, &(u32){1}, 0);
     CHECK(gir_ir_underlying_object(gir_module_get(module, update)).next == buffer);
     gir_module_free(module);
 }
@@ -269,32 +275,34 @@ test_operands(void) {
         .layer_count = 1,
     };
 
-    const GirValueId named_buffer = gir_transient_buffer(module, &named_buffer_info);
+    const GirValueId named_buffer = gir_ssa_transient_buffer(module, &named_buffer_info);
     const GirIR *named_buffer_ir = gir_module_get(module, named_buffer);
     const GirConstructBuffer *cb = &named_buffer_ir->construct_buffer;
     CHECK(operands_equal(named_buffer_ir, 1, &cb->initial_access));
     CHECK(cb->size == 16 && strcmp(cb->name, "named") == 0);
 
-    const GirValueId unnamed_buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 16});
+    const GirValueId unnamed_buffer =
+        gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 16});
     const GirIR *unnamed_ir = gir_module_get(module, unnamed_buffer);
     CHECK(operands_equal(unnamed_ir, 1, &unnamed_ir->construct_buffer.initial_access));
     CHECK(unnamed_ir->construct_buffer.name == GIR_NULLPTR);
 
-    const GirValueId imported = gir_import_buffer(module, &imported_buffer, GIR_ACCESS_COPY_READ);
+    const GirValueId imported =
+        gir_ssa_import_buffer(module, &imported_buffer, GIR_ACCESS_COPY_READ);
     const GirIR *imported_ir = gir_module_get(module, imported);
     CHECK(operands_equal(imported_ir, 1, &imported_ir->construct_buffer.initial_access));
 
-    const GirValueId named_image = gir_transient_image(module, &named_info);
+    const GirValueId named_image = gir_ssa_transient_image(module, &named_info);
     const GirConstructImage *ci = &gir_module_get(module, named_image)->construct_image;
     CHECK(operands_equal(gir_module_get(module, named_image), 1, &ci->initial_access));
     CHECK(ci->extent.width == 1 && ci->level_count == 1 && strcmp(ci->name, "named") == 0);
 
-    const GirValueId image = gir_transient_image(module, &info);
+    const GirValueId image = gir_ssa_transient_image(module, &info);
     const GirConstructImage *plain = &gir_module_get(module, image)->construct_image;
     CHECK(operands_equal(gir_module_get(module, image), 1, &plain->initial_access));
     CHECK(plain->extent.width == 64 && plain->extent.height == 32 && plain->name == GIR_NULLPTR);
 
-    const GirValueId imported_img = gir_import_image(module, &imported_image, GIR_ACCESS_NONE);
+    const GirValueId imported_img = gir_ssa_import_image(module, &imported_image, GIR_ACCESS_NONE);
     CHECK(gir_module_get(module, imported_img)->construct_image.is_imported);
     CHECK(operands_equal(
         gir_module_get(module, imported_img),
@@ -302,50 +310,55 @@ test_operands(void) {
         &gir_module_get(module, imported_img)->construct_image.initial_access
     ));
 
-    const GirValueId view = gir_whole(module, image);
+    const GirValueId view = gir_ssa_whole(module, image);
     CHECK(operands_equal(gir_module_get(module, view), 1, &image));
 
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
-    const GirValueId clear = gir_clear(module, image, &black);
+    const GirValueId clear = gir_ssa_clear(module, image, &black);
     CHECK(operands_equal(gir_module_get(module, clear), 1, &image));
     CHECK(gir_module_get(module, clear)->clear.color.color_f32[3] == 1.0f);
 
-    const GirValueId blit = gir_blit(module, view, clear, GIR_FILTER_LINEAR);
+    const GirValueId blit = gir_ssa_blit(module, view, clear, GIR_FILTER_LINEAR);
     CHECK(operands_equal(gir_module_get(module, blit), 2, (GirValueId[]){view, clear}));
-    const GirValueId copy_image = gir_copy_image(module, view, clear);
+    const GirValueId copy_image = gir_ssa_copy_image(module, view, clear);
     CHECK(operands_equal(gir_module_get(module, copy_image), 2, (GirValueId[]){view, clear}));
-    const GirValueId resolve = gir_resolve(module, view, clear);
+    const GirValueId resolve = gir_ssa_resolve(module, view, clear);
     CHECK(operands_equal(gir_module_get(module, resolve), 2, (GirValueId[]){view, clear}));
-    const GirValueId copy_buffer = gir_copy_buffer(module, imported, named_buffer, GIR_NULLPTR);
+    const GirValueId copy_buffer = gir_ssa_copy_buffer(module, imported, named_buffer, GIR_NULLPTR);
     CHECK(operands_equal(
         gir_module_get(module, copy_buffer),
         2,
         (GirValueId[]){imported, named_buffer}
     ));
-    const GirValueId upload = gir_copy_buffer_to_image(module, imported, image);
+    const GirValueId upload = gir_ssa_copy_buffer_to_image(module, imported, image);
     CHECK(operands_equal(gir_module_get(module, upload), 2, (GirValueId[]){imported, image}));
-    const GirValueId readback = gir_copy_image_to_buffer(module, image, imported);
+    const GirValueId readback = gir_ssa_copy_image_to_buffer(module, image, imported);
     CHECK(operands_equal(gir_module_get(module, readback), 2, (GirValueId[]){image, imported}));
-    const GirValueId fill = gir_fill_buffer(module, imported, 0, 0, GIR_WHOLE_SIZE);
+    const GirValueId fill = gir_ssa_fill_buffer(module, imported, 0, 0, GIR_WHOLE_SIZE);
     CHECK(operands_equal(gir_module_get(module, fill), 1, &imported));
 
-    const GirValueId update = gir_update_buffer(module, imported, 4, &(u32){1}, 0);
+    const GirValueId update = gir_ssa_update_buffer(module, imported, 4, &(u32){1}, 0);
     CHECK(operands_equal(gir_module_get(module, update), 1, &imported));
 
     const GirValueId access =
         gir_module_get(
             module,
-            gir_export_to(module, image, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER)
+            gir_ssa_export_to(module, image, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER)
         )
             ->export.access;
     const GirValueId exported =
-        gir_export_to(module, image, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER);
+        gir_ssa_export_to(module, image, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER);
     CHECK(operands_equal(gir_module_get(module, exported), 2, (GirValueId[]){image, access}));
 
     const GirExternalSwapchain swapchain = {.handle = 1};
     const GirExtent2D extent = {1, 1};
-    const GirValueId acquired =
-        gir_acquire_next_image(module, &swapchain, GIR_FORMAT_BGRA8_SRGB, GIR_SAMPLES_1, &extent);
+    const GirValueId acquired = gir_ssa_acquire_next_image(
+        module,
+        &swapchain,
+        GIR_FORMAT_BGRA8_SRGB,
+        GIR_SAMPLES_1,
+        &extent
+    );
     const GirSwapchainImage *si = &gir_module_get(module, acquired)->swapchain_image;
     CHECK(operands_equal(gir_module_get(module, acquired), 1, &si->acquire));
     CHECK(operands_equal(gir_module_get(module, si->acquire), 0, GIR_NULLPTR));
@@ -400,14 +413,14 @@ static void
 test_resource_effects(void) {
     GirModule *module = gir_module_new();
     const GirImageInfo info = untyped_info();
-    const GirValueId image = gir_transient_image(module, &info);
-    const GirValueId other = gir_transient_image(module, &info);
-    const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 16});
-    const GirValueId staging = gir_transient_buffer(module, &(GirBufferInfo){.size = 16});
+    const GirValueId image = gir_ssa_transient_image(module, &info);
+    const GirValueId other = gir_ssa_transient_image(module, &info);
+    const GirValueId buffer = gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 16});
+    const GirValueId staging = gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 16});
     const GirValueId none = GIR_INVALID_VALUE;
 
     const GirValueId exported =
-        gir_export_to(module, buffer, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER);
+        gir_ssa_export_to(module, buffer, GIR_ACCESS_COPY_READ, GIR_DOMAIN_TRANSFER);
     const GirValueId access = gir_module_get(module, exported)->export.access;
     CHECK(effects_equal(
         gir_module_get(module, exported),
@@ -417,57 +430,57 @@ test_resource_effects(void) {
 
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
     CHECK(effects_equal(
-        gir_module_get(module, gir_clear(module, image, &black)),
+        gir_module_get(module, gir_ssa_clear(module, image, &black)),
         1,
         (GirResourceEffect[]){{image, GIR_ACCESS_CLEAR, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_blit(module, image, other, GIR_FILTER_LINEAR)),
+        gir_module_get(module, gir_ssa_blit(module, image, other, GIR_FILTER_LINEAR)),
         2,
         (
             GirResourceEffect[]
         ){{image, GIR_ACCESS_BLIT_READ, none}, {other, GIR_ACCESS_BLIT_WRITE, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_copy_buffer_to_image(module, buffer, image)),
+        gir_module_get(module, gir_ssa_copy_buffer_to_image(module, buffer, image)),
         2,
         (
             GirResourceEffect[]
         ){{buffer, GIR_ACCESS_COPY_READ, none}, {image, GIR_ACCESS_COPY_WRITE, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_copy_image_to_buffer(module, image, buffer)),
+        gir_module_get(module, gir_ssa_copy_image_to_buffer(module, image, buffer)),
         2,
         (
             GirResourceEffect[]
         ){{image, GIR_ACCESS_COPY_READ, none}, {buffer, GIR_ACCESS_COPY_WRITE, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_copy_buffer(module, buffer, staging, GIR_NULLPTR)),
+        gir_module_get(module, gir_ssa_copy_buffer(module, buffer, staging, GIR_NULLPTR)),
         2,
         (
             GirResourceEffect[]
         ){{buffer, GIR_ACCESS_COPY_READ, none}, {staging, GIR_ACCESS_COPY_WRITE, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_copy_image(module, image, other)),
+        gir_module_get(module, gir_ssa_copy_image(module, image, other)),
         2,
         (
             GirResourceEffect[]
         ){{image, GIR_ACCESS_COPY_READ, none}, {other, GIR_ACCESS_COPY_WRITE, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_fill_buffer(module, buffer, 0, 0, 4)),
+        gir_module_get(module, gir_ssa_fill_buffer(module, buffer, 0, 0, 4)),
         1,
         (GirResourceEffect[]){{buffer, GIR_ACCESS_CLEAR, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_update_buffer(module, buffer, 4, &(u32){1}, 0)),
+        gir_module_get(module, gir_ssa_update_buffer(module, buffer, 4, &(u32){1}, 0)),
         1,
         (GirResourceEffect[]){{buffer, GIR_ACCESS_CLEAR, none}}
     ));
     CHECK(effects_equal(
-        gir_module_get(module, gir_resolve(module, image, other)),
+        gir_module_get(module, gir_ssa_resolve(module, image, other)),
         2,
         (
             GirResourceEffect[]
@@ -476,7 +489,7 @@ test_resource_effects(void) {
 
     CHECK(effects_equal(gir_module_get(module, buffer), 0, GIR_NULLPTR));
     CHECK(effects_equal(gir_module_get(module, access), 0, GIR_NULLPTR));
-    CHECK(effects_equal(gir_module_get(module, gir_whole(module, image)), 0, GIR_NULLPTR));
+    CHECK(effects_equal(gir_module_get(module, gir_ssa_whole(module, image)), 0, GIR_NULLPTR));
 
     const GirIR invalid_clear = {.kind = GIR_IR_CLEAR, .clear = {.attachment = GIR_INVALID_VALUE}};
     CHECK(effects_equal(&invalid_clear, 0, GIR_NULLPTR));
@@ -494,11 +507,11 @@ static void
 test_resolution(void) {
     GirModule *module = gir_module_new();
     const GirImageInfo info = untyped_info();
-    const GirValueId image = gir_transient_image(module, &info);
+    const GirValueId image = gir_ssa_transient_image(module, &info);
     const GirSubresource range =
         {.base_level = 1, .level_count = 2, .base_layer = 0, .layer_count = 1};
     const GirValueId view =
-        gir_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
+        gir_ssa_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
     const GirValueId elements[] = {view, image};
     const GirValueId ty = gir_module_lower_type(
         module,
@@ -850,18 +863,18 @@ test_extended_instruction_queries(void) {
 static void
 test_acceleration_structure_resolution(void) {
     GirModule *module = gir_module_new();
-    const GirValueId backing = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
-    const GirValueId other = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
-    const GirValueId pool = gir_transient_query_pool(module, GIR_QUERY_TYPE_TIMESTAMP, 2);
+    const GirValueId backing = gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirValueId other = gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirValueId pool = gir_ssa_transient_query_pool(module, GIR_QUERY_TYPE_TIMESTAMP, 2);
     const GirExternalAccelerationStructure structure = {.handle = 1};
 
     const GirValueId written =
-        gir_write_acceleration_structure_properties(module, backing, &structure, pool, 0);
+        gir_ssa_write_acceleration_structure_properties(module, backing, &structure, pool, 0);
     CHECK(written != backing);
     CHECK(gir_module_resource_root(module, written) == backing);
     CHECK(gir_module_is_buffer(module, written));
 
-    const GirValueId copied = gir_copy_acceleration_structure(
+    const GirValueId copied = gir_ssa_copy_acceleration_structure(
         module,
         written,
         other,

@@ -1,6 +1,8 @@
+#include "compiler/gir_program.h"
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
 #include "gir/gir_recorder.h"
+#include "ir/gir_ssa.h"
 
 #include "test.h"
 #include <string.h>
@@ -570,7 +572,7 @@ compile_and_execute_with(
     GirModule *module, const GirPipelineBindings *pipelines, GirValueId root, Mock *mock
 ) {
     const GirDriver driver = mock_driver(mock);
-    GirProgram *program = gir_module_compile(module, pipelines, 1, &root);
+    GirProgram *program = gir_module_compile_roots(module, pipelines, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (!program) {
         return GIR_ERROR_INVALID_PROGRAM;
@@ -591,7 +593,7 @@ static GirValueId
 imported_buffer(GirModule *module, u64 handle, u64 size) {
     const GirBuffer buffer = {.external = {.handle = handle}, .size = size};
 
-    return gir_import_buffer(module, &buffer, GIR_ACCESS_NONE);
+    return gir_ssa_import_buffer(module, &buffer, GIR_ACCESS_NONE);
 }
 
 static GirValueId
@@ -609,7 +611,7 @@ imported_image(GirModule *module, u32 base_level, u32 level_count) {
         .layer_count = 1,
     };
 
-    return gir_import_image(module, &image, GIR_ACCESS_NONE);
+    return gir_ssa_import_image(module, &image, GIR_ACCESS_NONE);
 }
 
 static void
@@ -618,7 +620,7 @@ test_whole_buffer_copy_takes_the_smaller_size(void) {
     const GirValueId src = imported_buffer(module, 1, 256);
     const GirValueId dst = imported_buffer(module, 2, 128);
     const GirBufferCopy region = {.src_offset = 64, .size = GIR_WHOLE_SIZE};
-    const GirValueId copied = gir_copy_buffer(module, src, dst, &region);
+    const GirValueId copied = gir_ssa_copy_buffer(module, src, dst, &region);
 
     Mock mock;
     CHECK(compile_and_execute(module, copied, &mock) == GIR_SUCCESS);
@@ -640,8 +642,8 @@ static void
 test_transient_buffer_is_created_and_filled_whole(void) {
     GirModule *module = gir_module_new();
     const GirBufferInfo info = {.size = 103, .usage = GIR_BUFFER_USAGE_STORAGE};
-    const GirValueId buffer = gir_transient_buffer(module, &info);
-    const GirValueId filled = gir_fill_buffer(module, buffer, 7, 0, GIR_WHOLE_SIZE);
+    const GirValueId buffer = gir_ssa_transient_buffer(module, &info);
+    const GirValueId filled = gir_ssa_fill_buffer(module, buffer, 7, 0, GIR_WHOLE_SIZE);
 
     Mock mock;
     CHECK(compile_and_execute(module, filled, &mock) == GIR_SUCCESS);
@@ -658,7 +660,7 @@ test_views_are_absolute_within_the_image(void) {
     GirModule *module = gir_module_new();
     const GirValueId image = imported_image(module, 1, 3);
     const GirClearValue color = {.color_f32 = {1, 0, 0, 1}};
-    const GirValueId cleared = gir_clear(module, gir_mip(module, image, 1), &color);
+    const GirValueId cleared = gir_ssa_clear(module, gir_ssa_mip(module, image, 1), &color);
 
     Mock mock;
     CHECK(compile_and_execute(module, cleared, &mock) == GIR_SUCCESS);
@@ -685,7 +687,8 @@ test_whole_upload_covers_the_view(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 4096);
     const GirValueId image = imported_image(module, 0, 2);
-    const GirValueId uploaded = gir_copy_buffer_to_image(module, buffer, gir_mip(module, image, 1));
+    const GirValueId uploaded =
+        gir_ssa_copy_buffer_to_image(module, buffer, gir_ssa_mip(module, image, 1));
 
     Mock mock;
     CHECK(compile_and_execute(module, uploaded, &mock) == GIR_SUCCESS);
@@ -707,10 +710,10 @@ test_buffer_barriers_fold_into_one_memory_barrier(void) {
     GirModule *module = gir_module_new();
     const GirValueId first = imported_buffer(module, 1, 64);
     const GirValueId second = imported_buffer(module, 2, 64);
-    const GirValueId filled_first = gir_fill_buffer(module, first, 1, 0, GIR_WHOLE_SIZE);
-    const GirValueId filled_second = gir_fill_buffer(module, second, 2, 0, GIR_WHOLE_SIZE);
+    const GirValueId filled_first = gir_ssa_fill_buffer(module, first, 1, 0, GIR_WHOLE_SIZE);
+    const GirValueId filled_second = gir_ssa_fill_buffer(module, second, 2, 0, GIR_WHOLE_SIZE);
     const GirBufferCopy region = {.size = GIR_WHOLE_SIZE};
-    const GirValueId copied = gir_copy_buffer(module, filled_first, filled_second, &region);
+    const GirValueId copied = gir_ssa_copy_buffer(module, filled_first, filled_second, &region);
 
     Mock mock;
     CHECK(compile_and_execute(module, copied, &mock) == GIR_SUCCESS);
@@ -732,7 +735,7 @@ test_out_of_range_copy_aborts_the_frame(void) {
     const GirValueId src = imported_buffer(module, 1, 64);
     const GirValueId dst = imported_buffer(module, 2, 64);
     const GirBufferCopy region = {.src_offset = 128, .size = 4};
-    const GirValueId copied = gir_copy_buffer(module, src, dst, &region);
+    const GirValueId copied = gir_ssa_copy_buffer(module, src, dst, &region);
 
     Mock mock;
     CHECK(compile_and_execute(module, copied, &mock) == GIR_ERROR_INVALID_PROGRAM);
@@ -747,12 +750,12 @@ test_rendering_binds_the_pipeline_once(void) {
     const GirValueId image = imported_image(module, 0, 1);
     const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_with_name(module, "main");
     gir_bind_graphics_pipeline(module, 3);
     gir_draw(module, 3, 1);
     gir_draw(module, 6, 2);
-    gir_end_rendering(module, &end);
+    gir_ssa_end_rendering(module, &end);
 
     Mock mock;
     CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
@@ -791,13 +794,13 @@ test_a_clear_before_rendering_becomes_the_load_op(void) {
     GirModule *module = gir_module_new();
     const GirValueId image = imported_image(module, 0, 1);
     const GirClearValue color = {.color_f32 = {0, 1, 0, 1}};
-    const GirValueId cleared = gir_clear(module, image, &color);
+    const GirValueId cleared = gir_ssa_clear(module, image, &color);
     const GirResourceAccess attachments[] = {{cleared, GIR_ACCESS_COLOR_WRITE}};
     GirValueId end;
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 1);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, &end);
+    gir_ssa_end_rendering(module, &end);
 
     Mock mock;
     CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
@@ -811,12 +814,12 @@ test_a_clear_before_rendering_becomes_the_load_op(void) {
 static GirValueId
 compute_pass(GirModule *module, GirValueId buffer, GirDomainFlag domain) {
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
-    gir_begin_compute(module, attachments, 1);
+    gir_ssa_begin_compute(module, attachments, 1);
     gir_with_domain(module, domain);
     gir_bind_compute_pipeline(module, 5);
     gir_dispatch_invocations(module, 20, 9, 1);
     GirValueId end;
-    gir_end_compute(module, &end);
+    gir_ssa_end_compute(module, &end);
 
     return end;
 }
@@ -868,15 +871,15 @@ test_push_constant_address_is_patched_in(void) {
         {buffer, GIR_ACCESS_COMPUTE_RW},
         {target, GIR_ACCESS_COMPUTE_READ},
     };
-    gir_begin_compute(module, attachments, 2);
+    gir_ssa_begin_compute(module, attachments, 2);
     gir_bind_compute_pipeline(module, 5);
     const u32 value = 0xabcd;
     gir_push_constant_bytes(module, 0, sizeof(value), &value);
-    gir_push_constant_address(module, 8, target);
+    gir_ssa_push_constant_address(module, 8, target);
     gir_dispatch(module, 1, 1, 1);
     gir_dispatch(module, 2, 1, 1);
     GirValueId ends[2];
-    gir_end_compute(module, ends);
+    gir_ssa_end_compute(module, ends);
 
     Mock mock;
     CHECK(compile_and_execute(module, ends[0], &mock) == GIR_SUCCESS);
@@ -927,14 +930,14 @@ test_descriptors_are_sorted_and_set_once(void) {
         {first, GIR_ACCESS_COMPUTE_RW},
         {second, GIR_ACCESS_COMPUTE_RW},
     };
-    gir_begin_compute(module, attachments, 2);
+    gir_ssa_begin_compute(module, attachments, 2);
     gir_bind_compute_pipeline(module, 5);
-    gir_bind_buffer(module, 0, 1, first);
-    gir_bind_buffer(module, 0, 0, second);
+    gir_ssa_bind_buffer(module, 0, 1, first);
+    gir_ssa_bind_buffer(module, 0, 0, second);
     gir_dispatch(module, 1, 1, 1);
     gir_dispatch(module, 1, 1, 1);
     GirValueId ends[2];
-    gir_end_compute(module, ends);
+    gir_ssa_end_compute(module, ends);
 
     Declared declared = {0};
     for (u32 i = 0; i < 2; i++) {
@@ -1003,12 +1006,12 @@ callback_compute(Callback *callback, GirValueId *end) {
         {second, GIR_ACCESS_COMPUTE_RW},
     };
     callback->resource = second;
-    gir_begin_compute(module, attachments, 2);
+    gir_ssa_begin_compute(module, attachments, 2);
     gir_bind_compute_pipeline(module, 5);
-    gir_bind_buffer(module, 0, 0, first);
+    gir_ssa_bind_buffer(module, 0, 0, first);
     gir_record(module, record_dispatch, callback, 0);
     GirValueId ends[2];
-    gir_end_compute(module, ends);
+    gir_ssa_end_compute(module, ends);
     *end = ends[0];
 
     return module;
@@ -1103,10 +1106,10 @@ test_callback_transfers_wait_on_each_other(void) {
     const GirValueId buffer = imported_buffer(module, 1, 64);
     Callback callback = {.resource = buffer};
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_TRANSFER_RW}};
-    gir_begin_compute(module, attachments, 1);
+    gir_ssa_begin_compute(module, attachments, 1);
     gir_record(module, record_transfers, &callback, 0);
     GirValueId end;
-    gir_end_compute(module, &end);
+    gir_ssa_end_compute(module, &end);
 
     Mock mock;
     CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
@@ -1157,11 +1160,11 @@ run_callback_in_rendering(Callback *callback, Mock *mock) {
     const GirValueId image = imported_image(module, 0, 1);
     callback->resource = image;
     const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_RW}};
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 2);
     gir_record(module, record_in_rendering, callback, 0);
     GirValueId end;
-    gir_end_rendering(module, &end);
+    gir_ssa_end_rendering(module, &end);
     const GirResult result = compile_and_execute(module, end, mock);
     gir_module_free(module);
 
@@ -1196,11 +1199,11 @@ test_callback_without_a_function_does_nothing(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 64);
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
-    gir_begin_compute(module, attachments, 1);
+    gir_ssa_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 5);
     gir_record(module, GIR_NULLPTR, GIR_NULLPTR, 0);
     GirValueId end;
-    gir_end_compute(module, &end);
+    gir_ssa_end_compute(module, &end);
 
     Mock mock;
     CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
@@ -1212,8 +1215,8 @@ static void
 test_imported_buffer_fills_its_construct(void) {
     GirModule *module = gir_module_new();
     const GirBuffer imported = {.external = {.handle = 7}, .size = 32};
-    const GirValueId buffer = gir_import_buffer(module, &imported, GIR_ACCESS_NONE);
-    const GirValueId filled = gir_fill_buffer(module, buffer, 1, 0, GIR_WHOLE_SIZE);
+    const GirValueId buffer = gir_ssa_import_buffer(module, &imported, GIR_ACCESS_NONE);
+    const GirValueId filled = gir_ssa_fill_buffer(module, buffer, 1, 0, GIR_WHOLE_SIZE);
 
     Mock mock;
     CHECK(compile_and_execute(module, filled, &mock) == GIR_SUCCESS);
@@ -1238,9 +1241,9 @@ test_imported_image_range_reaches_the_clear(void) {
         .level_count = 2,
         .layer_count = 1,
     };
-    const GirValueId image = gir_import_image(module, &imported, GIR_ACCESS_NONE);
+    const GirValueId image = gir_ssa_import_image(module, &imported, GIR_ACCESS_NONE);
     const GirClearValue color = {.color_f32 = {1, 1, 1, 1}};
-    const GirValueId cleared = gir_clear(module, image, &color);
+    const GirValueId cleared = gir_ssa_clear(module, image, &color);
 
     Mock mock;
     CHECK(compile_and_execute(module, cleared, &mock) == GIR_SUCCESS);
@@ -1257,7 +1260,7 @@ test_update_buffer_carries_its_bytes(void) {
     GirModule *module = gir_module_new();
     const GirValueId buffer = imported_buffer(module, 1, 64);
     const u32 data[2] = {0x1234, 0x5678};
-    const GirValueId updated = gir_update_buffer(module, buffer, sizeof(data), data, 16);
+    const GirValueId updated = gir_ssa_update_buffer(module, buffer, sizeof(data), data, 16);
 
     Mock mock;
     CHECK(compile_and_execute(module, updated, &mock) == GIR_SUCCESS);
@@ -1272,12 +1275,12 @@ test_push_constants_carry_their_bytes(void) {
     const GirValueId buffer = imported_buffer(module, 1, 64);
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
     const u32 data[2] = {11, 22};
-    gir_begin_compute(module, attachments, 1);
+    gir_ssa_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 5);
     gir_push_constant_bytes(module, 4, sizeof(data), data);
     gir_dispatch(module, 1, 1, 1);
     GirValueId end;
-    gir_end_compute(module, &end);
+    gir_ssa_end_compute(module, &end);
 
     Mock mock;
     CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
@@ -1299,11 +1302,11 @@ test_dispatch_counts_reach_the_driver(void) {
         GirModule *module = gir_module_new();
         const GirValueId buffer = imported_buffer(module, 1, 64);
         const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
-        gir_begin_compute(module, attachments, 1);
+        gir_ssa_begin_compute(module, attachments, 1);
         gir_bind_compute_pipeline(module, 5);
         gir_dispatch(module, counts[i], 1, 1);
         GirValueId end;
-        gir_end_compute(module, &end);
+        gir_ssa_end_compute(module, &end);
 
         Mock mock;
         CHECK(compile_and_execute(module, end, &mock) == GIR_SUCCESS);
@@ -1319,7 +1322,7 @@ static const GirExtent2D test_swapchain_extent = {64, 32};
 static void
 test_acquired_image_is_waited_for_and_presented(void) {
     GirModule *module = gir_module_new();
-    const GirValueId image = gir_acquire_next_image(
+    const GirValueId image = gir_ssa_acquire_next_image(
         module,
         &test_swapchain,
         GIR_FORMAT_BGRA8_UNORM,
@@ -1327,9 +1330,9 @@ test_acquired_image_is_waited_for_and_presented(void) {
         &test_swapchain_extent
     );
     const GirClearValue color = {.color_f32 = {0, 0, 1, 1}};
-    const GirValueId cleared = gir_clear(module, image, &color);
+    const GirValueId cleared = gir_ssa_clear(module, image, &color);
     const GirValueId presented =
-        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+        gir_ssa_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
 
     Mock mock;
     CHECK(compile_and_execute(module, presented, &mock) == GIR_SUCCESS);
@@ -1348,7 +1351,7 @@ test_only_acquired_images_can_be_presented(void) {
     GirModule *module = gir_module_new();
     const GirValueId image = imported_image(module, 0, 1);
     const GirValueId presented =
-        gir_export_to(module, image, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+        gir_ssa_export_to(module, image, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
 
     Mock mock;
     CHECK(compile_and_execute(module, presented, &mock) == GIR_ERROR_INVALID_PROGRAM);
@@ -1359,7 +1362,7 @@ test_only_acquired_images_can_be_presented(void) {
 static void
 test_untouched_acquire_is_still_waited_for(void) {
     GirModule *module = gir_module_new();
-    const GirValueId image = gir_acquire_next_image(
+    const GirValueId image = gir_ssa_acquire_next_image(
         module,
         &test_swapchain,
         GIR_FORMAT_BGRA8_UNORM,
@@ -1379,7 +1382,7 @@ static void
 test_acquire_uses_the_given_swapchain(void) {
     GirModule *module = gir_module_new();
     const GirExternalSwapchain window = {.handle = 7};
-    const GirValueId image = gir_acquire_next_image(
+    const GirValueId image = gir_ssa_acquire_next_image(
         module,
         &window,
         GIR_FORMAT_BGRA8_UNORM,
@@ -1387,7 +1390,7 @@ test_acquire_uses_the_given_swapchain(void) {
         &test_swapchain_extent
     );
     const GirValueId presented =
-        gir_export_to(module, image, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+        gir_ssa_export_to(module, image, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
 
     Mock mock;
     CHECK(compile_and_execute(module, presented, &mock) == GIR_SUCCESS);
@@ -1412,7 +1415,16 @@ two_builds(const void *builds, u32 builds_len, GirValueId *root) {
     const GirResourceAccess resources[] = {
         {structure, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
     };
-    gir_build_acceleration_structures(module, builds, builds_len, addresses, 2, resources, 1, root);
+    gir_ssa_build_acceleration_structures(
+        module,
+        builds,
+        builds_len,
+        addresses,
+        2,
+        resources,
+        1,
+        root
+    );
 
     return module;
 }
@@ -1452,7 +1464,16 @@ test_no_builds_run_nothing(void) {
         {structure, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
     };
     GirValueId built;
-    gir_build_acceleration_structures(module, GIR_NULLPTR, 0, GIR_NULLPTR, 0, resources, 1, &built);
+    gir_ssa_build_acceleration_structures(
+        module,
+        GIR_NULLPTR,
+        0,
+        GIR_NULLPTR,
+        0,
+        resources,
+        1,
+        &built
+    );
 
     Mock mock;
     CHECK(compile_and_execute(module, built, &mock) == GIR_SUCCESS);
@@ -1465,7 +1486,7 @@ test_properties_are_written_into_a_property_pool(void) {
     for (u32 is_timestamp = 0; is_timestamp <= 1; is_timestamp++) {
         GirModule *module = gir_module_new();
         const GirValueId source = imported_buffer(module, 6, 512);
-        const GirValueId queries = gir_transient_query_pool(
+        const GirValueId queries = gir_ssa_transient_query_pool(
             module,
             is_timestamp ? GIR_QUERY_TYPE_TIMESTAMP
                          : GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE,
@@ -1473,7 +1494,7 @@ test_properties_are_written_into_a_property_pool(void) {
         );
         const GirExternalAccelerationStructure structure = {.handle = 9};
         const GirValueId written =
-            gir_write_acceleration_structure_properties(module, source, &structure, queries, 2);
+            gir_ssa_write_acceleration_structure_properties(module, source, &structure, queries, 2);
 
         Mock mock;
         if (is_timestamp) {
@@ -1501,10 +1522,10 @@ test_imported_query_pool_is_written(void) {
         .type = GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE,
         .count = 1,
     };
-    const GirValueId queries = gir_import_query_pool(module, &pool);
+    const GirValueId queries = gir_ssa_import_query_pool(module, &pool);
     const GirExternalAccelerationStructure structure = {.handle = 9};
     const GirValueId written =
-        gir_write_acceleration_structure_properties(module, source, &structure, queries, 0);
+        gir_ssa_write_acceleration_structure_properties(module, source, &structure, queries, 0);
 
     Mock mock;
     CHECK(compile_and_execute(module, written, &mock) == GIR_SUCCESS);
@@ -1521,7 +1542,7 @@ test_acceleration_structure_copy_is_recorded(void) {
     const GirValueId dst = imported_buffer(module, 7, 256);
     const GirExternalAccelerationStructure source = {.handle = 10};
     const GirExternalAccelerationStructure destination = {.handle = 11};
-    const GirValueId copied = gir_copy_acceleration_structure(
+    const GirValueId copied = gir_ssa_copy_acceleration_structure(
         module,
         src,
         dst,

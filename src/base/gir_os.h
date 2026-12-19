@@ -18,7 +18,6 @@ GIR_BOOL gir_commit_memory(void *ptr, u64 size);
 void gir_decommit_memory(void *ptr, u64 size);
 void gir_release_memory(void *ptr, u64 size);
 
-// A monotonic clock in nanoseconds, for measuring how long something took.
 u64 gir_time_ns(void);
 
 #endif

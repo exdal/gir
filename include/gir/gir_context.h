@@ -7,49 +7,35 @@
 
 GIR_EXTERN_C_BEGIN
 
-// Runs frames on one driver: each frame is recorded into a module the context reuses, and the plans
-// compiled for frames are kept, so a frame whose structure matches an earlier one runs that plan
-// without compiling. A plan is looked up by the frame's shape, which leaves out payload such as
-// handles, extents, clear colors, counts and bytes, together with what the driver's pipelines
-// reflect for the pipelines the frame runs. A frame that differs from an earlier one only in
-// payload therefore reuses its plan, and a pipeline recreated under the same id with other bindings
-// compiles a new one.
+// plans are keyed by frame shape (no payload) and the reflection of the pipelines it runs
+// a frame differing only in payload reuses its plan
 typedef struct GirContext GirContext;
 
 typedef struct GirContextStats GirContextStats;
 struct GirContextStats {
-    // gir_submit calls that ended a frame
     u64 frames;
-    // frames that ran a cached plan
     u64 hits;
-    // frames that compiled, the failed compiles among them
+    // includes compiles that failed
     u64 misses;
-    // compiles that failed, whose frames did not run and left nothing cached
+    // frames that failed to compile do not run and cache nothing
     u64 failures;
-    // the time spent compiling, in total and by the latest compile
     u64 compile_ns;
     u64 last_compile_ns;
-    // plans held now
+    // calls and passes dropped for errors while recording
+    u64 record_errors;
     u32 cached;
 };
 
-// driver must outlive the context. GIR_NULLPTR for a null driver.
+// driver must outlive the context
 GirContext *gir_context_new(const GirDriver *driver);
-// Frees the module and every cached plan.
 void gir_context_free(GirContext *context);
 
-// Starts a frame and returns the module to record it into. The context owns the module: the
-// previous frame's module is cleared and its memory reused, so ids and pointers from earlier frames
-// are void. Beginning again before gir_submit drops the frame recorded so far.
+// the context owns the module and reuses it, so ids and pointers from earlier frames are void
 GirModule *gir_begin(GirContext *context);
-// Ends the frame: finds the plan for the module's shape and the pipelines it runs, compiles one on
-// a miss, and runs it on the driver as gir_execute does. The module stays readable until the next
-// gir_begin. Returns GIR_ERROR_INVALID_PROGRAM, and runs nothing, without a frame begun since the
-// last gir_submit, for a frame with a pass still open, and when compiling fails, which caches
-// nothing. A plan whose execute fails stays cached, as the driver failed rather than the plan.
-GirResult gir_submit(GirContext *context, usize roots_len, const GirValueId *roots);
-// Drops every cached plan. Correctness never needs it, a plan is only reused where it is valid; it
-// frees memory, e.g. after pipelines go away.
+// a failed compile runs nothing and returns GIR_ERROR_INVALID_PROGRAM
+// a failed execute keeps its plan
+GirResult gir_submit(GirContext *context);
+// frees memory only, a plan is never reused where invalid
 void gir_context_flush(GirContext *context);
 GirContextStats gir_context_stats(const GirContext *context);
 

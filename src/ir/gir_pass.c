@@ -1,4 +1,5 @@
 #include "ir/gir_module.h"
+#include "ir/gir_ssa.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -253,8 +254,7 @@ gir_module_pass_covers(
            area.height == image.height;
 }
 
-// whether a clear attached to the pass may fold into its load op is decided here, where the
-// extents it depends on are at hand, so compiling a recording never reads an extent
+// folding a clear into its load op is decided here, where extents are at hand, so compile reads none
 static GIR_BOOL
 gir_module_covers_clear(
     const GirModule *module, const GirBeginRendering *pass, GirValueId attachment
@@ -298,12 +298,14 @@ gir_module_begin_rendering(
 }
 
 void
-gir_begin_rendering(GirModule *module, const GirResourceAccess *attachments, u32 attachments_len) {
+gir_ssa_begin_rendering(
+    GirModule *module, const GirResourceAccess *attachments, u32 attachments_len
+) {
     gir_module_begin_rendering(module, attachments, attachments_len, GIR_NULLPTR, 1, 0);
 }
 
 void
-gir_begin_rendering_area(
+gir_ssa_begin_rendering_area(
     GirModule *module, const GirResourceAccess *attachments, u32 attachments_len,
     const GirExtent2D *render_area, u32 layer_count, u32 view_mask
 ) {
@@ -320,7 +322,7 @@ gir_begin_rendering_area(
 }
 
 void
-gir_begin_compute(GirModule *module, const GirResourceAccess *attachments, u32 attachments_len) {
+gir_ssa_begin_compute(GirModule *module, const GirResourceAccess *attachments, u32 attachments_len) {
     GIR_ASSERT(attachments_len != 0);
 
     u32 lowered_len;
@@ -458,7 +460,7 @@ gir_with_name(GirModule *module, const char *name) {
         return;
     }
 
-    gir_set_name(module, module->pass.begin, name);
+    gir_ssa_set_name(module, module->pass.begin, name);
 }
 
 void
@@ -491,7 +493,7 @@ gir_push_constant_bytes(GirModule *module, u32 offset, usize data_len, const voi
 }
 
 void
-gir_push_constant_address(GirModule *module, u32 offset, GirValueId buffer) {
+gir_ssa_push_constant_address(GirModule *module, u32 offset, GirValueId buffer) {
     gir_module_set_pass_state(
         module,
         (GirStateChange){
@@ -589,24 +591,24 @@ gir_module_write_descriptor(
 }
 
 void
-gir_bind_image(GirModule *module, u32 set, u32 binding, GirValueId image) {
+gir_ssa_bind_image(GirModule *module, u32 set, u32 binding, GirValueId image) {
     GirDescriptor descriptor = gir_descriptor_of(GIR_DESCRIPTOR_KIND_IMAGE);
     descriptor.image = image;
     gir_module_write_descriptor(module, set, binding, &descriptor);
 }
 
 void
-gir_bind_image_format(
+gir_ssa_bind_image_format(
     GirModule *module, u32 set, u32 binding, GirValueId image, GirFormat view_format
 ) {
     const GirSubresource range = gir_module_resource_range(module, image);
     const GirValueId viewed =
-        gir_view(module, image, &range, view_format, GIR_IMAGE_VIEW_TYPE_AUTO);
-    gir_bind_image(module, set, binding, viewed);
+        gir_ssa_view(module, image, &range, view_format, GIR_IMAGE_VIEW_TYPE_AUTO);
+    gir_ssa_bind_image(module, set, binding, viewed);
 }
 
 void
-gir_bind_texture(
+gir_ssa_bind_texture(
     GirModule *module, u32 set, u32 binding, GirValueId image, const GirExternalSampler *sampler
 ) {
     GirDescriptor descriptor = gir_descriptor_of(GIR_DESCRIPTOR_KIND_COMBINED_IMAGE_SAMPLER);
@@ -623,12 +625,12 @@ gir_bind_sampler(GirModule *module, u32 set, u32 binding, const GirExternalSampl
 }
 
 void
-gir_bind_buffer(GirModule *module, u32 set, u32 binding, GirValueId buffer) {
-    gir_bind_buffer_range(module, set, binding, buffer, 0, GIR_WHOLE_SIZE);
+gir_ssa_bind_buffer(GirModule *module, u32 set, u32 binding, GirValueId buffer) {
+    gir_ssa_bind_buffer_range(module, set, binding, buffer, 0, GIR_WHOLE_SIZE);
 }
 
 void
-gir_bind_buffer_range(
+gir_ssa_bind_buffer_range(
     GirModule *module, u32 set, u32 binding, GirValueId buffer, u64 offset, u64 range
 ) {
     GirDescriptor descriptor = gir_descriptor_of(GIR_DESCRIPTOR_KIND_BUFFER);
@@ -639,7 +641,7 @@ gir_bind_buffer_range(
 }
 
 void
-gir_bind_texel_buffer(
+gir_ssa_bind_texel_buffer(
     GirModule *module, u32 set, u32 binding, GirValueId buffer, const GirExternalBufferView *view
 ) {
     GirDescriptor descriptor = gir_descriptor_of(GIR_DESCRIPTOR_KIND_TEXEL_BUFFER);
@@ -649,7 +651,7 @@ gir_bind_texel_buffer(
 }
 
 void
-gir_bind_acceleration_structure(
+gir_ssa_bind_acceleration_structure(
     GirModule *module, u32 set, u32 binding, GirValueId backing_buffer,
     const GirExternalAccelerationStructure *acceleration_structure
 ) {
@@ -660,12 +662,12 @@ gir_bind_acceleration_structure(
 }
 
 void
-gir_bind_vertex_buffer(GirModule *module, u32 binding, GirValueId buffer, u64 offset) {
-    gir_bind_vertex_buffers(module, binding, 1, &buffer, &offset);
+gir_ssa_bind_vertex_buffer(GirModule *module, u32 binding, GirValueId buffer, u64 offset) {
+    gir_ssa_bind_vertex_buffers(module, binding, 1, &buffer, &offset);
 }
 
 void
-gir_bind_vertex_buffers(
+gir_ssa_bind_vertex_buffers(
     GirModule *module, u32 first_binding, u32 buffers_len, const GirValueId *buffers,
     const u64 *offsets
 ) {
@@ -687,7 +689,9 @@ gir_bind_vertex_buffers(
 }
 
 void
-gir_bind_index_buffer(GirModule *module, GirValueId buffer, GirIndexType index_type, u64 offset) {
+gir_ssa_bind_index_buffer(
+    GirModule *module, GirValueId buffer, GirIndexType index_type, u64 offset
+) {
     gir_module_chain_in(
         module,
         GIR_PASS_KIND_RENDERING,
@@ -911,7 +915,7 @@ gir_module_draw_mesh_tasks_indirect(
 }
 
 void
-gir_draw_indirect(GirModule *module, GirValueId buffer, u32 draw_count, u64 offset, u32 stride) {
+gir_ssa_draw_indirect(GirModule *module, GirValueId buffer, u32 draw_count, u64 offset, u32 stride) {
     if (!gir_module_is_buffer(module, buffer)) {
         return;
     }
@@ -921,7 +925,7 @@ gir_draw_indirect(GirModule *module, GirValueId buffer, u32 draw_count, u64 offs
 }
 
 void
-gir_draw_indexed_indirect(
+gir_ssa_draw_indexed_indirect(
     GirModule *module, GirValueId buffer, u32 draw_count, u64 offset, u32 stride
 ) {
     if (!gir_module_is_buffer(module, buffer)) {
@@ -933,7 +937,7 @@ gir_draw_indexed_indirect(
 }
 
 void
-gir_draw_indirect_count(
+gir_ssa_draw_indirect_count(
     GirModule *module, GirValueId buffer, u64 offset, GirValueId count_buffer, u64 count_offset,
     u32 max_draw_count, u32 stride
 ) {
@@ -947,7 +951,7 @@ gir_draw_indirect_count(
 }
 
 void
-gir_draw_indexed_indirect_count(
+gir_ssa_draw_indexed_indirect_count(
     GirModule *module, GirValueId buffer, u64 offset, GirValueId count_buffer, u64 count_offset,
     u32 max_draw_count, u32 stride
 ) {
@@ -973,7 +977,7 @@ gir_draw_mesh_tasks(GirModule *module, u32 x, u32 y, u32 z) {
 }
 
 void
-gir_draw_mesh_tasks_indirect(
+gir_ssa_draw_mesh_tasks_indirect(
     GirModule *module, GirValueId buffer, u32 draw_count, u64 offset, u32 stride
 ) {
     if (!gir_module_is_buffer(module, buffer)) {
@@ -985,7 +989,7 @@ gir_draw_mesh_tasks_indirect(
 }
 
 void
-gir_draw_mesh_tasks_indirect_count(
+gir_ssa_draw_mesh_tasks_indirect_count(
     GirModule *module, GirValueId buffer, u64 offset, GirValueId count_buffer, u64 count_offset,
     u32 max_draw_count, u32 stride
 ) {
@@ -1052,7 +1056,7 @@ gir_dispatch_invocations(GirModule *module, u32 x, u32 y, u32 z) {
 }
 
 void
-gir_dispatch_invocations_per_pixel(GirModule *module, GirValueId image, const f32 scale[3]) {
+gir_ssa_dispatch_invocations_per_pixel(GirModule *module, GirValueId image, const f32 scale[3]) {
     GirExtent3D extent;
     if (!gir_module_image_extent(module, image, &extent)) {
         return;
@@ -1067,7 +1071,7 @@ gir_dispatch_invocations_per_pixel(GirModule *module, GirValueId image, const f3
 }
 
 void
-gir_dispatch_invocations_per_element(
+gir_ssa_dispatch_invocations_per_element(
     GirModule *module, GirValueId buffer, u64 element_size, f32 scale
 ) {
     if (element_size == 0) {
@@ -1083,7 +1087,7 @@ gir_dispatch_invocations_per_element(
 }
 
 void
-gir_dispatch_indirect(GirModule *module, GirValueId buffer, u64 offset) {
+gir_ssa_dispatch_indirect(GirModule *module, GirValueId buffer, u64 offset) {
     GirDispatchSize size = gir_dispatch_size_of(GIR_DISPATCH_SIZE_INDIRECT);
     size.resource = buffer;
     size.offset = offset;
@@ -1122,7 +1126,7 @@ gir_module_end_pass(GirModule *module, GirPassKind kind, GirValueId *results) {
 
     const GirValueArray *resources = &module->pass.resources;
     if (resources->len == 0) {
-        gir_keep(module, completion);
+        gir_ssa_keep(module, completion);
 
         return;
     }
@@ -1140,11 +1144,11 @@ gir_module_end_pass(GirModule *module, GirPassKind kind, GirValueId *results) {
 }
 
 void
-gir_end_rendering(GirModule *module, GirValueId *results) {
+gir_ssa_end_rendering(GirModule *module, GirValueId *results) {
     gir_module_end_pass(module, GIR_PASS_KIND_RENDERING, results);
 }
 
 void
-gir_end_compute(GirModule *module, GirValueId *results) {
+gir_ssa_end_compute(GirModule *module, GirValueId *results) {
     gir_module_end_pass(module, GIR_PASS_KIND_COMPUTE, results);
 }

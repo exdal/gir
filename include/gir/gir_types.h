@@ -253,8 +253,6 @@ struct GirSubresource {
 
 #define GIR_SUBRESOURCE_WHOLE ((GirSubresource){0, GIR_REMAINING, 0, GIR_REMAINING})
 
-// The core never looks inside these. A driver fills them through its own header, e.g.
-// gir_vulkan.h, and reads them back when it executes the program.
 typedef struct GirExternalBuffer GirExternalBuffer;
 struct GirExternalBuffer {
     u64 handle;
@@ -364,7 +362,6 @@ struct GirImageInfo {
     GirMemoryLocation location;
     u32 view_formats_len;
     const GirFormat *view_formats;
-    // A hint that queues share the image without ownership transfers. Drivers may ignore it.
     GIR_BOOL is_concurrent;
     const char *name;
 };

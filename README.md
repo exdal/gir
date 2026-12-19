@@ -1,1 +1,44 @@
 # gir
+
+Graphics IR, a common intermediate representation for graphics APIs.
+
+- Record the whole frame every frame through stable resource handles. Dependencies follow the order you record in.
+- gir compiles the frame: it drops unused work, folds clears into load ops, reorders independent passes and batches their barriers and layout transitions.
+- A compiled plan is cached by the frame's shape, so a frame like the last one skips compiling.
+- An error drops the call or the pass it is in, and the rest of the frame still runs.
+- Passes can run on compute and transfer queues, with the sync between queues added for you.
+- Graphics, compute and ray tracing on Vulkan, with dynamic rendering or render passes, and synchronization2 or the original barriers.
+- A C11 API that C++ can use as is.
+
+## A triangle
+
+```c
+GirDriver driver = gir_vulkan_driver(vulkan);
+GirPipelineId triangle;
+driver.create_pipeline(driver.user, &triangle_info, &triangle);
+GirContext *context = gir_context_new(&driver);
+
+// every frame
+GirModule *frame = gir_begin(context);
+const GirValueId target =
+    gir_acquire_next_image(frame, &swapchain, GIR_FORMAT_BGRA8_SRGB, GIR_SAMPLES_1, &extent);
+// becomes the pass's load op
+gir_clear(frame, target, &(GirClearValue){.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}});
+
+const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_WRITE}};
+gir_begin_rendering(frame, attachments, 1);
+gir_bind_graphics_pipeline(frame, triangle);
+gir_draw(frame, 3, 1);
+gir_end_rendering(frame);
+
+gir_present(frame, target);
+gir_submit(context);
+```
+
+## Build
+
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build
+cd build && ctest
+```

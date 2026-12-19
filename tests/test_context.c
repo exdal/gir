@@ -1,6 +1,4 @@
-// A context records every frame into one module it reuses and runs a cached plan for a frame whose
-// shape and pipeline reflection it has seen before. The recording driver logs every call with
-// every argument, so a hit that logs what compiling the frame afresh logs did the same work.
+// the cached plan has to log what compiling the frame afresh logs
 
 #include "base/gir_arena.h"
 #include "gir/gir_context.h"
@@ -178,11 +176,8 @@ draw_from_user(void *user, GirRecorder *recorder) {
     gir_recorder_draw(recorder, *draws, 1, 0, 0);
 }
 
-// Records a frame that exercises every kind of payload: an imported mipped image filled through a
-// region copy and sampled, a cleared target the clear folds into, an async compute producer read
-// by the rendering pass, a callback, a per-pixel dispatch, and a blit into a presented swapchain
-// image. Returns the root.
-static GirValueId
+// exercises every kind of payload
+static void
 record_frame(GirModule *module, const Payload *payload, const Structure *structure) {
     const GirImage imported = {
         .external = {.handle = payload->imported_handle, .view = payload->imported_handle + 1},
@@ -200,27 +195,25 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
     const GirValueId texture = gir_import_image(module, &imported, GIR_ACCESS_FRAGMENT_SAMPLED);
     const GirValueId staging =
         gir_transient_buffer(module, &(GirBufferInfo){.size = payload->staging_size});
-    const GirValueId uploaded =
-        gir_update_buffer(module, staging, sizeof(payload->upload), payload->upload, 0);
+    gir_update_buffer(module, staging, sizeof(payload->upload), payload->upload, 0);
     const GirBufferImageCopy region = {
         .image_offset = payload->region_offset,
         .image_extent = payload->region_extent,
         .mip_level = structure->region_mip,
         .layer_count = 1,
     };
-    const GirValueId filled = gir_copy_buffer_to_image_region(module, uploaded, texture, &region);
+    gir_copy_buffer_to_image_region(module, staging, texture, &region);
 
     const GirValueId storage =
         gir_transient_buffer(module, &(GirBufferInfo){.size = payload->storage_size});
     const GirResourceAccess async_attachments[] = {{storage, GIR_ACCESS_COMPUTE_WRITE}};
-    GirValueId produced;
     gir_begin_compute(module, async_attachments, 1);
     gir_with_domain(module, structure->async_domain);
     gir_with_name(module, payload->name);
     gir_bind_compute_pipeline(module, ASYNC_PIPELINE);
     gir_bind_buffer(module, 0, 0, storage);
     gir_dispatch(module, payload->groups[0], payload->groups[1], payload->groups[2]);
-    gir_end_compute(module, &produced);
+    gir_end_compute(module);
 
     const GirImageInfo info = {
         .extent = payload->extent,
@@ -233,11 +226,11 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
         .name = payload->name,
     };
     const GirValueId target = gir_transient_image(module, &info);
-    const GirValueId cleared = gir_clear(module, target, &payload->clear);
+    gir_clear(module, target, &payload->clear);
     const GirResourceAccess attachments[] = {
-        {cleared, GIR_ACCESS_COLOR_RW},
-        {filled, GIR_ACCESS_FRAGMENT_SAMPLED},
-        {produced, GIR_ACCESS_FRAGMENT_READ},
+        {target, GIR_ACCESS_COLOR_RW},
+        {texture, GIR_ACCESS_FRAGMENT_SAMPLED},
+        {storage, GIR_ACCESS_FRAGMENT_READ},
     };
     GirExtent2D area = {payload->extent.width, payload->extent.height};
     if (structure->is_area_partial) {
@@ -245,23 +238,21 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
     }
 
     const GirExternalSampler sampler = {.handle = structure->is_sampler_null ? 0 : payload->sampler};
-    GirValueId rendered[3];
     gir_begin_rendering_area(module, attachments, 3, &area, 1, 0);
     gir_with_name(module, payload->name);
     gir_bind_graphics_pipeline(module, GRAPHICS_PIPELINE);
     gir_push_constant_bytes(module, 0, sizeof(payload->push), payload->push);
-    gir_bind_texture(module, 0, 0, filled, &sampler);
-    gir_bind_buffer(module, 0, 1, produced);
+    gir_bind_texture(module, 0, 0, texture, &sampler);
+    gir_bind_buffer(module, 0, 1, storage);
     gir_draw(module, payload->vertex_count, payload->instance_count);
     gir_record(module, draw_from_user, &payload->callback_draws, sizeof(payload->callback_draws));
-    gir_end_rendering(module, rendered);
+    gir_end_rendering(module);
 
-    const GirResourceAccess post_attachments[] = {{rendered[0], GIR_ACCESS_COMPUTE_RW}};
-    GirValueId post;
+    const GirResourceAccess post_attachments[] = {{target, GIR_ACCESS_COMPUTE_RW}};
     gir_begin_compute(module, post_attachments, 1);
     gir_bind_compute_pipeline(module, POST_PIPELINE);
-    gir_dispatch_invocations_per_pixel(module, rendered[0], payload->scale);
-    gir_end_compute(module, &post);
+    gir_dispatch_invocations_per_pixel(module, target, payload->scale);
+    gir_end_compute(module);
 
     const GirExternalSwapchain swapchain = {.handle = payload->swapchain};
     const GirValueId backbuffer = gir_acquire_next_image(
@@ -271,9 +262,8 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
         GIR_SAMPLES_1,
         &payload->swapchain_extent
     );
-    const GirValueId blitted = gir_blit(module, post, backbuffer, GIR_FILTER_LINEAR);
-
-    return gir_present(module, blitted);
+    gir_blit(module, target, backbuffer, GIR_FILTER_LINEAR);
+    gir_present(module, backbuffer);
 }
 
 static GirContext *
@@ -289,9 +279,9 @@ context_new(GirRecordingDriver *recording) {
 static GirResult
 run_frame(GirContext *context, const Payload *payload, const Structure *structure) {
     GirModule *module = gir_begin(context);
-    const GirValueId root = record_frame(module, payload, structure);
+    record_frame(module, payload, structure);
 
-    return gir_submit(context, 1, &root);
+    return gir_submit(context);
 }
 
 typedef struct Expected Expected;
@@ -349,8 +339,8 @@ test_hit_runs_the_new_payload(void) {
     CHECK(gir_context_stats(context).compile_ns == first.compile_ns);
 
     GirModule *module = gir_module_new();
-    const GirValueId root = record_frame(module, &SECOND, &BASE);
-    GirProgram *program = gir_module_compile(module, &PIPELINES, 1, &root);
+    record_frame(module, &SECOND, &BASE);
+    GirProgram *program = gir_module_compile(module, &PIPELINES);
     CHECK(program != GIR_NULLPTR);
     GirRecordingDriver alone;
     gir_recording_driver_init(&alone);
@@ -517,7 +507,7 @@ static void
 test_calls_out_of_order(void) {
     GirRecordingDriver recording;
     GirContext *context = context_new(&recording);
-    CHECK(gir_submit(context, 0, GIR_NULLPTR) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(gir_submit(context) == GIR_ERROR_INVALID_PROGRAM);
     CHECK_STATS(context, .frames = 0);
 
     // beginning again drops what was recorded
@@ -525,23 +515,26 @@ test_calls_out_of_order(void) {
     record_frame(module, &FIRST, &BASE);
     CHECK(gir_begin(context) == module);
     CHECK(module->instructions.len == 0);
-    const GirValueId root = record_frame(module, &SECOND, &BASE);
-    CHECK(gir_submit(context, 1, &root) == GIR_SUCCESS);
+    record_frame(module, &SECOND, &BASE);
+    // the present is the last instruction the frame records
+    const u32 recorded = module->instructions.len;
+    CHECK(gir_submit(context) == GIR_SUCCESS);
     CHECK_STATS(context, .frames = 1, .misses = 1, .cached = 1);
 
     // a submitted frame stays readable until the next begin, and cannot be submitted twice
-    CHECK(module->instructions.len == root + 1);
-    CHECK(gir_module_get(module, root)->kind == GIR_IR_EXPORT);
-    CHECK(gir_submit(context, 1, &root) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(recorded != 0 && module->instructions.len == recorded);
+    CHECK(gir_module_get(module, recorded - 1)->kind == GIR_IR_EXPORT);
+    CHECK(gir_submit(context) == GIR_ERROR_INVALID_PROGRAM);
     CHECK_STATS(context, .frames = 1, .misses = 1, .cached = 1);
 
-    // a pass left open is refused before it is compiled
+    // a pass left open is dropped and the rest of the frame runs
     module = gir_begin(context);
     const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_WRITE}};
     gir_begin_compute(module, attachments, 1);
-    CHECK(gir_submit(context, 1, &buffer) == GIR_ERROR_INVALID_PROGRAM);
-    CHECK_STATS(context, .frames = 2, .misses = 1, .cached = 1);
+    CHECK(gir_submit(context) == GIR_SUCCESS);
+    CHECK_STATS(context, .frames = 2, .misses = 2, .cached = 2);
+    CHECK(gir_context_stats(context).record_errors == 1);
 
     gir_context_free(context);
     gir_recording_driver_free(&recording);

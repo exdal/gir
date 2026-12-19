@@ -97,8 +97,8 @@ struct GirVulkanFunctions {
     PFN_vkCmdDrawIndirect vkCmdDrawIndirect;
     PFN_vkCmdDrawIndexedIndirect vkCmdDrawIndexedIndirect;
 
-    // Loaded under the core name or the extension's, null without what they need. These need
-    // GIR_VULKAN_FEATURE_SYNCHRONIZATION_2:
+    // core or extension entry points, null when unsupported
+    // these need GIR_VULKAN_FEATURE_SYNCHRONIZATION_2
     PFN_vkQueueSubmit2 vkQueueSubmit2;
     PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2;
     // GIR_VULKAN_FEATURE_RENDER_PASS_2
@@ -134,8 +134,8 @@ struct GirVulkanFunctions {
     PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT;
 };
 
-// One VkDeviceMemory. Buffers and images never share a block, so buffer-image granularity does not
-// apply. A dedicated block holds one resource and has no virtual block.
+// one VkDeviceMemory, buffers and images never share one so granularity does not apply
+// a dedicated block holds one resource and has no virtual block
 typedef struct GirVulkanBlock GirVulkanBlock;
 struct GirVulkanBlock {
     VkDeviceMemory memory;
@@ -155,7 +155,6 @@ struct GirVulkanMemory {
     u64 offset;
 };
 
-// What the driver_data of a buffer or image gir allocated points at.
 typedef struct GirVulkanResource GirVulkanResource;
 struct GirVulkanResource {
     GirVulkanMemory memory;
@@ -192,13 +191,11 @@ struct GirVulkanList {
     GIR_BOOL is_ended;
     // a rendering scope is open, so draws and its end are recorded
     GIR_BOOL is_rendering;
-    // a ray tracing pipeline is bound, and the regions it traces with: ray generation, miss, hit
-    // and callable
+    // a ray tracing pipeline is bound, with regions for ray generation, miss, hit and callable
     GIR_BOOL has_ray_tracing;
     VkStridedDeviceAddressRegionKHR regions[4];
 };
 
-// Transient buffers of a frame are ranges of a segment, which the frame resets when it is reused.
 typedef struct GirVulkanSegment GirVulkanSegment;
 struct GirVulkanSegment {
     GirVulkanResource *resource;
@@ -223,7 +220,7 @@ struct GirVulkanImageKey {
     GIR_BOOL is_concurrent;
 };
 
-// The n-th image of a shape a frame asks for is the n-th cached one of that shape.
+// the n-th image of a shape a frame asks for is the n-th cached one of that shape
 typedef struct GirVulkanCachedImage GirVulkanCachedImage;
 struct GirVulkanCachedImage {
     GirVulkanImageKey key;
@@ -241,7 +238,6 @@ struct GirVulkanView {
     VkImageView view;
 };
 
-// A framebuffer of the render pass model, which renders to views of one frame.
 typedef struct GirVulkanFramebuffer GirVulkanFramebuffer;
 struct GirVulkanFramebuffer {
     VkRenderPass render_pass;
@@ -253,7 +249,6 @@ struct GirVulkanFramebuffer {
     VkFramebuffer framebuffer;
 };
 
-// An imported swapchain, which GirExternalSwapchain.driver_data points to.
 typedef struct GirVulkanSwapchain GirVulkanSwapchain;
 struct GirVulkanSwapchain {
     Arena *arena;
@@ -264,8 +259,8 @@ struct GirVulkanSwapchain {
     GirImageUsage usage;
     u32 images_len;
     VkImage *images;
-    // One per image, signaled by the batch that presents it and waited on by the present. The image
-    // is acquired again only after that wait, so the semaphore is free by then.
+    // one per image, signaled by the batch that presents it and waited on by the present
+    // the image is acquired again only after that wait, so the semaphore is free by then
     VkSemaphore *presents;
 };
 
@@ -292,14 +287,14 @@ struct GirDriverFrame {
     // without them, the fence per queue its last batch there signals
     VkFence fences[GIR_VULKAN_QUEUES];
     GIR_BOOL is_fenced[GIR_VULKAN_QUEUES];
-    // binary semaphores for acquires, and without timelines between batches, reused once the
-    // frame's work is done
+    // binary semaphores for acquires and, without timelines, between batches
+    // reused once the frame's work is done
     GIR_ARRAY(VkSemaphore) semaphores;
     u32 semaphores_used;
     // in the order of the frame's acquire_next_image calls
     GIR_ARRAY(GirVulkanAcquire) acquires;
-    // An acquire or present that found a swapchain suboptimal, and the first present that failed.
-    // Neither fails the frame's submits.
+    // an acquire or present that found a swapchain suboptimal, and the first present that failed
+    // neither fails the frame's submits
     GIR_BOOL is_suboptimal;
     GirResult present_result;
     GirVulkanCommandPool pools[GIR_VULKAN_QUEUES];
@@ -312,8 +307,8 @@ struct GirDriverFrame {
     // made while recording, destroyed when the frame is reused
     GIR_ARRAY(GirVulkanView) views;
     GIR_ARRAY(GirVulkanFramebuffer) framebuffers;
-    // reset when the frame is reused, sets come from the one at descriptor_pool and those before it
-    // are full
+    // reset when the frame is reused
+    // sets come from the one at descriptor_pool and those before it are full
     GIR_ARRAY(VkDescriptorPool) descriptor_pools;
     u32 descriptor_pool;
     // destroyed when the frame is reused
@@ -332,7 +327,7 @@ struct GirVulkanShader {
 
 typedef GIR_ARRAY(u8) GirVulkanBytes;
 
-// Bytes that tell apart what a VkPipeline or VkRenderPass was made from.
+// bytes that tell apart what a VkPipeline or VkRenderPass was made from
 typedef struct GirVulkanKey GirVulkanKey;
 struct GirVulkanKey {
     u64 hash;
@@ -340,13 +335,11 @@ struct GirVulkanKey {
     u8 *data;
 };
 
-// A VkPipeline made from a GirVulkanPipeline, for one specialization and for graphics one state.
 typedef struct GirVulkanVariant GirVulkanVariant;
 struct GirVulkanVariant {
     GirVulkanKey key;
     VkPipeline pipeline;
-    // ray tracing only: the shader binding table and the regions of it, in the order of
-    // GirVulkanList.regions
+    // ray tracing only: the shader binding table and its regions, in GirVulkanList.regions order
     GirVulkanResource *table;
     VkStridedDeviceAddressRegionKHR regions[4];
 };
@@ -357,7 +350,6 @@ struct GirVulkanRenderPass {
     VkRenderPass render_pass;
 };
 
-// A pipeline as create_pipeline made it. Its VkPipelines are made when a pass binds it.
 typedef struct GirVulkanPipeline GirVulkanPipeline;
 struct GirVulkanPipeline {
     // holds what the pipeline points at, null while the slot is free
@@ -444,8 +436,8 @@ VkBufferUsageFlags gir_vulkan_buffer_usage(const GirVulkanContext *context, GirB
 VkImageUsageFlags gir_vulkan_image_usage(GirImageUsage usage);
 VkImageAspectFlags gir_vulkan_aspect(GirFormat format);
 VkImageLayout gir_vulkan_layout(GirAccess access, VkImageAspectFlags aspect);
-// The flags of synchronization2 as the original ones, which name some of them together. Empty
-// flags become none.
+// synchronization2 flags as the original ones, which name some of them together
+// empty flags become none
 VkPipelineStageFlags gir_vulkan_stages1(VkPipelineStageFlags2 stages, VkPipelineStageFlags none);
 VkAccessFlags gir_vulkan_access1(VkAccessFlags2 access);
 VkPipelineStageFlags2 gir_vulkan_stages(GirAccess access);
@@ -472,12 +464,11 @@ void gir_vulkan_name(GirVulkanContext *context, VkObjectType type, u64 handle, c
 
 void gir_vulkan_put(Arena *arena, GirVulkanBytes *bytes, const void *data, u32 size);
 void gir_vulkan_put_u32(Arena *arena, GirVulkanBytes *bytes, u32 value);
-// A key over bytes, which it points into.
+// a key over bytes, which it points into
 GirVulkanKey gir_vulkan_key(const GirVulkanBytes *bytes);
 GIR_BOOL gir_vulkan_key_equal(const GirVulkanKey *a, const GirVulkanKey *b);
 GirVulkanKey gir_vulkan_key_clone(Arena *arena, const GirVulkanKey *key);
 
-// GIR_NULLPTR for a pipeline that does not exist.
 GirVulkanPipeline *gir_vulkan_pipeline(const GirVulkanContext *context, GirPipelineId id);
 void gir_vulkan_pipeline_ops(GirVulkanContext *context, GirDriver *driver);
 void gir_vulkan_destroy_pipelines(GirVulkanContext *context);
@@ -507,8 +498,7 @@ GirResult gir_vulkan_cmd_set_descriptors(
 void gir_vulkan_reset_descriptors(GirDriverFrame *frame);
 void gir_vulkan_destroy_descriptors(GirDriverFrame *frame);
 
-// What a graphics pipeline is made to render to under the context's rendering model: formats
-// chained through rendering, or a render pass compatible with those it is used in.
+// what a graphics pipeline renders to: chained formats or a compatible render pass
 GirResult gir_vulkan_pipeline_target(
     GirVulkanContext *context, Arena *arena, const GirGraphicsPipelineState *state,
     VkPipelineRenderingCreateInfo *rendering, VkRenderPass *render_pass
@@ -522,9 +512,8 @@ GirResult gir_vulkan_frame_semaphore(GirDriverFrame *frame, VkSemaphore *semapho
 
 GirVulkanSwapchain *gir_vulkan_swapchain_of(const GirExternalSwapchain *swapchain);
 GirExternalSwapchain gir_vulkan_swapchain_external(const GirVulkanSwapchain *swapchain);
-// The whole image at image_index, as a view.
 GirImageView gir_vulkan_presentable(const GirVulkanSwapchain *swapchain, u32 image_index);
-// The frame's acquire of the image a present names, null if it has none not yet presented.
+// the frame's acquire of the image a present names, null if it has none not yet presented
 GirVulkanAcquire *gir_vulkan_find_acquire(GirDriverFrame *frame, const GirPresent *present);
 GirResult gir_vulkan_acquire_next_image(
     GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 *image_index
@@ -533,7 +522,7 @@ GirResult gir_vulkan_swapchain_image(
     GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index, GirImage *image
 );
 GirResult gir_vulkan_present(GirDriverFrame *frame, VkQueue queue, const GirPresent *present);
-// A view of image for this frame, of aspect within the image's own aspects.
+// a view of image for this frame, of aspect within the image's own aspects
 GirResult gir_vulkan_image_view(
     GirDriverFrame *frame, const GirImageView *image, VkImageAspectFlags aspect, VkImageView *view
 );

@@ -35,8 +35,7 @@ typedef struct GirPushConstants GirPushConstants;
 struct GirPushConstants {
     u32 offset;
     GirByteArray data;
-    // device addresses of these buffers are patched over data when the program runs, a transient
-    // buffer has no address until then
+    // patched over data at execute, a transient buffer has no address until then
     GirPushAddressArray addresses;
 };
 
@@ -177,7 +176,7 @@ GirRenderingState gir_rendering_state_clone(Arena *arena, const GirRenderingStat
 u64 gir_pipeline_state_hash(const GirPipelineState *state);
 GIR_BOOL gir_pipeline_state_equal(const GirPipelineState *a, const GirPipelineState *b);
 
-// Takes over the color format array of rendering.
+// takes over the color format array of rendering
 void gir_pass_state_init(Arena *arena, GirPassState *state, const GirRenderingState *rendering);
 void gir_pass_state_apply(Arena *arena, GirPassState *state, const GirStateChange *change);
 void gir_pass_state_resolve(

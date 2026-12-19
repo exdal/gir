@@ -8,10 +8,12 @@
 #define GIR_TEST_HAS_WINDOW 1
 #endif
 
+#include "compiler/gir_program.h"
 #include "gir/gir_context.h"
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
 #include "gir/gir_vulkan.h"
+#include "ir/gir_ssa.h"
 
 #include "test.h"
 #include <stdio.h>
@@ -42,7 +44,7 @@ debug_callback(
     return VK_FALSE;
 }
 
-// Which device an Env runs on, and with which of the newer Vulkan paths.
+// the device an Env runs on and which newer Vulkan paths it uses
 enum EnvKind {
     // Vulkan 1.3 with synchronization2 and dynamic rendering
     ENV_DYNAMIC_RENDERING,
@@ -164,7 +166,7 @@ has_device_extension(VkPhysicalDevice device, const char *name) {
     return found;
 }
 
-// Picks a device with the required features and a graphics queue, preferring a discrete one.
+// picks a device with the required features and a graphics queue, preferring a discrete one
 static GIR_BOOL
 pick_device(
     Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *has_acceleration,
@@ -295,8 +297,7 @@ pick_device(
     return found;
 }
 
-// Without dynamic rendering the device only runs the render pass model, which makes validation
-// catch any use of dynamic rendering under it.
+// without dynamic rendering only the render pass model runs, so validation catches its use
 // 0: ready, 1: nothing to test with
 static int
 env_init(Env *env, EnvKind kind) {
@@ -642,16 +643,16 @@ new_context(const Env *env, GirExecutionModel model) {
     return new_context_frames(env, model, 0);
 }
 
-// Compiles and runs the module, and waits for the device. Reports a failure by its GirResult.
+// compiles and runs the module, then waits for the device
 static GIR_BOOL
 run_module(
     GirVulkanContext *context, const GirDriver *driver, const GirModule *module, GirValueId root,
     const char *what
 ) {
-    GirProgram *program = gir_module_compile(module, &driver->pipelines, 1, &root);
+    GirProgram *program = gir_module_compile_roots(module, &driver->pipelines, 1, &root);
     CHECK(program != GIR_NULLPTR);
     if (!program) {
-        fprintf(stderr, "%s: gir_module_compile failed\n", what);
+        fprintf(stderr, "%s: gir_module_compile_roots failed\n", what);
 
         return false;
     }
@@ -800,8 +801,6 @@ struct AddPush {
 
 static const u32 LOCAL_64[3] = {64, 1, 1};
 
-// ---------------------------------------------------------------------------------------------
-
 static void
 test_execution_model_bitmask(const Env *env) {
     const GirExecutionModel invalid[] = {
@@ -906,7 +905,7 @@ test_pipeline_registry(const Env *env) {
     gir_vulkan_context_free(context);
 }
 
-// Verifies values[i] == i + add below count, and tail afterwards.
+// checks values[i] == i + add below count, and tail afterwards
 static void
 check_added(const u32 *values, u32 len, u32 count, u32 add, u32 tail, const char *what) {
     u32 wrong = 0;
@@ -928,7 +927,7 @@ enum DispatchKind {
 };
 typedef enum DispatchKind DispatchKind;
 
-// Adds a push constant to the first ELEMENTS values of a longer buffer, dispatched in four ways.
+// adds a push constant to the first ELEMENTS values of a longer buffer, dispatched four ways
 static void
 run_add(const Env *env, DispatchKind kind, const char *name) {
     char what[128];
@@ -985,20 +984,20 @@ run_add(const Env *env, DispatchKind kind, const char *name) {
 
         const AddPush push = {.add = 7, .count = ELEMENTS};
         GirModule *module = gir_module_new();
-        const GirValueId value = gir_import_buffer(module, &buffer, GIR_ACCESS_NONE);
+        const GirValueId value = gir_ssa_import_buffer(module, &buffer, GIR_ACCESS_NONE);
         GirResourceAccess attachments[2] = {{value, GIR_ACCESS_COMPUTE_RW}};
         u32 attachments_len = 1;
         if (groups) {
             attachments[1] = (GirResourceAccess){
-                gir_import_buffer(module, &indirect, GIR_ACCESS_NONE),
+                gir_ssa_import_buffer(module, &indirect, GIR_ACCESS_NONE),
                 GIR_ACCESS_INDIRECT_READ
             };
             attachments_len = 2;
         }
 
-        gir_begin_compute(module, attachments, attachments_len);
+        gir_ssa_begin_compute(module, attachments, attachments_len);
         gir_bind_compute_pipeline(module, pipeline);
-        gir_bind_buffer(module, 0, 0, value);
+        gir_ssa_bind_buffer(module, 0, 0, value);
         gir_push_constant_bytes(module, 0, sizeof(push), &push);
         if (is_specialized) {
             const GirSpecValue size = {.kind = GIR_SPEC_VALUE_U32, .u32 = 128};
@@ -1007,12 +1006,14 @@ run_add(const Env *env, DispatchKind kind, const char *name) {
 
         switch (kind) {
         case DISPATCH_GROUPS: gir_dispatch(module, (ELEMENTS + 63) / 64, 1, 1); break;
-        case DISPATCH_INDIRECT: gir_dispatch_indirect(module, attachments[1].resource, 0); break;
+        case DISPATCH_INDIRECT:
+            gir_ssa_dispatch_indirect(module, attachments[1].resource, 0);
+            break;
         default: gir_dispatch_invocations(module, ELEMENTS, 1, 1); break;
         }
 
         GirValueId ends[2];
-        gir_end_compute(module, ends);
+        gir_ssa_end_compute(module, ends);
         if (run_module(context, &driver, module, ends[0], what)) {
             check_added(values, len, ELEMENTS, push.add, tail, what);
         }
@@ -1105,16 +1106,16 @@ test_storage_image(const Env *env) {
             .samples = GIR_SAMPLES_1,
             .location = GIR_MEMORY_LOCATION_GPU_ONLY,
         };
-        const GirValueId image = gir_transient_image(module, &image_info);
-        const GirValueId output = gir_import_buffer(module, &buffer, GIR_ACCESS_NONE);
+        const GirValueId image = gir_ssa_transient_image(module, &image_info);
+        const GirValueId output = gir_ssa_import_buffer(module, &buffer, GIR_ACCESS_NONE);
         const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COMPUTE_RW}};
-        gir_begin_compute(module, attachments, 1);
+        gir_ssa_begin_compute(module, attachments, 1);
         gir_bind_compute_pipeline(module, pipeline);
-        gir_bind_image(module, 0, 0, image);
+        gir_ssa_bind_image(module, 0, 0, image);
         gir_dispatch_invocations(module, IMAGE_SIZE, IMAGE_SIZE, 1);
         GirValueId written;
-        gir_end_compute(module, &written);
-        const GirValueId copied = gir_copy_image_to_buffer(module, written, output);
+        gir_ssa_end_compute(module, &written);
+        const GirValueId copied = gir_ssa_copy_image_to_buffer(module, written, output);
         if (run_module(context, &driver, module, copied, "storage image")) {
             u32 wrong = 0;
             for (u32 y = 0; y < IMAGE_SIZE; y++) {
@@ -1150,7 +1151,7 @@ struct UserSet {
     VkDescriptorSet set;
 };
 
-// A set of storage buffers at bindings 0..buffers_len, written by the user with raw Vulkan.
+// storage buffers at bindings 0..buffers_len, written by the user with raw Vulkan
 static GIR_BOOL
 user_set_new(const Env *env, const GirBuffer *buffers, u32 buffers_len, UserSet *out) {
     *out = (UserSet){0};
@@ -1278,16 +1279,16 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
         }
 
         GirModule *module = gir_module_new();
-        const GirValueId value = gir_import_buffer(module, &dst, GIR_ACCESS_NONE);
+        const GirValueId value = gir_ssa_import_buffer(module, &dst, GIR_ACCESS_NONE);
         const GirResourceAccess attachments[] = {{value, GIR_ACCESS_COMPUTE_RW}};
         const u32 count = BINDLESS_ELEMENTS;
-        gir_begin_compute(module, attachments, 1);
+        gir_ssa_begin_compute(module, attachments, 1);
         gir_bind_compute_pipeline(module, pipeline);
-        gir_bind_buffer(module, 0, 0, value);
+        gir_ssa_bind_buffer(module, 0, 0, value);
         gir_push_constant_bytes(module, 0, sizeof(count), &count);
         gir_dispatch_invocations(module, BINDLESS_ELEMENTS, 1, 1);
         GirValueId end;
-        gir_end_compute(module, &end);
+        gir_ssa_end_compute(module, &end);
         if (run_module(context, driver, module, end, "bindless mixed with descriptor sets")) {
             u32 wrong = 0;
             for (u32 i = 0; i < BINDLESS_ELEMENTS; i++) {
@@ -1315,8 +1316,7 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
     }
 }
 
-// Every descriptor is in the user's set and the pass binds nothing. dst is only an attachment, so
-// the graph knows the pass writes it.
+// every descriptor is in the user's set and dst is only an attachment, so the graph sees the write
 static void
 bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver) {
     GirBuffer buffers[2] = {{0}, {0}};
@@ -1347,13 +1347,13 @@ bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver
         }
 
         GirModule *module = gir_module_new();
-        const GirValueId value = gir_import_buffer(module, &buffers[1], GIR_ACCESS_NONE);
+        const GirValueId value = gir_ssa_import_buffer(module, &buffers[1], GIR_ACCESS_NONE);
         const GirResourceAccess attachments[] = {{value, GIR_ACCESS_COMPUTE_RW}};
-        gir_begin_compute(module, attachments, 1);
+        gir_ssa_begin_compute(module, attachments, 1);
         gir_bind_compute_pipeline(module, pipeline);
         gir_dispatch(module, 1, 1, 1);
         GirValueId end;
-        gir_end_compute(module, &end);
+        gir_ssa_end_compute(module, &end);
         if (run_module(context, driver, module, end, "bindless only")) {
             u32 wrong = 0;
             for (u32 i = 0; i < 64; i++) {
@@ -1394,8 +1394,7 @@ test_bindless(const Env *env) {
     gir_vulkan_context_free(context);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Graphics
+// graphics
 
 #define TARGET_SIZE 64u
 
@@ -1450,8 +1449,7 @@ verify_pixels(const u8 *pixels, const PixelCheck *checks, u32 len, const char *w
     CHECK(wrong == 0);
 }
 
-// What every vertex and fragment shader here reads: the fragment color, and an offset that the
-// vertex stage adds to its positions.
+// the fragment color and the offset the vertex stage adds to its positions
 typedef struct Push Push;
 struct Push {
     f32 color[4];
@@ -1496,7 +1494,7 @@ gfx_free(Gfx *gfx) {
     *gfx = (Gfx){0};
 }
 
-// A pipeline of tri.vert and the given fragment shader, with one vec3 position per vertex.
+// a pipeline of tri.vert and the given fragment shader, one vec3 position per vertex
 static GIR_BOOL
 gfx_new(
     Gfx *gfx, const Env *env, GirExecutionModel model, const char *fragment,
@@ -1557,13 +1555,13 @@ gfx_new(
     return true;
 }
 
-// Copies the rendered image to the readback buffer and returns the value that keeps it.
+// copies the rendered image to the readback buffer and returns the value that keeps it
 static GirValueId
 gfx_copy(Gfx *gfx, GirModule *module, GirValueId image) {
     memset(gfx->pixels, 0xCD, TARGET_SIZE * TARGET_SIZE * 4);
-    const GirValueId output = gir_import_buffer(module, &gfx->readback, GIR_ACCESS_NONE);
+    const GirValueId output = gir_ssa_import_buffer(module, &gfx->readback, GIR_ACCESS_NONE);
 
-    return gir_copy_image_to_buffer(module, image, output);
+    return gir_ssa_copy_image_to_buffer(module, image, output);
 }
 
 static GIR_BOOL
@@ -1571,8 +1569,7 @@ gfx_run(Gfx *gfx, const GirModule *module, GirValueId root, const char *what) {
     return run_module(gfx->context, &gfx->driver, module, root, what);
 }
 
-// A host-written buffer of `size` bytes of data after `lead` bytes of garbage. The view is the
-// part after the garbage, which makes its offset nonzero.
+// the view is the part after the garbage, so its offset is nonzero
 static GIR_BOOL
 upload(
     GirVulkanContext *context, GirBufferUsage usage, const void *data, usize size, usize lead,
@@ -1613,7 +1610,7 @@ transient_target(GirModule *module, GirFormat format, GirImageUsage usage) {
         .location = GIR_MEMORY_LOCATION_GPU_ONLY,
     };
 
-    return gir_transient_image(module, &info);
+    return gir_ssa_transient_image(module, &info);
 }
 
 static GirValueId
@@ -1629,7 +1626,7 @@ static GirValueId
 cleared_color(GirModule *module, GirValueId image) {
     const GirClearValue clear = {.color_f32 = {0, 0, 1, 1}};
 
-    return gir_clear(module, image, &clear);
+    return gir_ssa_clear(module, image, &clear);
 }
 
 static void
@@ -1646,16 +1643,16 @@ push(GirModule *module, const Push *constants) {
     gir_push_constant_bytes(module, 0, sizeof(*constants), constants);
 }
 
-// Opens a pass that renders into one color attachment and binds the pipeline with culling on.
+// opens a pass that renders into one color attachment with culling on
 static void
 begin_color_pass(const Gfx *gfx, GirModule *module, GirValueId image, GirFrontFace front_face) {
     const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_RW}};
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, gfx->pipeline);
     set_cull_back(module, front_face);
 }
 
-// An asymmetric triangle with its corners at pixels (8, 8), (56, 16) and (16, 56).
+// an asymmetric triangle with corners at pixels (8, 8), (56, 16) and (16, 56)
 static const f32 TRIANGLE[9] = {-0.75f, -0.75f, 0, 0.75f, -0.5f, 0, -0.5f, 0.75f, 0};
 
 static void
@@ -1676,8 +1673,7 @@ triangle_pixels(const u8 *pixels, Rgba color, const char *what) {
     verify_pixels(pixels, checks, ARRAY_LEN(checks), what);
 }
 
-// Triangle, with its vertex buffer view `lead` bytes into the buffer. Clockwise in clip space
-// numbers is the front face under Vulkan's conventions, so the other front face culls it.
+// clockwise in clip space numbers is the front face under Vulkan, so the other face culls it
 static void
 case_triangle(
     const Env *env, GirExecutionModel model, const char *label, GirFrontFace front_face,
@@ -1705,14 +1701,14 @@ case_triangle(
                                                                        &view
                                                                    )) {
         GirModule *module = gir_module_new();
-        const GirValueId vertices = gir_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId vertices = gir_ssa_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(&gfx, module, cleared_color(module, color_target(module)), front_face);
-        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
         gir_draw(module, 3, 1);
         GirValueId rendered;
-        gir_end_rendering(module, &rendered);
+        gir_ssa_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
             triangle_pixels(gfx.pixels, is_visible ? RED : CLEAR_COLOR, what);
         }
@@ -1724,7 +1720,7 @@ case_triangle(
     gfx_free(&gfx);
 }
 
-// A quad of two triangles with u16 indices, an index buffer offset, and a vertex offset.
+// a quad of two triangles with u16 indices, an index buffer offset and a vertex offset
 static void
 case_indexed(const Env *env, GirExecutionModel model, const char *label) {
     char what[128];
@@ -1778,21 +1774,22 @@ case_indexed(const Env *env, GirExecutionModel model, const char *label) {
         )) {
         GirModule *module = gir_module_new();
         const GirValueId vertices =
-            gir_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
-        const GirValueId indices = gir_import_buffer(module, &indices_view, GIR_ACCESS_HOST_WRITE);
+            gir_ssa_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId indices =
+            gir_ssa_import_buffer(module, &indices_view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(
             &gfx,
             module,
             cleared_color(module, color_target(module)),
             GIR_FRONT_FACE_CLOCKWISE
         );
-        gir_bind_vertex_buffer(module, 0, vertices, 0);
-        gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U16, 4 * sizeof(u16));
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U16, 4 * sizeof(u16));
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
         gir_draw_indexed_range(module, 6, 1, 0, 2, 0);
         GirValueId rendered;
-        gir_end_rendering(module, &rendered);
+        gir_ssa_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
             // the quad covers pixels 12 to 52, and its diagonal runs from (12, 12) to (52, 52)
             const PixelCheck checks[] = {
@@ -1823,7 +1820,7 @@ case_indexed(const Env *env, GirExecutionModel model, const char *label) {
     gfx_free(&gfx);
 }
 
-// The triangle from an indirect command that sits behind an empty one.
+// the triangle from an indirect command behind an empty one
 static void
 case_indirect(const Env *env, GirExecutionModel model, const char *label) {
     char what[128];
@@ -1856,20 +1853,21 @@ case_indirect(const Env *env, GirExecutionModel model, const char *label) {
         )) {
         GirModule *module = gir_module_new();
         const GirValueId vertices =
-            gir_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
-        const GirValueId draws = gir_import_buffer(module, &commands_view, GIR_ACCESS_HOST_WRITE);
+            gir_ssa_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId draws =
+            gir_ssa_import_buffer(module, &commands_view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(
             &gfx,
             module,
             cleared_color(module, color_target(module)),
             GIR_FRONT_FACE_CLOCKWISE
         );
-        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
-        gir_draw_indirect(module, draws, 1, 16, 16);
+        gir_ssa_draw_indirect(module, draws, 1, 16, 16);
         GirValueId rendered;
-        gir_end_rendering(module, &rendered);
+        gir_ssa_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
             triangle_pixels(gfx.pixels, RED, what);
         }
@@ -1885,8 +1883,7 @@ case_indirect(const Env *env, GirExecutionModel model, const char *label) {
     gfx_free(&gfx);
 }
 
-// Two overlapping triangles, near (red, z 0.2) and far (green, z 0.8), drawn in either order. Far
-// is the near one moved 8 pixels right and down, so they overlap around (26, 26).
+// far is the near triangle moved 8 pixels right and down
 static void
 case_depth(
     const Env *env, GirExecutionModel model, const char *label, GIR_BOOL is_near_first,
@@ -1943,7 +1940,7 @@ case_depth(
                                                                        &view
                                                                    )) {
         GirModule *module = gir_module_new();
-        const GirValueId vertices = gir_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId vertices = gir_ssa_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
         // a clear of an image with a stencil aspect never folds into a load op, so it is a transfer
         const GirValueId depth_image = transient_target(
             module,
@@ -1954,9 +1951,9 @@ case_depth(
         const GirClearValue far_depth = {.depth_stencil = {.depth = 1.0f, .stencil = 0}};
         const GirResourceAccess attachments[] = {
             {cleared_color(module, color_target(module)), GIR_ACCESS_COLOR_RW},
-            {gir_clear(module, depth_image, &far_depth), GIR_ACCESS_DEPTH_STENCIL_RW},
+            {gir_ssa_clear(module, depth_image, &far_depth), GIR_ACCESS_DEPTH_STENCIL_RW},
         };
-        gir_begin_rendering(module, attachments, 2);
+        gir_ssa_begin_rendering(module, attachments, 2);
         gir_bind_graphics_pipeline(module, gfx.pipeline);
         set_cull_back(module, GIR_FRONT_FACE_CLOCKWISE);
         const GirDepthState depth = {
@@ -1982,7 +1979,7 @@ case_depth(
             gir_set_stencil(module, &stencil);
         }
 
-        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
         for (u32 i = 0; i < 2; i++) {
             const GIR_BOOL is_near = (i == 0) == is_near_first;
             const Push constants = make_push(is_near ? RED_F : GREEN_F, 0, 0);
@@ -1991,7 +1988,7 @@ case_depth(
         }
 
         GirValueId rendered[2];
-        gir_end_rendering(module, rendered);
+        gir_ssa_end_rendering(module, rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered[0]), what)) {
             const PixelCheck checks[] = {
                 {26, 26, RED},
@@ -2013,8 +2010,7 @@ case_depth(
     gfx_free(&gfx);
 }
 
-// Pass 1 clears and draws triangle A, pass 2 loads the image and draws triangle B over its own
-// vertex offset.
+// pass 2 loads the image and draws over it with its own vertex offset
 static void
 case_load_across_passes(const Env *env, GirExecutionModel model, const char *label) {
     char what[128];
@@ -2038,28 +2034,28 @@ case_load_across_passes(const Env *env, GirExecutionModel model, const char *lab
         ) &&
         upload(gfx.context, GIR_BUFFER_USAGE_VERTEX, b_data, sizeof(b_data), 0, &b_whole, &b_view)) {
         GirModule *module = gir_module_new();
-        const GirValueId a = gir_import_buffer(module, &a_view, GIR_ACCESS_HOST_WRITE);
-        const GirValueId b = gir_import_buffer(module, &b_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId a = gir_ssa_import_buffer(module, &a_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId b = gir_ssa_import_buffer(module, &b_view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(
             &gfx,
             module,
             cleared_color(module, color_target(module)),
             GIR_FRONT_FACE_CLOCKWISE
         );
-        gir_bind_vertex_buffer(module, 0, a, 0);
+        gir_ssa_bind_vertex_buffer(module, 0, a, 0);
         const Push first = make_push(RED_F, 0, 0);
         push(module, &first);
         gir_draw(module, 3, 1);
         GirValueId after_first;
-        gir_end_rendering(module, &after_first);
+        gir_ssa_end_rendering(module, &after_first);
 
         begin_color_pass(&gfx, module, after_first, GIR_FRONT_FACE_CLOCKWISE);
-        gir_bind_vertex_buffer(module, 0, b, 0);
+        gir_ssa_bind_vertex_buffer(module, 0, b, 0);
         const Push second = make_push(GREEN_F, 0.25f, 0);
         push(module, &second);
         gir_draw(module, 3, 1);
         GirValueId after_second;
-        gir_end_rendering(module, &after_second);
+        gir_ssa_end_rendering(module, &after_second);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, after_second), what)) {
             const PixelCheck checks[] = {
                 {26, 26, RED},
@@ -2089,7 +2085,7 @@ case_load_across_passes(const Env *env, GirExecutionModel model, const char *lab
     gfx_free(&gfx);
 }
 
-// The fragment shader reads its color from a uniform buffer set with gir_bind_buffer.
+// the fragment shader reads its color from a uniform buffer set with gir_ssa_bind_buffer
 static void
 case_uniform_descriptor(const Env *env, GirExecutionModel model, const char *label) {
     char what[128];
@@ -2128,21 +2124,22 @@ case_uniform_descriptor(const Env *env, GirExecutionModel model, const char *lab
         )) {
         GirModule *module = gir_module_new();
         const GirValueId vertices =
-            gir_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
-        const GirValueId uniform = gir_import_buffer(module, &uniform_view, GIR_ACCESS_HOST_WRITE);
+            gir_ssa_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId uniform =
+            gir_ssa_import_buffer(module, &uniform_view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(
             &gfx,
             module,
             cleared_color(module, color_target(module)),
             GIR_FRONT_FACE_CLOCKWISE
         );
-        gir_bind_vertex_buffer(module, 0, vertices, 0);
-        gir_bind_buffer(module, 0, 0, uniform);
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_buffer(module, 0, 0, uniform);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
         gir_draw(module, 3, 1);
         GirValueId rendered;
-        gir_end_rendering(module, &rendered);
+        gir_ssa_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
             triangle_pixels(gfx.pixels, GREEN, what);
         }
@@ -2158,8 +2155,7 @@ case_uniform_descriptor(const Env *env, GirExecutionModel model, const char *lab
     gfx_free(&gfx);
 }
 
-// A full-screen triangle with a static viewport over the left half and a static scissor of
-// `scissor_height` rows, which together leave the left half or its top quarter-sized part.
+// a static viewport over the left half and a static scissor of scissor_height rows
 static void
 case_static_viewport(
     const Env *env, GirExecutionModel model, const char *label, u32 scissor_height
@@ -2180,7 +2176,7 @@ case_static_viewport(
                                                                        &view
                                                                    )) {
         GirModule *module = gir_module_new();
-        const GirValueId vertices = gir_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId vertices = gir_ssa_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(
             &gfx,
             module,
@@ -2192,12 +2188,12 @@ case_static_viewport(
         const GirRect2DSpec scissor = gir_rect2d_absolute(0, 0, TARGET_SIZE, scissor_height);
         gir_set_viewport_rect(module, 0, &left_half);
         gir_set_scissor(module, 0, &scissor);
-        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
         const Push constants = make_push(RED_F, 0, 0);
         push(module, &constants);
         gir_draw(module, 3, 1);
         GirValueId rendered;
-        gir_end_rendering(module, &rendered);
+        gir_ssa_end_rendering(module, &rendered);
         if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
             const u32 bottom = scissor_height - 1;
             const u32 below = scissor_height < TARGET_SIZE ? scissor_height : TARGET_SIZE - 1;
@@ -2259,26 +2255,25 @@ test_graphics(const Env *env) {
     case_static_viewport(env, model, label, TARGET_SIZE / 2);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Queues and frames
+// queues and frames
 
 #define QUEUE_ELEMENTS 256u
 
-// One compute pass that adds `add` to every element, on the given domain.
+// one compute pass that adds `add` to every element, on the given domain
 static GirValueId
 add_pass(
     GirModule *module, GirPipelineId pipeline, GirValueId buffer, GirDomainFlag domain, u32 add
 ) {
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
     const AddPush constants = {.add = add, .count = QUEUE_ELEMENTS};
-    gir_begin_compute(module, attachments, 1);
+    gir_ssa_begin_compute(module, attachments, 1);
     gir_with_domain(module, domain);
     gir_bind_compute_pipeline(module, pipeline);
-    gir_bind_buffer(module, 0, 0, buffer);
+    gir_ssa_bind_buffer(module, 0, 0, buffer);
     gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
     gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
     GirValueId end;
-    gir_end_compute(module, &end);
+    gir_ssa_end_compute(module, &end);
 
     return end;
 }
@@ -2300,8 +2295,7 @@ create_add_pipeline(const GirDriver *driver, Compute *compute, GirPipelineId *pi
     return result == GIR_SUCCESS;
 }
 
-// A pass on one queue writes a buffer that a pass on the other queue then adds to, so the core
-// has to make the second submit wait for the first.
+// the core has to make the second submit wait for the first
 static void
 case_cross_queue(const Env *env, GirDomainFlag first, GirDomainFlag second) {
     snprintf(
@@ -2336,7 +2330,7 @@ case_cross_queue(const Env *env, GirDomainFlag first, GirDomainFlag second) {
         }
 
         GirModule *module = gir_module_new();
-        const GirValueId value = gir_import_buffer(module, &buffer, GIR_ACCESS_NONE);
+        const GirValueId value = gir_ssa_import_buffer(module, &buffer, GIR_ACCESS_NONE);
         const GirValueId added = add_pass(module, pipeline, value, first, 5);
         const GirValueId added_again = add_pass(module, pipeline, added, second, 7);
         if (run_module(context, &driver, module, added_again, what)) {
@@ -2358,9 +2352,7 @@ case_cross_queue(const Env *env, GirDomainFlag first, GirDomainFlag second) {
     gir_vulkan_context_free(context);
 }
 
-// Executes two programs over one buffer in turn, three frames' worth of times, with no wait for
-// the device in between. One program adds on the compute queue and the other on the graphics
-// queue, so each frame depends on the previous one through the driver's handoffs and fences.
+// each frame depends on the previous one through the driver's handoffs and fences
 static void
 case_back_to_back(const Env *env, u32 frames_in_flight) {
     snprintf(
@@ -2396,9 +2388,9 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
         GirProgram *programs[2];
         for (u32 i = 0; i < 2; i++) {
             modules[i] = gir_module_new();
-            const GirValueId value = gir_import_buffer(modules[i], &buffer, GIR_ACCESS_NONE);
+            const GirValueId value = gir_ssa_import_buffer(modules[i], &buffer, GIR_ACCESS_NONE);
             GirValueId root = add_pass(modules[i], pipeline, value, domains[i], 1);
-            programs[i] = gir_module_compile(modules[i], &driver.pipelines, 1, &root);
+            programs[i] = gir_module_compile_roots(modules[i], &driver.pipelines, 1, &root);
             CHECK(programs[i] != GIR_NULLPTR);
         }
 
@@ -2445,8 +2437,7 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
     gir_vulkan_context_free(context);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Swapchain
+// swapchain
 
 #ifdef GIR_TEST_HAS_WINDOW
 
@@ -2461,7 +2452,7 @@ struct Swap {
     u32 images;
 };
 
-// A FIFO swapchain of the window's current size, for BGRA8 and the usages the tests need.
+// a FIFO swapchain of the window's current size, BGRA8 with the usages the tests need
 static GIR_BOOL
 swap_create(const Env *env, Swap *swap) {
     *swap = (Swap){0};
@@ -2559,7 +2550,7 @@ swap_import(GirVulkanContext *context, Swap *swap) {
     return result == GIR_SUCCESS;
 }
 
-// Releases the imported swapchain and destroys the application's swapchain.
+// releases the imported swapchain and destroys the application's one
 static void
 swap_destroy(const Env *env, GirVulkanContext *context, Swap *swap) {
     if (swap->external.driver_data) {
@@ -2573,7 +2564,7 @@ swap_destroy(const Env *env, GirVulkanContext *context, Swap *swap) {
     *swap = (Swap){0};
 }
 
-// One frame's host copy of the presented image, and the color it was cleared to.
+// one frame's host copy of the presented image and the color it was cleared to
 typedef struct SwapFrame SwapFrame;
 struct SwapFrame {
     GirBuffer buffer;
@@ -2591,9 +2582,7 @@ struct SwapRun {
     u32 frames_len;
 };
 
-// Acquire, clear to the frame's color, copy the image to a host buffer and present it. The present
-// is the first root, so the compiler has to order the copy ahead of it. The module is recorded,
-// compiled, executed and freed per frame.
+// the present is the first root, so the compiler has to order the copy ahead of it
 static GirResult
 swap_present_frame(SwapRun *run, const Swap *swap) {
     if (run->frames_len == SWAP_FRAMES) {
@@ -2630,20 +2619,20 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
         .color_f32 = {frame->color[0], frame->color[1], frame->color[2], frame->color[3]},
     };
     GirModule *module = gir_module_new();
-    const GirValueId buffer = gir_import_buffer(module, &frame->buffer, GIR_ACCESS_NONE);
-    const GirValueId image = gir_acquire_next_image(
+    const GirValueId buffer = gir_ssa_import_buffer(module, &frame->buffer, GIR_ACCESS_NONE);
+    const GirValueId image = gir_ssa_acquire_next_image(
         module,
         &swap->external,
         GIR_FORMAT_BGRA8_UNORM,
         GIR_SAMPLES_1,
         &swap->extent
     );
-    const GirValueId cleared = gir_clear(module, image, &color);
-    const GirValueId copied = gir_copy_image_to_buffer(module, cleared, buffer);
+    const GirValueId cleared = gir_ssa_clear(module, image, &color);
+    const GirValueId copied = gir_ssa_copy_image_to_buffer(module, cleared, buffer);
     const GirValueId presented =
-        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+        gir_ssa_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
     const GirValueId roots[] = {presented, copied};
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 2, roots);
+    GirProgram *program = gir_module_compile_roots(module, GIR_NULLPTR, 2, roots);
     CHECK(program != GIR_NULLPTR);
     if (!program) {
         gir_module_free(module);
@@ -2661,8 +2650,7 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
     return result;
 }
 
-// swap_present_frame through context, which records into its own module and compiles only when it
-// has no plan for the frame.
+// swap_present_frame through context, which compiles only without a plan for the frame
 static GirResult
 swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
     if (run->frames_len == SWAP_FRAMES) {
@@ -2698,6 +2686,7 @@ swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
     const GirClearValue color = {
         .color_f32 = {frame->color[0], frame->color[1], frame->color[2], frame->color[3]},
     };
+    // the copy into the imported buffer is kept as the present is, with nothing naming it
     GirModule *module = gir_begin(context);
     const GirValueId buffer = gir_import_buffer(module, &frame->buffer, GIR_ACCESS_NONE);
     const GirValueId image = gir_acquire_next_image(
@@ -2707,12 +2696,10 @@ swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
         GIR_SAMPLES_1,
         &swap->extent
     );
-    const GirValueId cleared = gir_clear(module, image, &color);
-    const GirValueId copied = gir_copy_image_to_buffer(module, cleared, buffer);
-    const GirValueId presented =
-        gir_export_to(module, cleared, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
-    const GirValueId roots[] = {presented, copied};
-    const GirResult result = gir_submit(context, 2, roots);
+    gir_clear(module, image, &color);
+    gir_copy_image_to_buffer(module, image, buffer);
+    gir_present(module, image);
+    const GirResult result = gir_submit(context);
     if (result == GIR_SUCCESS || result == GIR_SUBOPTIMAL) {
         run->frames_len++;
     }
@@ -2720,12 +2707,11 @@ swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
     return result;
 }
 
-// Acquires an image and then binds a pipeline that does not exist, which only fails when the
-// pass is recorded, after the acquire.
+// the bind fails only when the pass is recorded, after the acquire
 static GirResult
 swap_fail_frame(SwapRun *run, const Swap *swap) {
     GirModule *module = gir_module_new();
-    const GirValueId image = gir_acquire_next_image(
+    const GirValueId image = gir_ssa_acquire_next_image(
         module,
         &swap->external,
         GIR_FORMAT_BGRA8_UNORM,
@@ -2733,14 +2719,14 @@ swap_fail_frame(SwapRun *run, const Swap *swap) {
         &swap->extent
     );
     const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COMPUTE_WRITE}};
-    gir_begin_compute(module, attachments, 1);
+    gir_ssa_begin_compute(module, attachments, 1);
     gir_bind_compute_pipeline(module, 0xFFFFu);
     gir_dispatch(module, 1, 1, 1);
     GirValueId written;
-    gir_end_compute(module, &written);
+    gir_ssa_end_compute(module, &written);
     const GirValueId presented =
-        gir_export_to(module, written, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, 1, &presented);
+        gir_ssa_export_to(module, written, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+    GirProgram *program = gir_module_compile_roots(module, GIR_NULLPTR, 1, &presented);
     CHECK(program != GIR_NULLPTR);
     if (!program) {
         gir_module_free(module);
@@ -2755,7 +2741,7 @@ swap_fail_frame(SwapRun *run, const Swap *swap) {
     return result;
 }
 
-// Waits for the device and checks the copied pixels of every recorded frame, then forgets them.
+// waits for the device, checks the copied pixels of every recorded frame, then forgets them
 static void
 swap_verify(SwapRun *run, const char *what) {
     CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
@@ -2822,8 +2808,6 @@ result_name(GirResult result) {
     }
 }
 
-// Presents a few times the swapchain's image count back to back, then does the same between and
-// after executes that fail after acquiring, then resizes the window and recreates the swapchain.
 static void
 test_swapchain(const Env *env) {
     char what[160];
@@ -2969,8 +2953,7 @@ test_swapchain(const Env *env) {
 
 #define CONTEXT_FRAMES 8u
 
-// Presents frames through context, each of which has to run the plan the first frame of the run
-// compiled. Returns false once one fails.
+// each frame has to run the plan the first frame compiled
 static GIR_BOOL
 swap_submit_frames(SwapRun *run, const Swap *swap, GirContext *context, const char *what) {
     const GirContextStats before = gir_context_stats(context);
@@ -2992,8 +2975,7 @@ swap_submit_frames(SwapRun *run, const Swap *swap, GirContext *context, const ch
     return true;
 }
 
-// Presents through a GirContext, then resizes the window, recreates the swapchain and presents
-// more. The swapchain and its extent are payload, so only the very first frame compiles.
+// the swapchain and its extent are payload, so only the very first frame compiles
 static void
 test_swapchain_context(const Env *env) {
     char what[160];
@@ -3078,9 +3060,7 @@ test_swapchain_context(const Env *env) {
 
 #endif
 
-// ---------------------------------------------------------------------------------------------
-// Acceleration structures: builds, compaction, copies, property writes and query pools.
-// ---------------------------------------------------------------------------------------------
+// acceleration structures
 
 #define RAY_GRID 16u
 
@@ -3425,8 +3405,7 @@ trace_new(const Env *env, Trace *trace) {
     return true;
 }
 
-// A compute pass that casts the grid of rays against a TLAS, with a hit or a miss per cell. The
-// structures the TLAS refers to are used through it, so the pass names them too.
+// the structures the TLAS refers to are used through it, so the pass names them too
 static GirValueId
 trace_pass(
     const Trace *trace, GirModule *module, GirValueId tlas,
@@ -3438,14 +3417,14 @@ trace_pass(
         {hits, GIR_ACCESS_COMPUTE_RW},
     };
     const u32 size = RAY_GRID;
-    gir_begin_compute(module, attachments, 3);
+    gir_ssa_begin_compute(module, attachments, 3);
     gir_bind_compute_pipeline(module, trace->pipeline);
-    gir_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
-    gir_bind_buffer(module, 0, 1, hits);
+    gir_ssa_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
+    gir_ssa_bind_buffer(module, 0, 1, hits);
     gir_push_constant_bytes(module, 0, sizeof(size), &size);
     gir_dispatch_invocations(module, RAY_GRID * RAY_GRID, 1, 1);
     GirValueId ends[3];
-    gir_end_compute(module, ends);
+    gir_ssa_end_compute(module, ends);
 
     return ends[2];
 }
@@ -3459,10 +3438,10 @@ struct Run {
     u32 roots_len;
 };
 
-// Compiles and executes, and waits for the device. The result is the one of gir_execute.
+// compiles, executes and waits for the device, returning the result of gir_execute
 static GirResult
 trace_run(const Trace *trace, const Run *run, const char *what) {
-    GirProgram *program = gir_module_compile(
+    GirProgram *program = gir_module_compile_roots(
         run->module,
         &trace->driver.pipelines,
         run->roots_len != 0 ? run->roots_len : 1,
@@ -3470,7 +3449,7 @@ trace_run(const Trace *trace, const Run *run, const char *what) {
     );
     CHECK(program != GIR_NULLPTR);
     if (!program) {
-        fprintf(stderr, "%s: gir_module_compile failed\n", what);
+        fprintf(stderr, "%s: gir_module_compile_roots failed\n", what);
 
         return GIR_ERROR_INVALID_PROGRAM;
     }
@@ -3489,8 +3468,7 @@ clear_hits(const Trace *trace) {
     }
 }
 
-// a ray hits where its cell center is inside the rectangle, which the cells' sizes keep clear of
-// the rectangle's edges
+// a ray hits when its cell center is inside the rectangle, and no center lies on an edge
 static void
 check_hits(const Trace *trace, const char *what) {
     u32 wrong = 0;
@@ -3523,7 +3501,7 @@ enum PatchMode {
 };
 typedef enum PatchMode PatchMode;
 
-// Builds a BLAS and a TLAS over it in one call, and traces the grid in the same execute.
+// builds a BLAS and a TLAS over it in one call and traces the grid in the same execute
 static GirResult
 trace_basic(Trace *trace, PatchMode mode, const char *what) {
     BlasDesc blas_desc;
@@ -3561,17 +3539,19 @@ trace_basic(Trace *trace, PatchMode mode, const char *what) {
         const GirVulkanAccelerationStructureBuild builds[] = {blas_desc.build, tlas_desc.build};
         const GirExternalAccelerationStructure tlas_structure = external_structure(&tlas);
         GirModule *module = gir_module_new();
-        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
-        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
-        const GirValueId instances = gir_import_buffer(module, &trace->instances, GIR_ACCESS_NONE);
+        const GirValueId vertices =
+            gir_ssa_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_ssa_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId instances =
+            gir_ssa_import_buffer(module, &trace->instances, GIR_ACCESS_NONE);
         const GirValueId blas_scratch_value =
-            gir_import_buffer(module, &blas_scratch.buffer, GIR_ACCESS_NONE);
+            gir_ssa_import_buffer(module, &blas_scratch.buffer, GIR_ACCESS_NONE);
         const GirValueId tlas_scratch_value =
-            gir_import_buffer(module, &tlas_scratch.buffer, GIR_ACCESS_NONE);
+            gir_ssa_import_buffer(module, &tlas_scratch.buffer, GIR_ACCESS_NONE);
         const GirResourceAccess structures[] = {
-            {gir_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
+            {gir_ssa_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
              GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
-            {gir_import_buffer(module, &tlas.buffer, GIR_ACCESS_NONE),
+            {gir_ssa_import_buffer(module, &tlas.buffer, GIR_ACCESS_NONE),
              GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
         };
         GirAccelerationStructureAddress addresses[] = {
@@ -3596,7 +3576,7 @@ trace_basic(Trace *trace, PatchMode mode, const char *what) {
         }
 
         GirValueId built[2];
-        gir_build_acceleration_structures(
+        gir_ssa_build_acceleration_structures(
             module,
             builds,
             ARRAY_LEN(builds),
@@ -3606,7 +3586,7 @@ trace_basic(Trace *trace, PatchMode mode, const char *what) {
             2,
             built
         );
-        const GirValueId hits = gir_import_buffer(module, &trace->hits, GIR_ACCESS_NONE);
+        const GirValueId hits = gir_ssa_import_buffer(module, &trace->hits, GIR_ACCESS_NONE);
         const Run run = {
             .module = module,
             .root = trace_pass(trace, module, built[1], &tlas_structure, built[0], hits),
@@ -3636,7 +3616,7 @@ trace_basic(Trace *trace, PatchMode mode, const char *what) {
     return result;
 }
 
-// Builds a TLAS over `blas` after `copy` has put a structure there, if it did, and traces it.
+// builds a TLAS over `blas` after `copy` may have put a structure there, and traces it
 static void
 trace_over_copy(
     Trace *trace, const Structure *source, const Structure *destination,
@@ -3664,20 +3644,21 @@ trace_over_copy(
             external_structure(destination);
         const GirExternalAccelerationStructure tlas_structure = external_structure(&tlas);
         GirModule *module = gir_module_new();
-        const GirValueId copied = gir_copy_acceleration_structure(
+        const GirValueId copied = gir_ssa_copy_acceleration_structure(
             module,
-            gir_import_buffer(module, &source->buffer, GIR_ACCESS_NONE),
-            gir_import_buffer(module, &destination->buffer, GIR_ACCESS_NONE),
+            gir_ssa_import_buffer(module, &source->buffer, GIR_ACCESS_NONE),
+            gir_ssa_import_buffer(module, &destination->buffer, GIR_ACCESS_NONE),
             &source_structure,
             &destination_structure,
             mode
         );
-        const GirValueId instances = gir_import_buffer(module, &trace->instances, GIR_ACCESS_NONE);
+        const GirValueId instances =
+            gir_ssa_import_buffer(module, &trace->instances, GIR_ACCESS_NONE);
         const GirValueId scratch_value =
-            gir_import_buffer(module, &tlas_scratch.buffer, GIR_ACCESS_NONE);
+            gir_ssa_import_buffer(module, &tlas_scratch.buffer, GIR_ACCESS_NONE);
         const GirResourceAccess structures[] = {
             {copied, GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_READ},
-            {gir_import_buffer(module, &tlas.buffer, GIR_ACCESS_NONE),
+            {gir_ssa_import_buffer(module, &tlas.buffer, GIR_ACCESS_NONE),
              GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
         };
         const GirAccelerationStructureAddress addresses[] = {
@@ -3685,7 +3666,7 @@ trace_over_copy(
             {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, scratch_value, tlas_scratch.offset},
         };
         GirValueId built[2];
-        gir_build_acceleration_structures(
+        gir_ssa_build_acceleration_structures(
             module,
             &tlas_desc.build,
             1,
@@ -3695,7 +3676,7 @@ trace_over_copy(
             2,
             built
         );
-        const GirValueId hits = gir_import_buffer(module, &trace->hits, GIR_ACCESS_NONE);
+        const GirValueId hits = gir_ssa_import_buffer(module, &trace->hits, GIR_ACCESS_NONE);
         const Run run = {
             .module = module,
             .root = trace_pass(trace, module, built[1], &tlas_structure, built[0], hits),
@@ -3714,8 +3695,7 @@ trace_over_copy(
     destroy_if_made(trace->context, &tlas_scratch.buffer);
 }
 
-// Builds a BLAS that may be compacted, and writes its compacted size to a query pool of the
-// application's. Then compacts and clones it, and traces both.
+// a query pool of the application's takes the compacted size, then the BLAS is compacted and cloned
 static void
 case_compaction(Trace *trace, const char *label) {
     char what[192];
@@ -3753,13 +3733,14 @@ case_compaction(Trace *trace, const char *label) {
             gir_vulkan_query_pool(pool, GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE, 1);
         const GirExternalAccelerationStructure blas_structure = external_structure(&blas);
         GirModule *module = gir_module_new();
-        const GirValueId queries_var = gir_import_query_pool(module, &queries);
-        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
-        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId queries_var = gir_ssa_import_query_pool(module, &queries);
+        const GirValueId vertices =
+            gir_ssa_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_ssa_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
         const GirValueId scratch_value =
-            gir_import_buffer(module, &scratch.buffer, GIR_ACCESS_NONE);
+            gir_ssa_import_buffer(module, &scratch.buffer, GIR_ACCESS_NONE);
         const GirResourceAccess structures[] = {
-            {gir_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
+            {gir_ssa_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
              GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
         };
         const GirAccelerationStructureAddress addresses[] = {
@@ -3768,7 +3749,7 @@ case_compaction(Trace *trace, const char *label) {
             {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, scratch_value, scratch.offset},
         };
         GirValueId built;
-        gir_build_acceleration_structures(
+        gir_ssa_build_acceleration_structures(
             module,
             &blas_desc.build,
             1,
@@ -3780,7 +3761,7 @@ case_compaction(Trace *trace, const char *label) {
         );
         const Run run = {
             .module = module,
-            .root = gir_write_acceleration_structure_properties(
+            .root = gir_ssa_write_acceleration_structure_properties(
                 module,
                 built,
                 &blas_structure,
@@ -3850,7 +3831,7 @@ case_compaction(Trace *trace, const char *label) {
     }
 }
 
-// A BLAS build followed by a property write into a query pool the driver makes itself.
+// a BLAS build followed by a property write into a query pool the driver makes itself
 static void
 case_transient_query_pool(Trace *trace, const char *label) {
     char what[192];
@@ -3876,12 +3857,13 @@ case_transient_query_pool(Trace *trace, const char *label) {
         blas_desc.build.info.dstAccelerationStructure = blas.handle;
         const GirExternalAccelerationStructure blas_structure = external_structure(&blas);
         GirModule *module = gir_module_new();
-        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
-        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId vertices =
+            gir_ssa_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_ssa_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
         const GirValueId scratch_value =
-            gir_import_buffer(module, &scratch.buffer, GIR_ACCESS_NONE);
+            gir_ssa_import_buffer(module, &scratch.buffer, GIR_ACCESS_NONE);
         const GirResourceAccess structures[] = {
-            {gir_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
+            {gir_ssa_import_buffer(module, &blas.buffer, GIR_ACCESS_NONE),
              GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE},
         };
         const GirAccelerationStructureAddress addresses[] = {
@@ -3890,7 +3872,7 @@ case_transient_query_pool(Trace *trace, const char *label) {
             {0, 0, GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH, scratch_value, scratch.offset},
         };
         GirValueId built;
-        gir_build_acceleration_structures(
+        gir_ssa_build_acceleration_structures(
             module,
             &blas_desc.build,
             1,
@@ -3900,14 +3882,14 @@ case_transient_query_pool(Trace *trace, const char *label) {
             1,
             &built
         );
-        const GirValueId queries = gir_transient_query_pool(
+        const GirValueId queries = gir_ssa_transient_query_pool(
             module,
             GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE,
             1
         );
         const Run run = {
             .module = module,
-            .root = gir_write_acceleration_structure_properties(
+            .root = gir_ssa_write_acceleration_structure_properties(
                 module,
                 built,
                 &blas_structure,
@@ -3961,9 +3943,7 @@ test_acceleration(const Env *env) {
     trace_free(&trace);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Ray tracing pipelines: shader groups, shader binding tables and trace passes.
-// ---------------------------------------------------------------------------------------------
+// ray tracing pipelines
 
 // an AABB above the rectangle, with the same x extent
 #define BOX_MIN_Y 0.75f
@@ -4032,8 +4012,7 @@ rt_pipeline_free(const Trace *trace, RtPipeline *pipeline) {
     *pipeline = (RtPipeline){.id = GIR_INVALID_PIPELINE};
 }
 
-// The result of create_pipeline, and the pipeline when it worked. The bindings are the ones every
-// ray tracing shader of the tests uses: the structure and one buffer of values.
+// the bindings every ray tracing shader of the tests uses: the structure and one buffer
 static GirResult
 rt_pipeline_create(
     const Trace *trace, RtPipeline *pipeline, const RtShader *shaders, u32 shaders_len,
@@ -4090,8 +4069,7 @@ rt_pipeline_make(
     return true;
 }
 
-// What a cell holds: the inside of the rectangle, the inside of the box, and the rest, which may
-// differ between even and odd columns.
+// what a cell holds: the rectangle, the box, or the rest, which may differ by column parity
 typedef struct RtExpect RtExpect;
 struct RtExpect {
     u32 rectangle;
@@ -4144,8 +4122,7 @@ rt_check_values(const u32 *values, const RtExpect *expect, const char *what) {
     }
 }
 
-// the rectangle's triangles and, when asked, the box, with the offsets of the groups their
-// instances pick
+// the rectangle's triangles and, when asked, the box, with their instances' group offsets
 typedef struct RtScene RtScene;
 struct RtScene {
     Structure triangles;
@@ -4179,7 +4156,7 @@ struct RtPass {
     u32 miss_by_column;
 };
 
-// A compute pass that traces the grid. The structures the TLAS refers to are named too.
+// a compute pass that traces the grid, naming the structures the TLAS refers to too
 static GirValueId
 rt_pass(
     GirModule *module, const RtPass *pass, GirValueId tlas,
@@ -4193,26 +4170,24 @@ rt_pass(
             (GirResourceAccess){blases[i], GIR_ACCESS_RAY_TRACING_READ};
     }
 
-    const GirValueId out = gir_import_buffer(module, pass->out, GIR_ACCESS_NONE);
+    const GirValueId out = gir_ssa_import_buffer(module, pass->out, GIR_ACCESS_NONE);
     attachments[attachments_len++] = (GirResourceAccess){out, GIR_ACCESS_RAY_TRACING_RW};
     const GirSpecValue add = {.kind = GIR_SPEC_VALUE_U32, .u32 = pass->add};
     const GirSpecValue miss = {.kind = GIR_SPEC_VALUE_U32, .u32 = pass->miss_by_column};
-    gir_begin_compute(module, attachments, attachments_len);
+    gir_ssa_begin_compute(module, attachments, attachments_len);
     gir_bind_ray_tracing_pipeline(module, pass->pipeline);
     gir_specialize(module, 0, &add);
     gir_specialize(module, 1, &miss);
-    gir_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
-    gir_bind_buffer(module, 0, 1, out);
+    gir_ssa_bind_acceleration_structure(module, 0, 0, tlas, tlas_structure);
+    gir_ssa_bind_buffer(module, 0, 1, out);
     gir_trace_rays(module, RAY_GRID, RAY_GRID, 1);
     GirValueId ends[4];
-    gir_end_compute(module, ends);
+    gir_ssa_end_compute(module, ends);
 
     return ends[attachments_len - 1];
 }
 
-// Builds the structures in one call and traces with each pass in the same execute. The rectangle
-// instance picks the hit group at `triangles_offset`, and the box instance, if there is one, the
-// one at `box_offset`.
+// the rectangle instance picks the hit group at triangles_offset, the box the one at box_offset
 static GirResult
 rt_run(
     Trace *trace, GIR_BOOL has_box, u32 triangles_offset, u32 box_offset, const RtPass *passes,
@@ -4315,10 +4290,11 @@ rt_run(
         builds[builds_len++] = tlas_desc.build;
         const u32 tlas_build = builds_len - 1;
         GirModule *module = gir_module_new();
-        const GirValueId vertices = gir_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
-        const GirValueId indices = gir_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
+        const GirValueId vertices =
+            gir_ssa_import_buffer(module, &trace->vertices, GIR_ACCESS_NONE);
+        const GirValueId indices = gir_ssa_import_buffer(module, &trace->indices, GIR_ACCESS_NONE);
         const GirValueId instances_value =
-            gir_import_buffer(module, &scene.instances, GIR_ACCESS_NONE);
+            gir_ssa_import_buffer(module, &scene.instances, GIR_ACCESS_NONE);
         GirAccelerationStructureAddress addresses[7];
         u32 addresses_len = 0;
         GirResourceAccess structures[3];
@@ -4341,11 +4317,11 @@ rt_run(
             0,
             0,
             GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
-            gir_import_buffer(module, &scene.triangles_scratch.buffer, GIR_ACCESS_NONE),
+            gir_ssa_import_buffer(module, &scene.triangles_scratch.buffer, GIR_ACCESS_NONE),
             scene.triangles_scratch.offset
         };
         structures[structures_len++] = (GirResourceAccess){
-            gir_import_buffer(module, &scene.triangles.buffer, GIR_ACCESS_NONE),
+            gir_ssa_import_buffer(module, &scene.triangles.buffer, GIR_ACCESS_NONE),
             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
         };
         if (has_box) {
@@ -4353,18 +4329,18 @@ rt_run(
                 1,
                 0,
                 GIR_ACCELERATION_STRUCTURE_ADDRESS_AABBS,
-                gir_import_buffer(module, &scene.aabbs, GIR_ACCESS_NONE),
+                gir_ssa_import_buffer(module, &scene.aabbs, GIR_ACCESS_NONE),
                 0
             };
             addresses[addresses_len++] = (GirAccelerationStructureAddress){
                 1,
                 0,
                 GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
-                gir_import_buffer(module, &scene.box_scratch.buffer, GIR_ACCESS_NONE),
+                gir_ssa_import_buffer(module, &scene.box_scratch.buffer, GIR_ACCESS_NONE),
                 scene.box_scratch.offset
             };
             structures[structures_len++] = (GirResourceAccess){
-                gir_import_buffer(module, &scene.box.buffer, GIR_ACCESS_NONE),
+                gir_ssa_import_buffer(module, &scene.box.buffer, GIR_ACCESS_NONE),
                 GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
             };
         }
@@ -4380,15 +4356,15 @@ rt_run(
             tlas_build,
             0,
             GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
-            gir_import_buffer(module, &scene.tlas_scratch.buffer, GIR_ACCESS_NONE),
+            gir_ssa_import_buffer(module, &scene.tlas_scratch.buffer, GIR_ACCESS_NONE),
             scene.tlas_scratch.offset
         };
         structures[structures_len++] = (GirResourceAccess){
-            gir_import_buffer(module, &scene.tlas.buffer, GIR_ACCESS_NONE),
+            gir_ssa_import_buffer(module, &scene.tlas.buffer, GIR_ACCESS_NONE),
             GIR_ACCESS_ACCELERATION_STRUCTURE_BUILD_WRITE
         };
         GirValueId built[3];
-        gir_build_acceleration_structures(
+        gir_ssa_build_acceleration_structures(
             module,
             builds,
             builds_len,
@@ -4457,9 +4433,7 @@ case_rt_trace(Trace *trace, const char *label) {
     rt_pipeline_free(trace, &pipeline);
 }
 
-// The groups are listed in an order that is not the one of the table's regions, which holds the
-// ray generation group, then the miss groups, then the hit groups, then the callable ones, each in
-// the order given.
+// the groups are listed out of the order of the table's regions: raygen, miss, hit, callable
 static void
 case_rt_region_order(Trace *trace, const char *label) {
     char what[192];
@@ -4531,8 +4505,7 @@ case_rt_procedural(Trace *trace, const char *label) {
     rt_pipeline_free(trace, &pipeline);
 }
 
-// Two passes of one pipeline with different specialization constants need two variants, each
-// with a shader binding table of its own.
+// different specialization constants need two variants, each with its own binding table
 static void
 case_rt_specialization(Trace *trace, const char *label) {
     char what[192];

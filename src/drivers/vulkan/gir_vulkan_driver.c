@@ -247,8 +247,7 @@ gir_vulkan_wait_result(VkResult result) {
     return GIR_ERROR_DRIVER;
 }
 
-// Without timeline semaphores the frame's last batches signaled fences, which are reset for the
-// next submit.
+// without timeline semaphores the frame's last batches signaled fences, reset for the next submit
 static GirResult
 gir_vulkan_wait_fences(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
@@ -624,8 +623,7 @@ struct GirVulkanBarriers {
     u32 images_len;
 };
 
-// The original command takes one pair of stage masks for all its barriers, so it waits on the
-// stages of every barrier.
+// the original command takes one pair of stage masks, so it waits on the stages of every barrier
 static void
 gir_vulkan_pipeline_barrier1(const GirVulkanBarriers *barriers, GIR_BOOL is_memory) {
     VkPipelineStageFlags2 src_stages = 0;
@@ -736,8 +734,7 @@ gir_vulkan_ranges_overlap(const VkImageSubresourceRange *a, const VkImageSubreso
            (u64)b->baseArrayLayer < (u64)a->baseArrayLayer + a_layers;
 }
 
-// An ownership transfer between queues of one family is no transfer: the release is dropped and
-// the acquire is an ordinary barrier after the queue wait.
+// between queues of one family the release is dropped and the acquire is a plain barrier
 static void
 gir_vulkan_add_barrier(
     GirVulkanBarriers *barriers, const GirVulkanList *list, const GirDriverBarrier *barrier
@@ -819,8 +816,7 @@ gir_vulkan_add_barrier(
                 old_layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : old_layout;
         }
 
-        // A transition after no access still has to follow a semaphore wait before it, such as an
-        // acquire's, which waits at the stages the image is used in next.
+        // a transition after no access still has to follow a semaphore wait, such as an acquire's
         const VkPipelineStageFlags2 after_stages =
             src_stages != VK_PIPELINE_STAGE_2_NONE ? src_stages : dst_stages;
         const VkImageMemoryBarrier2 image = {
@@ -1218,7 +1214,6 @@ gir_vulkan_semaphore_info(VkSemaphore semaphore, u64 value, GirAccess access) {
     };
 }
 
-// What one batch waits on, runs and signals. Values are read only from timeline semaphores.
 typedef struct GirVulkanBatch GirVulkanBatch;
 struct GirVulkanBatch {
     u32 waits_len;
@@ -1229,8 +1224,7 @@ struct GirVulkanBatch {
     const VkSemaphoreSubmitInfo *signals;
 };
 
-// Sends one batch with the command of synchronization2, or the original one, which takes the
-// timeline values in a chained struct.
+// uses vkQueueSubmit2 when available, else vkQueueSubmit with chained timeline values
 static VkResult
 gir_vulkan_queue_submit(
     GirVulkanContext *context, Arena *arena, VkQueue queue, const GirVulkanBatch *batch,
@@ -1297,7 +1291,6 @@ gir_vulkan_queue_submit(
     return context->fn.vkQueueSubmit(queue, 1, &info, fence);
 }
 
-// Ends the submit's command lists and lists them for its batch.
 static GirResult
 gir_vulkan_batch_lists(
     GirDriverFrame *frame, Arena *arena, const GirSubmit *submit, VkCommandBufferSubmitInfo **out
@@ -1348,7 +1341,7 @@ gir_vulkan_check_submits(GirDriverFrame *frame, const GirSubmit *submits, u32 su
     return GIR_SUCCESS;
 }
 
-// Puts the waits on the images the submit acquired, binary semaphores whatever the frame uses.
+// puts the waits on the images the submit acquired, which are always binary semaphores
 static u32
 gir_vulkan_put_acquire_waits(
     const GirDriverFrame *frame, const GirSubmit *submit, VkSemaphoreSubmitInfo *waits
@@ -1362,7 +1355,6 @@ gir_vulkan_put_acquire_waits(
     return submit->acquire_waits_len;
 }
 
-// Puts the signals the submit's presents wait on.
 static u32
 gir_vulkan_put_present_signals(const GirSubmit *submit, VkSemaphoreSubmitInfo *signals) {
     for (u32 i = 0; i < submit->presents_len; i++) {
@@ -1378,7 +1370,7 @@ gir_vulkan_put_present_signals(const GirSubmit *submit, VkSemaphoreSubmitInfo *s
     return submit->presents_len;
 }
 
-// Once the submit's batch went out, its acquires are waited on and its images can be presented.
+// once the submit's batch went out, its acquires are waited on and its images can be presented
 static GirResult
 gir_vulkan_submitted(GirDriverFrame *frame, VkQueue queue, const GirSubmit *submit) {
     for (u32 i = 0; i < submit->acquire_waits_len; i++) {
@@ -1395,8 +1387,7 @@ gir_vulkan_submitted(GirDriverFrame *frame, VkQueue queue, const GirSubmit *subm
     return GIR_SUCCESS;
 }
 
-// Each queue's first submit also waits on where the other queues stood, so executions stay in
-// order across queues.
+// each queue's first submit also waits on where the other queues stood, to keep order across queues
 static GirResult
 gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len) {
     GirVulkanContext *context = frame->context;
@@ -1483,7 +1474,6 @@ gir_vulkan_submit_timelines(GirDriverFrame *frame, const GirSubmit *submits, u32
     return GIR_SUCCESS;
 }
 
-// A binary semaphore of the frame, unsignaled and waited on by nothing.
 GirResult
 gir_vulkan_frame_semaphore(GirDriverFrame *frame, VkSemaphore *semaphore) {
     if (frame->semaphores_used < frame->semaphores.len) {
@@ -1525,8 +1515,7 @@ gir_vulkan_frame_fence(GirDriverFrame *frame, u32 queue, VkFence *fence) {
     return GIR_SUCCESS;
 }
 
-// A submit that failed part way may leave semaphores signaled that nothing waits on, so the device
-// is let go idle and the frame's semaphores are made anew.
+// a failed submit may leave unwaited semaphores signaled, so idle the device and remake them
 static void
 gir_vulkan_abandon_submits(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
@@ -1546,9 +1535,8 @@ gir_vulkan_binary_info(VkSemaphore semaphore, GirAccess access) {
     return gir_vulkan_semaphore_info(semaphore, 0, access);
 }
 
-// Without timelines a later queue's work waits on a handoff: every queue the frame used signals a
-// semaphore for each other queue, which waits on it right away. The last batch on each queue that
-// has one signals the frame's fence there.
+// without timelines a later queue's work waits on a handoff signaled per other queue
+// the last batch on each queue also signals the frame's fence
 static GirResult
 gir_vulkan_fence_queues(GirDriverFrame *frame, Arena *arena, const GIR_BOOL *is_used) {
     GirVulkanContext *context = frame->context;
@@ -1625,8 +1613,8 @@ gir_vulkan_fence_queues(GirDriverFrame *frame, Arena *arena, const GIR_BOOL *is_
     return GIR_SUCCESS;
 }
 
-// A binary semaphore is waited on once, so every wait gets one of its own, which the submit it
-// waits on signals. is_used marks the queues the submits went to.
+// a binary semaphore is waited on once, so each wait gets its own from the submit it waits on
+// is_used marks the queues the submits went to
 static GirResult
 gir_vulkan_submit_batches(
     GirDriverFrame *frame, Arena *arena, const GirSubmit *submits, u32 submits_len,
@@ -1738,8 +1726,8 @@ gir_vulkan_submit_binary(
     return gir_vulkan_fence_queues(frame, arena, is_used);
 }
 
-// An image acquired and never presented would stay acquired, so a frame that fails presents its
-// images anyway, with whatever they hold. Nothing reports a failure here, the frame failed already.
+// an image acquired and never presented stays acquired, so a failed frame presents it anyway
+// nothing reports a failure here since the frame failed already
 static void
 gir_vulkan_present_unpresented(GirDriverFrame *frame) {
     GirVulkanContext *context = frame->context;
@@ -1798,8 +1786,7 @@ gir_vulkan_present_unpresented(GirDriverFrame *frame) {
         return;
     }
 
-    // A submit that failed part way may have fenced some queues already, the device is let go idle
-    // after this then.
+    // a submit that failed part way may have fenced some queues, so the device goes idle after this
     GIR_BOOL is_fenced = false;
     for (u32 i = 0; i < context->queues_len; i++) {
         is_fenced |= frame->is_fenced[i];

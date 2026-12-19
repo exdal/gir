@@ -4,8 +4,7 @@
 
 #include <string.h>
 
-// the final module is what compile reads, so the shape is taken from it rather than as each
-// instruction is emitted, which a later gir_with_domain or gir_set_name would leave behind
+// taken from the final module, as gir_with_domain or gir_set_name would leave earlier values behind
 GirShape
 gir_module_shape(const GirModule *module, u32 roots_len, const GirValueId *roots, Arena *arena) {
     GirShapeWriter writer = {.arena = arena};

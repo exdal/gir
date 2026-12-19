@@ -10,6 +10,8 @@
 typedef GIR_ARRAY(GirIR) GirIRArray;
 typedef GIR_ARRAY(GirResourceResolution) GirResolutionArray;
 typedef GIR_ARRAY(GirValueId) GirValueArray;
+typedef GIR_ARRAY(u32) GirU32Array;
+typedef GIR_ARRAY(GirResourceAccess) GirResourceAccessArray;
 
 enum GirPassKind {
     GIR_PASS_KIND_RENDERING,
@@ -30,6 +32,40 @@ struct GirOngoingPass {
     GirRect2D area;
 };
 
+enum GirHandleFlag {
+    // a root whose final contents are seen after the frame: imported, or a swapchain image
+    GIR_HANDLE_EXTERNAL = 1 << 0,
+    GIR_HANDLE_WRITTEN = 1 << 1,
+    GIR_HANDLE_EXPORTED = 1 << 2,
+    GIR_HANDLE_KEPT = 1 << 3,
+};
+typedef enum GirHandleFlag GirHandleFlag;
+
+// a root's tip is its latest write
+// a handle lowers to the tip if written through it, else to a view made once per tip
+typedef struct GirHandle GirHandle;
+struct GirHandle {
+    // a root's construct or swapchain image, a view's VIEW
+    GirValueId id;
+    // the index of the root in the module's handles, a root's own
+    u32 root;
+    GirValueId tip;
+    GirValueId tip_handle;
+    GirValueId lowered_tip;
+    GirValueId lowered;
+    u32 flags;
+};
+
+// a write of acceleration structure properties into a query pool, which the IR does not version
+typedef struct GirPoolWrite GirPoolWrite;
+struct GirPoolWrite {
+    GirValueId write;
+    u32 pool;
+};
+
+typedef GIR_ARRAY(GirHandle) GirHandleArray;
+typedef GIR_ARRAY(GirPoolWrite) GirPoolWriteArray;
+
 struct GirModule {
     Arena *arena;
     GirIRArray instructions;
@@ -38,18 +74,43 @@ struct GirModule {
     GirMap constants;
     GirMap types;
     GirOngoingPass pass;
+    // public layer state, see gir_frontend.c
+    // handle_of maps an instruction id to a handle index or GIR_INVALID_VALUE
+    GirHandleArray handles;
+    GirU32Array handle_of;
+    // an import's identifying fields to the handle the first such import made
+    GirMap imports;
+    GirValueArray exports;
+    GirPoolWriteArray pool_writes;
+    // what the open pass declared, as handles in declaration order, and room to lower it in
+    GirResourceAccessArray pass_handles;
+    GirResourceAccessArray pass_lowered;
+    GirValueArray pass_results;
+    // a begin to its end, dropped whole by an error inside it
+    GIR_BOOL is_in_pass;
+    GIR_BOOL is_pass_dropped;
+    GirPassKind pass_kind;
+    // each dropped a call or a pass
+    u32 errors;
 };
 
-// Makes a module at the start of arena, a fresh one, which the module then owns: gir_module_free
-// releases it.
+// reports a pass never ended and not yet dropped, which compiling leaves out
+GIR_BOOL gir_module_has_unended_pass(const GirModule *module);
+
+// the module owns the arena, which gir_module_free releases
 GirModule *gir_module_new_in(Arena *arena);
-// Clears module back to empty and keeps its arena, whose memory the next recording reuses. Ids and
-// pointers into the module from before are void.
+// keeps the arena, so ids and pointers from before are void
 void gir_module_reset(GirModule *module);
+
+// image with the defaults an import fills in for a zero depth and sample count
+GirImage gir_image_with_defaults(const GirImage *image);
+
+// ascending id order: exports, final values of written externals, kept roots, and query pool writes
+GirValueArray gir_module_roots(const GirModule *module, Arena *arena);
 
 const GirIR *gir_module_get(const GirModule *module, GirValueId id);
 GirValueId gir_module_emit(GirModule *module, GirIR ir);
-// An arena copy of name, GIR_NULLPTR for a null or empty one.
+// an arena copy of name, GIR_NULLPTR for a null or empty one
 const char *gir_module_copy_name(GirModule *module, const char *name);
 
 GirValueId gir_module_lower_type(GirModule *module, GirType type);
@@ -76,7 +137,7 @@ GIR_BOOL gir_pipeline_bindings_bindless_set(
     const GirPipelineBindings *pipelines, GirPipelineId pipeline, u32 *set
 );
 
-// Closes a pass that is still open, as recording something that cannot sit inside one does.
+// closes a pass that is still open, as recording something that cannot sit inside one does
 void gir_module_expect_no_open_pass(GirModule *module, const char *when);
 
 GirAttachment *gir_module_lower_attachments(

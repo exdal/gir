@@ -2,6 +2,7 @@
 
 #include "base/gir_arena.h"
 #include "base/gir_hash.h"
+#include "ir/gir_ssa.h"
 
 #include <string.h>
 
@@ -82,7 +83,7 @@ gir_image_info_with_defaults(const GirImageInfo *info) {
     return result;
 }
 
-static GirImage
+GirImage
 gir_image_with_defaults(const GirImage *image) {
     GirImage result = *image;
     if (result.extent.depth == 0) {
@@ -458,7 +459,7 @@ gir_module_lower_return(GirModule *module) {
 }
 
 GirValueId
-gir_transient_image(GirModule *module, const GirImageInfo *info) {
+gir_ssa_transient_image(GirModule *module, const GirImageInfo *info) {
     const GirImageInfo defaults = gir_image_info_with_defaults(info);
     info = &defaults;
 
@@ -502,7 +503,7 @@ gir_transient_image(GirModule *module, const GirImageInfo *info) {
 }
 
 GirValueId
-gir_import_image(GirModule *module, const GirImage *image, GirAccess access) {
+gir_ssa_import_image(GirModule *module, const GirImage *image, GirAccess access) {
     const GirImage defaults = gir_image_with_defaults(image);
     image = &defaults;
 
@@ -536,7 +537,7 @@ gir_import_image(GirModule *module, const GirImage *image, GirAccess access) {
 }
 
 GirValueId
-gir_transient_buffer(GirModule *module, const GirBufferInfo *info) {
+gir_ssa_transient_buffer(GirModule *module, const GirBufferInfo *info) {
     const GirBufferInfo defaults = gir_buffer_info_with_defaults(info);
     info = &defaults;
 
@@ -560,7 +561,7 @@ gir_transient_buffer(GirModule *module, const GirBufferInfo *info) {
 }
 
 GirValueId
-gir_import_buffer(GirModule *module, const GirBuffer *buffer, GirAccess access) {
+gir_ssa_import_buffer(GirModule *module, const GirBuffer *buffer, GirAccess access) {
     gir_module_lower_buffer_type(module);
     const GirValueId initial_access = gir_module_lower_access(module, access);
 
@@ -580,7 +581,7 @@ gir_import_buffer(GirModule *module, const GirBuffer *buffer, GirAccess access) 
 }
 
 GirValueId
-gir_set_name(GirModule *module, GirValueId id, const char *name) {
+gir_ssa_set_name(GirModule *module, GirValueId id, const char *name) {
     const GirIRKind kind = gir_module_get(module, id)->kind;
     if (kind != GIR_IR_CONSTRUCT_BUFFER && kind != GIR_IR_CONSTRUCT_IMAGE &&
         kind != GIR_IR_BEGIN_RENDERING && kind != GIR_IR_BEGIN_COMPUTE) {
@@ -600,7 +601,7 @@ gir_set_name(GirModule *module, GirValueId id, const char *name) {
 }
 
 GirValueId
-gir_view(
+gir_ssa_view(
     GirModule *module, GirValueId image, const GirSubresource *range, GirFormat format,
     GirImageViewType view_type
 ) {
@@ -626,14 +627,14 @@ gir_view(
 }
 
 GirValueId
-gir_mip(GirModule *module, GirValueId image, u32 level) {
+gir_ssa_mip(GirModule *module, GirValueId image, u32 level) {
     const GirSubresource range = gir_subresource_mip(level);
 
-    return gir_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
+    return gir_ssa_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
 }
 
 GirValueId
-gir_subrange(
+gir_ssa_subrange(
     GirModule *module, GirValueId image, u32 base_mip, u32 mip_count, u32 base_layer,
     u32 layer_count
 ) {
@@ -644,30 +645,30 @@ gir_subrange(
         .layer_count = layer_count,
     };
 
-    return gir_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
+    return gir_ssa_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
 }
 
 GirValueId
-gir_whole(GirModule *module, GirValueId image) {
+gir_ssa_whole(GirModule *module, GirValueId image) {
     const GirSubresource range = gir_subresource_whole();
 
-    return gir_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
+    return gir_ssa_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
 }
 
 GirValueId
-gir_generate_mips(GirModule *module, GirValueId image, u32 base_level, u32 level_count) {
+gir_ssa_generate_mips(GirModule *module, GirValueId image, u32 base_level, u32 level_count) {
     GirValueId current = image;
     for (u32 level = base_level + 1; level < base_level + level_count; level++) {
-        const GirValueId src = gir_mip(module, current, level - 1);
-        const GirValueId dst = gir_mip(module, current, level);
-        current = gir_blit(module, src, dst, GIR_FILTER_LINEAR);
+        const GirValueId src = gir_ssa_mip(module, current, level - 1);
+        const GirValueId dst = gir_ssa_mip(module, current, level);
+        current = gir_ssa_blit(module, src, dst, GIR_FILTER_LINEAR);
     }
 
-    return gir_whole(module, current);
+    return gir_ssa_whole(module, current);
 }
 
 GirValueId
-gir_acquire_next_image(
+gir_ssa_acquire_next_image(
     GirModule *module, const GirExternalSwapchain *swapchain, GirFormat format, GirSamples samples,
     const GirExtent2D *extent
 ) {
@@ -698,7 +699,9 @@ gir_acquire_next_image(
 }
 
 GirValueId
-gir_export_to(GirModule *module, GirValueId resource, GirAccess access, GirDomainFlag dst_domain) {
+gir_ssa_export_to(
+    GirModule *module, GirValueId resource, GirAccess access, GirDomainFlag dst_domain
+) {
     const GirValueId lowered = gir_module_lower_access(module, access);
 
     return gir_module_emit(
@@ -711,19 +714,19 @@ gir_export_to(GirModule *module, GirValueId resource, GirAccess access, GirDomai
 }
 
 GirValueId
-gir_present(GirModule *module, GirValueId attachment) {
-    return gir_export_to(module, attachment, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
+gir_ssa_present(GirModule *module, GirValueId attachment) {
+    return gir_ssa_export_to(module, attachment, GIR_ACCESS_PRESENT, GIR_DOMAIN_PRESENT);
 }
 
 GirValueId
-gir_keep(GirModule *module, GirValueId value) {
+gir_ssa_keep(GirModule *module, GirValueId value) {
     gir_array_push(module->arena, &module->kept, value);
 
     return value;
 }
 
 GirValueId
-gir_clear(GirModule *module, GirValueId attachment, const GirClearValue *color) {
+gir_ssa_clear(GirModule *module, GirValueId attachment, const GirClearValue *color) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -734,7 +737,7 @@ gir_clear(GirModule *module, GirValueId attachment, const GirClearValue *color) 
 }
 
 GirValueId
-gir_blit(GirModule *module, GirValueId src, GirValueId dst, GirFilter filter) {
+gir_ssa_blit(GirModule *module, GirValueId src, GirValueId dst, GirFilter filter) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -745,7 +748,7 @@ gir_blit(GirModule *module, GirValueId src, GirValueId dst, GirFilter filter) {
 }
 
 GirValueId
-gir_copy_buffer_to_image(GirModule *module, GirValueId buffer, GirValueId image) {
+gir_ssa_copy_buffer_to_image(GirModule *module, GirValueId buffer, GirValueId image) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -756,7 +759,7 @@ gir_copy_buffer_to_image(GirModule *module, GirValueId buffer, GirValueId image)
 }
 
 GirValueId
-gir_copy_buffer_to_image_region(
+gir_ssa_copy_buffer_to_image_region(
     GirModule *module, GirValueId buffer, GirValueId image, const GirBufferImageCopy *region
 ) {
     if (gir_buffer_image_copy_is_empty(region)) {
@@ -778,7 +781,7 @@ gir_copy_buffer_to_image_region(
 }
 
 GirValueId
-gir_copy_image_to_buffer(GirModule *module, GirValueId image, GirValueId buffer) {
+gir_ssa_copy_image_to_buffer(GirModule *module, GirValueId image, GirValueId buffer) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -789,7 +792,7 @@ gir_copy_image_to_buffer(GirModule *module, GirValueId image, GirValueId buffer)
 }
 
 GirValueId
-gir_copy_image_to_buffer_region(
+gir_ssa_copy_image_to_buffer_region(
     GirModule *module, GirValueId image, GirValueId buffer, const GirBufferImageCopy *region
 ) {
     if (gir_buffer_image_copy_is_empty(region)) {
@@ -811,7 +814,7 @@ gir_copy_image_to_buffer_region(
 }
 
 GirValueId
-gir_copy_buffer(GirModule *module, GirValueId src, GirValueId dst, const GirBufferCopy *region) {
+gir_ssa_copy_buffer(GirModule *module, GirValueId src, GirValueId dst, const GirBufferCopy *region) {
     if (!gir_module_is_buffer(module, src) || !gir_module_is_buffer(module, dst)) {
         return dst;
     }
@@ -828,7 +831,7 @@ gir_copy_buffer(GirModule *module, GirValueId src, GirValueId dst, const GirBuff
 }
 
 GirValueId
-gir_fill_buffer(GirModule *module, GirValueId buffer, u32 data, u64 offset, u64 size) {
+gir_ssa_fill_buffer(GirModule *module, GirValueId buffer, u32 data, u64 offset, u64 size) {
     if (!gir_module_is_buffer(module, buffer)) {
         return buffer;
     }
@@ -843,7 +846,7 @@ gir_fill_buffer(GirModule *module, GirValueId buffer, u32 data, u64 offset, u64 
 }
 
 GirValueId
-gir_update_buffer(
+gir_ssa_update_buffer(
     GirModule *module, GirValueId buffer, usize data_len, const void *data, u64 offset
 ) {
     gir_module_expect_no_open_pass(module, "a buffer update is recorded");
@@ -873,7 +876,7 @@ gir_update_buffer(
 }
 
 GirValueId
-gir_copy_image(GirModule *module, GirValueId src, GirValueId dst) {
+gir_ssa_copy_image(GirModule *module, GirValueId src, GirValueId dst) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -884,7 +887,7 @@ gir_copy_image(GirModule *module, GirValueId src, GirValueId dst) {
 }
 
 GirValueId
-gir_copy_image_region(
+gir_ssa_copy_image_region(
     GirModule *module, GirValueId src, GirValueId dst, const GirImageCopy *region
 ) {
     gir_module_expect_no_open_pass(module, "an image copy is recorded");
@@ -906,7 +909,7 @@ gir_copy_image_region(
 }
 
 GirValueId
-gir_resolve(GirModule *module, GirValueId src, GirValueId dst) {
+gir_ssa_resolve(GirModule *module, GirValueId src, GirValueId dst) {
     gir_module_expect_no_open_pass(module, "an image resolve is recorded");
     if (!gir_module_is_image(module, src) || !gir_module_is_image(module, dst)) {
         return dst;
@@ -922,7 +925,9 @@ gir_resolve(GirModule *module, GirValueId src, GirValueId dst) {
 }
 
 GirValueId
-gir_resolve_region(GirModule *module, GirValueId src, GirValueId dst, const GirImageCopy *region) {
+gir_ssa_resolve_region(
+    GirModule *module, GirValueId src, GirValueId dst, const GirImageCopy *region
+) {
     gir_module_expect_no_open_pass(module, "an image resolve is recorded");
     if (gir_image_copy_is_empty(region)) {
         return dst;
@@ -942,7 +947,7 @@ gir_resolve_region(GirModule *module, GirValueId src, GirValueId dst, const GirI
 }
 
 GirValueId
-gir_transient_query_pool(GirModule *module, GirQueryType type, u32 count) {
+gir_ssa_transient_query_pool(GirModule *module, GirQueryType type, u32 count) {
     GIR_ASSERT(count != 0);
 
     return gir_module_emit(
@@ -955,7 +960,7 @@ gir_transient_query_pool(GirModule *module, GirQueryType type, u32 count) {
 }
 
 GirValueId
-gir_import_query_pool(GirModule *module, const GirQueryPool *pool) {
+gir_ssa_import_query_pool(GirModule *module, const GirQueryPool *pool) {
     return gir_module_emit(
         module,
         (GirIR){
@@ -966,7 +971,7 @@ gir_import_query_pool(GirModule *module, const GirQueryPool *pool) {
 }
 
 void
-gir_build_acceleration_structures(
+gir_ssa_build_acceleration_structures(
     GirModule *module, const void *builds, u32 builds_len,
     const GirAccelerationStructureAddress *addresses, u32 addresses_len,
     const GirResourceAccess *resources, u32 resources_len, GirValueId *results
@@ -1032,7 +1037,7 @@ gir_build_acceleration_structures(
 }
 
 GirValueId
-gir_write_acceleration_structure_properties(
+gir_ssa_write_acceleration_structure_properties(
     GirModule *module, GirValueId source, const GirExternalAccelerationStructure *structure,
     GirValueId queries, u32 first_query
 ) {
@@ -1059,7 +1064,7 @@ gir_write_acceleration_structure_properties(
 }
 
 GirValueId
-gir_copy_acceleration_structure(
+gir_ssa_copy_acceleration_structure(
     GirModule *module, GirValueId src, GirValueId dst,
     const GirExternalAccelerationStructure *source,
     const GirExternalAccelerationStructure *destination, GirAccelerationStructureCopyMode mode

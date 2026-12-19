@@ -199,10 +199,8 @@ gir_vulkan_image_usage(GirImageUsage usage) {
 #define GIR_VULKAN_ATTACHMENT_ACCESS (GIR_ACCESS_COLOR_RW | GIR_ACCESS_DEPTH_STENCIL_RW)
 #define GIR_VULKAN_ATTACHMENT_WRITES (GIR_ACCESS_COLOR_WRITE | GIR_ACCESS_DEPTH_STENCIL_WRITE)
 
-// Core sync merges reads of different kinds into one image state, and a command only knows its
-// own access. Only pure attachment writes and present get a layout of their own, so every access
-// an image state can hold maps to the layout the image is in. Attachment layouts are named by
-// aspect, which needs no synchronization2.
+// reads share one image state under core sync, so only attachment writes and present get a layout
+// attachment layouts are named by aspect, so synchronization2 is not needed
 VkImageLayout
 gir_vulkan_layout(GirAccess access, VkImageAspectFlags aspect) {
     access &= ~GIR_ACCESS_NONE;
@@ -223,7 +221,7 @@ gir_vulkan_layout(GirAccess access, VkImageAspectFlags aspect) {
     return VK_IMAGE_LAYOUT_GENERAL;
 }
 
-// Flags below bit 32 mean the same in both, the ones above split older ones apart.
+// flags below bit 32 mean the same in both and the ones above split older ones apart
 VkPipelineStageFlags
 gir_vulkan_stages1(VkPipelineStageFlags2 stages, VkPipelineStageFlags none) {
     const VkPipelineStageFlags2 transfer =
@@ -272,8 +270,7 @@ struct GirVulkanAccessMapping {
 #define GIR_VK_TESTS                                                                               \
     (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
 
-// Storage reads and writes use the storage bits, since a buffer reached through a device address
-// is read as storage too.
+// storage accesses use the storage bits, as a device address buffer is read as storage too
 static const GirVulkanAccessMapping gir_vulkan_access_mappings[] = {
     {GIR_ACCESS_COLOR_READ,
      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT,

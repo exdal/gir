@@ -250,8 +250,7 @@ gir_vulkan_set_is_read(const GirVulkanPipeline *pipeline, u32 set) {
     return false;
 }
 
-// Writes what the pipeline reads into fresh sets. The pass may have written descriptors for its
-// other pipelines too, those are left out.
+// writes the pipeline's reads into fresh sets, skipping the pass's other pipelines
 GirResult
 gir_vulkan_cmd_set_descriptors(
     GirDriverFrame *frame, GirCommandList list, GirPipelineId id,

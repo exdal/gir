@@ -28,6 +28,16 @@ gir_opt_insert(GirValueId *ids, usize *len, usize at, GirValueId id) {
     (*len)++;
 }
 
+// GIR_REMAINING runs to the end of the image, which an import may leave open too
+static u32
+gir_opt_count(u32 count, u32 base, u32 total) {
+    if (count != GIR_REMAINING) {
+        return count;
+    }
+
+    return total == GIR_REMAINING || base >= total ? GIR_REMAINING : total - base;
+}
+
 // a load op clears the one mip and layer the view renders to, and only the depth aspect
 static GIR_BOOL
 gir_opt_is_single_image(const GirModule *module, GirValueId source) {
@@ -45,10 +55,16 @@ gir_opt_is_single_image(const GirModule *module, GirValueId source) {
     case GIR_IR_SWAPCHAIN_IMAGE: return true;
     case GIR_IR_CONSTRUCT_IMAGE: {
         const GirConstructImage *construct = &resource->construct_image;
+        const GirSubresource range = gir_module_resource_range(module, source);
+        // a clear command takes the image's format, a load op the view's
+        GirFormat format;
+        GirSamples samples;
+        gir_module_image_format(module, source, &format, &samples);
 
-        return construct->level_count == 1 && construct->layer_count == 1 &&
-               (gir_format_aspect(construct->format) & GIR_ASPECT_STENCIL) == 0 &&
-               gir_subresource_is_whole(gir_module_resource_range(module, source));
+        return gir_opt_count(range.level_count, range.base_level, construct->level_count) == 1 &&
+               gir_opt_count(range.layer_count, range.base_layer, construct->layer_count) == 1 &&
+               format == construct->format &&
+               (gir_format_aspect(construct->format) & GIR_ASPECT_STENCIL) == 0;
     }
     default: return false;
     }
@@ -92,8 +108,7 @@ gir_opt_is_folded(const GirModule *module, const u8 *state, GirValueId id) {
            state[id] == GIR_OPT_RENDERED;
 }
 
-// the program keeps which attachment took which clear, never the color, so a view folds the same
-// clears with the colors of the module it runs on
+// the program keeps which clear an attachment took and its module gives the color
 static void
 gir_opt_fold_rendering(GirProgram *program, GirModule *module, const u8 *state, GirValueId id) {
     GirBeginRendering *begin = &module->instructions.data[id].begin_rendering;
@@ -275,8 +290,8 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
         const GirValueId id = program->instructions[n];
         const GirIR *ir = &module->instructions.data[id];
         if (ir->kind != GIR_IR_BARRIER) {
-            // a command no pending barrier is for goes ahead of them, so the barriers it lets
-            // through can join the ones the next command needs
+            // a command no pending barrier is for goes ahead of them
+            // the barriers it lets through can join the ones the next command needs
             usize run = 0;
             while (run < len && gir_opt_is_barrier(module, result[len - 1 - run])) {
                 run++;
@@ -314,8 +329,7 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
             }
         }
 
-        // a run is recorded into one queue's command buffer, so a barrier joins only a run of its
-        // own queue
+        // a run is one queue's command buffer, so a barrier joins only runs of its queue
         usize at = len;
         for (usize i = after; i < len; i++) {
             if (!gir_opt_is_barrier(module, result[i])) {

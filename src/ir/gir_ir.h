@@ -33,8 +33,7 @@ struct GirType {
     GirSamples samples;
 };
 
-// Payload sits inline in the instruction that uses it, so only values that are part of the
-// recording's structure are constants of their own.
+// payload sits inline in the instruction using it, so only structural values are constants
 enum GirConstantKind {
     GIR_CONST_ACCESS,
 };
@@ -250,9 +249,8 @@ typedef struct GirAttachment GirAttachment;
 struct GirAttachment {
     GirValueId resource;
     GirValueId access;
-    // Set only on a rendering attachment a clear produced, when the render area spans the whole
-    // image the clear writes, so the clear can become the pass's load op. Found when the pass is
-    // recorded, so compiling reads no extents.
+    // the render area spans the whole image, so a clear can become the load op
+    // set at record time so compile reads no extents
     GIR_BOOL is_covered;
 };
 
@@ -630,15 +628,14 @@ struct GirResourceResolution {
 };
 
 GirAspect gir_format_aspect(GirFormat format);
-// A barrier with no resource orders every buffer access.
+// a barrier with no resource orders every buffer access
 GIR_BOOL gir_barrier_is_memory(const GirBarrier *barrier);
 
 GIR_BOOL gir_descriptor_image_value(const GirDescriptor *descriptor, GirValueId *image);
 GIR_BOOL gir_descriptor_buffer_value(const GirDescriptor *descriptor, GirValueId *buffer);
 GIR_BOOL gir_descriptor_resource(const GirDescriptor *descriptor, GirValueId *resource);
 GIR_BOOL gir_descriptor_supports_type(const GirDescriptor *descriptor, GirDescriptorType type);
-// What a descriptor write has to pass. Compiling reads a descriptor's handles, offset and range
-// only through these.
+// compile reads a descriptor's handles, offset and range only through these
 GIR_BOOL gir_descriptor_is_sampler_null(const GirDescriptor *descriptor);
 GIR_BOOL gir_descriptor_is_view_null(const GirDescriptor *descriptor);
 GIR_BOOL gir_descriptor_is_acceleration_structure_null(const GirDescriptor *descriptor);
@@ -652,7 +649,7 @@ GirSideEffect gir_ir_side_effects(const GirIR *ir);
 GIR_BOOL gir_ir_is_terminator(const GirIR *ir);
 GIR_BOOL gir_ir_opens_region(const GirIR *ir);
 GIR_BOOL gir_ir_closes_region(const GirIR *ir);
-// The pipeline a draw or dispatch runs, GIR_NULLPTR for everything else.
+// the pipeline a draw or dispatch runs, GIR_NULLPTR for everything else
 const GirPipelineId *gir_ir_pipeline_of(const GirIR *ir);
 GirDrawContext *gir_ir_draw_context(GirIR *ir);
 
@@ -666,9 +663,7 @@ struct GirShapeWriter {
 };
 
 void gir_shape_write_u32(GirShapeWriter *writer, u32 value);
-// Writes what compiling depends on in ir, by contents: its kind, every structural field, and the
-// predicates compile reads in place of the payload they test. Payload compile never reads is left
-// out, so instructions that differ only in it write the same bytes.
+// writes what compile depends on, leaving out payload compile never reads
 void gir_ir_write_shape(GirShapeWriter *writer, const GirIR *ir);
 
 GirResourceResolution

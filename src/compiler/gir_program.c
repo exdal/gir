@@ -105,10 +105,8 @@ gir_compile_roots(
     return true;
 }
 
-// An export hands its value away, so the walk visits every other live use of the value, directly
-// or through views of it, before the export. A use inside a pass brings the pass's end along,
-// which the pass's instructions chain to, so the pass stays in one piece. Returns whether any
-// export has such uses.
+// other live uses of an exported value, and the ends of passes holding them, go before the export
+// returns whether any export has such uses
 static GIR_BOOL
 gir_compile_order_exports(Arena *arena, GirCompileWalk *walk) {
     const usize len = walk->instructions_len;
@@ -204,29 +202,165 @@ gir_compile_is_global(const GirIR *ir, const u8 *is_global) {
     return false;
 }
 
-// globals lead so the schedule sees the rest as one run, and a return ends the program. the walk
-// visits operands first, so a global's operands are known to be global by the time it is reached
+static GIR_BOOL
+gir_compile_is_ready(const GirCompileWalk *walk, const u8 *is_placed, GirValueId id) {
+    u32 cursor = 0;
+    GirValueId operand;
+    while (gir_ir_next_operand(&walk->instructions[id], &cursor, &operand)) {
+        if (!is_placed[operand]) {
+            return false;
+        }
+    }
+
+    if (walk->after) {
+        const GirValueArray *after = &walk->after[id];
+        for (u32 i = 0; i < after->len; i++) {
+            if (!is_placed[after->data[i]]) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// whether an instruction in an open pass builds on its begin or on what does
+static GIR_BOOL
+gir_compile_is_member(const GirIR *ir, GirValueId begin, const u8 *is_member) {
+    u32 cursor = 0;
+    GirValueId operand;
+    while (gir_ir_next_operand(ir, &cursor, &operand)) {
+        if (operand == begin || (operand > begin && is_member[operand])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// a value made while a pass is open (a view, a bind's array) goes before the pass's begin
+// it has no effect and inside the pass it would split the pass for the schedule
+static usize
+gir_compile_sequence(Arena *arena, const GirCompileWalk *walk, GirValueId *sequence) {
+    const usize len = walk->instructions_len;
+    u8 *is_member = push_array(arena, u8, GIR_MAX(len, 1));
+    usize sequence_len = 0;
+    usize i = 0;
+    while (i < len) {
+        const GirIR *ir = &walk->instructions[i];
+        if (!gir_ir_opens_region(ir)) {
+            sequence[sequence_len++] = (GirValueId)i;
+            i++;
+            continue;
+        }
+
+        const GirValueId begin = (GirValueId)i;
+        usize end = i + 1;
+        while (end < len && !gir_ir_opens_region(&walk->instructions[end]) &&
+               !gir_ir_closes_region(&walk->instructions[end])) {
+            end++;
+        }
+
+        // an unclosed or interleaved pass keeps the order it was recorded in
+        const GIR_BOOL is_closed = end < len && gir_ir_closes_region(&walk->instructions[end]);
+        for (usize at = i + 1; is_closed && at < end; at++) {
+            const GirIR *inner = &walk->instructions[at];
+            is_member[at] = gir_compile_is_member(inner, begin, is_member);
+            if (!is_member[at] && gir_ir_side_effects(inner) == GIR_SIDE_EFFECT_EMPTY) {
+                sequence[sequence_len++] = (GirValueId)at;
+            }
+        }
+
+        sequence[sequence_len++] = begin;
+        for (usize at = i + 1; at < end; at++) {
+            const GIR_BOOL is_hoisted =
+                is_closed && !is_member[at] &&
+                gir_ir_side_effects(&walk->instructions[at]) == GIR_SIDE_EFFECT_EMPTY;
+            if (!is_hoisted) {
+                sequence[sequence_len++] = (GirValueId)at;
+            }
+        }
+
+        i = end;
+    }
+
+    return sequence_len;
+}
+
+// keeps recording order, so a read recorded before a write runs first
+// an export waits for its later uses
+static usize
+gir_compile_recorded_order(Arena *arena, const GirCompileWalk *walk, GirValueId *order) {
+    u8 *is_placed = push_array(arena, u8, GIR_MAX(walk->instructions_len, 1));
+    GirValueId *sequence =
+        push_array_no_zero(arena, GirValueId, GIR_MAX(walk->instructions_len, 1));
+    const usize sequence_len = gir_compile_sequence(arena, walk, sequence);
+    GirValueArray waiting = {0};
+    usize order_len = 0;
+    for (usize s = 0; s < sequence_len; s++) {
+        const GirValueId i = sequence[s];
+        if (walk->state[i] != GIR_COMPILE_DONE) {
+            continue;
+        }
+
+        if (!gir_compile_is_ready(walk, is_placed, i)) {
+            gir_array_push(arena, &waiting, i);
+            continue;
+        }
+
+        is_placed[i] = 1;
+        order[order_len++] = i;
+        // placing one can ready another, and the earliest recorded goes first
+        u32 next = 0;
+        while (next < waiting.len) {
+            const GirValueId id = waiting.data[next];
+            if (!gir_compile_is_ready(walk, is_placed, id)) {
+                next++;
+                continue;
+            }
+
+            is_placed[id] = 1;
+            order[order_len++] = id;
+            memmove(
+                &waiting.data[next],
+                &waiting.data[next + 1],
+                (usize)(waiting.len - next - 1) * sizeof(*waiting.data)
+            );
+            waiting.len--;
+            next = 0;
+        }
+    }
+
+    GIR_ASSERT(waiting.len == 0);
+
+    return order_len;
+}
+
+// globals lead so the schedule sees the rest as one run, and a return ends the program
+// operands are placed first, so a global's operands are known to be global when it is reached
 static usize
 gir_compile_layout(Arena *arena, const GirCompileWalk *walk, GirValueId *instructions) {
+    GirValueId *order = push_array_no_zero(arena, GirValueId, GIR_MAX(walk->order_len, 1));
+    const usize order_len = gir_compile_recorded_order(arena, walk, order);
     u8 *is_global = push_array(arena, u8, GIR_MAX(walk->instructions_len, 1));
     usize len = 0;
-    for (usize i = 0; i < walk->order_len; i++) {
-        const GirValueId id = walk->order[i];
+    for (usize i = 0; i < order_len; i++) {
+        const GirValueId id = order[i];
         if (gir_compile_is_global(&walk->instructions[id], is_global)) {
             is_global[id] = 1;
             instructions[len++] = id;
         }
     }
 
-    for (usize i = 0; i < walk->order_len; i++) {
-        const GirValueId id = walk->order[i];
+    for (usize i = 0; i < order_len; i++) {
+        const GirValueId id = order[i];
         if (!is_global[id] && walk->instructions[id].kind != GIR_IR_RETURN) {
             instructions[len++] = id;
         }
     }
 
-    for (usize i = 0; i < walk->order_len; i++) {
-        const GirValueId id = walk->order[i];
+    for (usize i = 0; i < order_len; i++) {
+        const GirValueId id = order[i];
         if (walk->instructions[id].kind == GIR_IR_RETURN) {
             instructions[len++] = id;
         }
@@ -236,15 +370,13 @@ gir_compile_layout(Arena *arena, const GirCompileWalk *walk, GirValueId *instruc
 }
 
 GirProgram *
-gir_module_compile(
+gir_module_compile_roots(
     const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
     const GirValueId *roots
 ) {
     if (!module || (roots_len != 0 && !roots)) {
         return GIR_NULLPTR;
     }
-
-    GIR_ASSERT(!module->pass.is_open);
 
     Arena *arena = ARENA_ALLOC();
     GirProgram *program = push_array(arena, GirProgram, 1);
@@ -289,8 +421,7 @@ gir_module_compile(
 
     temp_end(scratch);
 
-    // the passes change a copy that dies with the compile, and record into the program what they
-    // change as they change it, so the program keeps nothing of the module
+    // the passes change a copy that dies with the compile and record their changes into the program
     Arena *copy_arena = ARENA_ALLOC();
     GirModule copy = *module;
     copy.arena = copy_arena;
@@ -318,6 +449,21 @@ gir_module_compile(
 
         return GIR_NULLPTR;
     }
+
+    return program;
+}
+
+GirProgram *
+gir_module_compile(const GirModule *module, const GirPipelineBindings *pipelines) {
+    if (!module) {
+        return GIR_NULLPTR;
+    }
+
+    gir_module_has_unended_pass(module);
+    Arena *arena = ARENA_ALLOC();
+    const GirValueArray roots = gir_module_roots(module, arena);
+    GirProgram *program = gir_module_compile_roots(module, pipelines, roots.len, roots.data);
+    arena_release(arena);
 
     return program;
 }

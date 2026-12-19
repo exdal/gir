@@ -28,7 +28,6 @@ gir_vulkan_location_flags(
     return true;
 }
 
-// Fills types with the memory types a resource may use, the preferred ones first.
 static u32
 gir_vulkan_memory_types(
     const GirVulkanContext *context, u32 type_bits, GirMemoryLocation location, u32 *types

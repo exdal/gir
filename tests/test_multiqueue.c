@@ -1,6 +1,7 @@
 #include "compiler/gir_program.h"
 #include "ir/gir_access.h"
 #include "ir/gir_module.h"
+#include "ir/gir_ssa.h"
 
 #include "test.h"
 #include "test_view.h"
@@ -24,7 +25,7 @@ static GirValueId
 transient_image(GirModule *module) {
     const GirImageInfo info = image_info();
 
-    return gir_transient_image(module, &info);
+    return gir_ssa_transient_image(module, &info);
 }
 
 static GirValueId
@@ -41,39 +42,39 @@ imported_image(GirModule *module, GirAccess access) {
         .layer_count = 1,
     };
 
-    return gir_import_image(module, &image, access);
+    return gir_ssa_import_image(module, &image, access);
 }
 
 static GirValueId
 transient_buffer(GirModule *module) {
-    return gir_transient_buffer(module, &(GirBufferInfo){.size = 256});
+    return gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 256});
 }
 
 static GirValueId
 fill(GirModule *module, GirValueId buffer) {
-    return gir_fill_buffer(module, buffer, 0, 0, GIR_WHOLE_SIZE);
+    return gir_ssa_fill_buffer(module, buffer, 0, 0, GIR_WHOLE_SIZE);
 }
 
 static GirValueId
 clear(GirModule *module, GirValueId image) {
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
 
-    return gir_clear(module, image, &black);
+    return gir_ssa_clear(module, image, &black);
 }
 
-// Returns the id of the begin, `result` takes the value the pass gives back.
+// returns the id of the begin, `result` takes the value the pass gives back
 static GirValueId
 compute_pass(
     GirModule *module, const GirResourceAccess *attachments, u32 attachments_len,
     GirDomainFlag domain, GirValueId *result
 ) {
-    gir_begin_compute(module, attachments, attachments_len);
+    gir_ssa_begin_compute(module, attachments, attachments_len);
     const GirValueId begin = module->pass.begin;
     gir_with_domain(module, domain);
     gir_bind_compute_pipeline(module, 0);
     gir_dispatch(module, 1, 1, 1);
     GirValueId results[2];
-    gir_end_compute(module, results);
+    gir_ssa_end_compute(module, results);
     if (result) {
         *result = results[0];
     }
@@ -93,7 +94,7 @@ pass_on(
 
 static GirProgram *
 compile(GirModule *module, usize roots_len, const GirValueId *roots) {
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, roots_len, roots);
+    GirProgram *program = gir_module_compile_roots(module, GIR_NULLPTR, roots_len, roots);
     CHECK(program != GIR_NULLPTR);
 
     return program;

@@ -1,6 +1,7 @@
 #include "compiler/gir_program.h"
 #include "ir/gir_access.h"
 #include "ir/gir_module.h"
+#include "ir/gir_ssa.h"
 
 #include "test.h"
 #include "test_view.h"
@@ -27,31 +28,31 @@ static GirValueId
 transient_image(GirModule *module) {
     const GirImageInfo info = image_info(1, 1, FORMAT);
 
-    return gir_transient_image(module, &info);
+    return gir_ssa_transient_image(module, &info);
 }
 
 static GirValueId
 transient_buffer(GirModule *module) {
-    return gir_transient_buffer(module, &(GirBufferInfo){.size = 256});
+    return gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 256});
 }
 
 static GirValueId
 imported_buffer(GirModule *module, GirAccess access) {
     const GirBuffer buffer = {.external = {.handle = 1}, .size = 256};
 
-    return gir_import_buffer(module, &buffer, access);
+    return gir_ssa_import_buffer(module, &buffer, access);
 }
 
 static GirValueId
 clear(GirModule *module, GirValueId image) {
     const GirClearValue black = {.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}};
 
-    return gir_clear(module, image, &black);
+    return gir_ssa_clear(module, image, &black);
 }
 
 static GirProgram *
 compile_all(GirModule *module, usize roots_len, const GirValueId *roots) {
-    GirProgram *program = gir_module_compile(module, GIR_NULLPTR, roots_len, roots);
+    GirProgram *program = gir_module_compile_roots(module, GIR_NULLPTR, roots_len, roots);
     CHECK(program != GIR_NULLPTR);
 
     return program;
@@ -102,7 +103,7 @@ struct Barriers {
     usize len;
 };
 
-// Pass GIR_INVALID_VALUE to list every barrier, and a resource to list the ones for its root.
+// every barrier for GIR_INVALID_VALUE, else only those of the resource's root
 static Barriers
 barriers_of(const GirModule *module, const GirProgram *program, GirValueId resource) {
     const GirProgramView view = view_of(module, program);
@@ -168,10 +169,10 @@ static GirValueId
 draw_into(GirModule *module, GirValueId target) {
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, &end);
+    gir_ssa_end_rendering(module, &end);
 
     return end;
 }
@@ -180,11 +181,11 @@ static GirValueId
 write_pass(GirModule *module, GirValueId target, GirValueId *begin) {
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
     GirValueId results[1];
-    gir_begin_compute(module, attachments, 1);
+    gir_ssa_begin_compute(module, attachments, 1);
     *begin = module->pass.begin;
     gir_bind_compute_pipeline(module, 0);
     gir_dispatch(module, 1, 1, 1);
-    gir_end_compute(module, results);
+    gir_ssa_end_compute(module, results);
 
     return results[0];
 }
@@ -196,11 +197,11 @@ chain_pass(GirModule *module, GirValueId source, GirValueId target, GirValueId *
         {target, GIR_ACCESS_COMPUTE_WRITE},
     };
     GirValueId results[2];
-    gir_begin_compute(module, attachments, 2);
+    gir_ssa_begin_compute(module, attachments, 2);
     *begin = module->pass.begin;
     gir_bind_compute_pipeline(module, 0);
     gir_dispatch(module, 1, 1, 1);
-    gir_end_compute(module, results);
+    gir_ssa_end_compute(module, results);
 
     return results[1];
 }
@@ -231,10 +232,10 @@ test_clears_gather_their_barriers(void) {
         {cleared[2], GIR_ACCESS_FRAGMENT_SAMPLED},
     };
     GirValueId results[4];
-    gir_begin_rendering(module, attachments, 4);
+    gir_ssa_begin_rendering(module, attachments, 4);
     gir_bind_graphics_pipeline(module, 0);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, results);
+    gir_ssa_end_rendering(module, results);
 
     GirProgram *program = compile(module, results[0]);
     if (program) {
@@ -274,10 +275,10 @@ test_barrier_does_not_climb_above_a_pass(void) {
         {drawn, GIR_ACCESS_COLOR_RW},
     };
     GirValueId results[2];
-    gir_begin_rendering(module, attachments, 2);
+    gir_ssa_begin_rendering(module, attachments, 2);
     gir_bind_graphics_pipeline(module, 0);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, results);
+    gir_ssa_end_rendering(module, results);
 
     GirProgram *program = compile(module, results[1]);
     if (program) {
@@ -301,14 +302,14 @@ test_buffer_barrier_does_not_climb_above_its_own_use(void) {
     const GirValueId staging = imported_buffer(module, GIR_ACCESS_HOST_WRITE);
     const GirValueId vertices = transient_buffer(module);
     const GirValueId target = transient_image(module);
-    const GirValueId copied = gir_copy_buffer(module, staging, vertices, GIR_NULLPTR);
+    const GirValueId copied = gir_ssa_copy_buffer(module, staging, vertices, GIR_NULLPTR);
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_bind_vertex_buffer(module, 0, copied, 0);
+    gir_ssa_bind_vertex_buffer(module, 0, copied, 0);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, &end);
+    gir_ssa_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
     if (program) {
@@ -337,14 +338,14 @@ test_unrelated_buffer_barriers_fold_into_one_memory_barrier(void) {
     const GirValueId staging = imported_buffer(module, GIR_ACCESS_HOST_WRITE);
     const GirValueId vertices = imported_buffer(module, GIR_ACCESS_HOST_WRITE);
     const GirValueId target = transient_image(module);
-    const GirValueId copied = gir_copy_buffer_to_image(module, staging, target);
+    const GirValueId copied = gir_ssa_copy_buffer_to_image(module, staging, target);
     const GirResourceAccess attachments[] = {{copied, GIR_ACCESS_COLOR_RW}};
     GirValueId end;
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_bind_vertex_buffer(module, 0, vertices, 0);
+    gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, &end);
+    gir_ssa_end_rendering(module, &end);
 
     GirProgram *program = compile(module, end);
     if (program) {
@@ -380,12 +381,12 @@ test_barriers_sharing_a_source_merge_their_destinations(void) {
             imported_buffer(module, is_mixed ? GIR_ACCESS_COPY_WRITE : GIR_ACCESS_HOST_WRITE);
         const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_RW}};
         GirValueId end;
-        gir_begin_rendering(module, attachments, 1);
+        gir_ssa_begin_rendering(module, attachments, 1);
         gir_bind_graphics_pipeline(module, 0);
-        gir_bind_vertex_buffer(module, 0, vertices, 0);
-        gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U32, 0);
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U32, 0);
         gir_draw_indexed(module, 3, 1);
-        gir_end_rendering(module, &end);
+        gir_ssa_end_rendering(module, &end);
 
         GirProgram *program = compile(module, end);
         if (program) {
@@ -416,10 +417,10 @@ test_a_pass_between_barriers_keeps_them_separate(void) {
         {second, GIR_ACCESS_COMPUTE_WRITE},
     };
     GirValueId written[2];
-    gir_begin_compute(module, both, 2);
+    gir_ssa_begin_compute(module, both, 2);
     gir_bind_compute_pipeline(module, 0);
     gir_dispatch(module, 1, 1, 1);
-    gir_end_compute(module, written);
+    gir_ssa_end_compute(module, written);
 
     GirValueId rewritten_begin;
     const GirValueId rewritten = write_pass(module, written[0], &rewritten_begin);
@@ -428,10 +429,10 @@ test_a_pass_between_barriers_keeps_them_separate(void) {
         {rewritten, GIR_ACCESS_COMPUTE_READ},
     };
     GirValueId end[2];
-    gir_begin_compute(module, reads, 2);
+    gir_ssa_begin_compute(module, reads, 2);
     gir_bind_compute_pipeline(module, 0);
     gir_dispatch(module, 1, 1, 1);
-    gir_end_compute(module, end);
+    gir_ssa_end_compute(module, end);
 
     GirProgram *program = compile(module, end[0]);
     if (program) {
@@ -496,18 +497,18 @@ test_folded_depth_clear_still_waits_on_the_previous_writer(void) {
         .level_count = 1,
         .layer_count = 1,
     };
-    const GirValueId depth = gir_import_image(module, &image, GIR_ACCESS_DEPTH_STENCIL_RW);
+    const GirValueId depth = gir_ssa_import_image(module, &image, GIR_ACCESS_DEPTH_STENCIL_RW);
     const GirClearValue far = {.depth_stencil = {.depth = 1.0f}};
-    const GirValueId cleared = gir_clear(module, depth, &far);
+    const GirValueId cleared = gir_ssa_clear(module, depth, &far);
     const GirResourceAccess attachments[] = {
         {color, GIR_ACCESS_COLOR_RW},
         {cleared, GIR_ACCESS_DEPTH_STENCIL_RW},
     };
     GirValueId results[2];
-    gir_begin_rendering(module, attachments, 2);
+    gir_ssa_begin_rendering(module, attachments, 2);
     gir_bind_graphics_pipeline(module, 0);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, results);
+    gir_ssa_end_rendering(module, results);
 
     GirProgram *program = compile(module, results[0]);
     if (program) {
@@ -527,13 +528,40 @@ test_folded_depth_clear_still_waits_on_the_previous_writer(void) {
     gir_module_free(module);
 }
 
+// a load op clears just the mip a view renders to, unless the view reads the image as another format
+static void
+test_a_clear_of_one_mip_folds_unless_reformatted(void) {
+    for (u32 is_reformatted = 0; is_reformatted <= 1; is_reformatted++) {
+        GirModule *module = gir_module_new();
+        const GirImageInfo info = image_info(3, 1, FORMAT);
+        const GirValueId target = gir_ssa_transient_image(module, &info);
+        const GirSubresource range = gir_subresource_mip(1);
+        const GirFormat format = is_reformatted ? GIR_FORMAT_RGBA8_UNORM : GIR_FORMAT_UNDEFINED;
+        const GirValueId mip =
+            gir_ssa_view(module, target, &range, format, GIR_IMAGE_VIEW_TYPE_AUTO);
+        const GirValueId end = draw_into(module, clear(module, mip));
+
+        GirProgram *program = compile(module, end);
+        if (program) {
+            CHECK(count_kind(module, program, GIR_IR_CLEAR) == (is_reformatted ? 1u : 0u));
+            const GirBeginRendering *begin =
+                &program_get(module, program, first_of(module, program, GIR_IR_BEGIN_RENDERING))
+                     ->begin_rendering;
+            CHECK(begin->clears_len == (is_reformatted ? 0u : 1u));
+            gir_program_free(program);
+        }
+
+        gir_module_free(module);
+    }
+}
+
 static void
 test_clear_read_by_a_non_rendering_user_stays_a_transfer_command(void) {
     GirModule *module = gir_module_new();
     const GirValueId target = transient_image(module);
     const GirValueId sink = transient_image(module);
     const GirValueId cleared = clear(module, target);
-    const GirValueId copied = gir_copy_image(module, cleared, sink);
+    const GirValueId copied = gir_ssa_copy_image(module, cleared, sink);
     const GirValueId drawn = draw_into(module, cleared);
     const GirValueId roots[] = {copied, drawn};
 
@@ -576,17 +604,17 @@ test_clears_covering_more_than_the_pass_keep_their_transfer(void) {
             scenario == COVERAGE_LAYERS ? 4 : 1,
             format
         );
-        const GirValueId target = gir_transient_image(module, &info);
+        const GirValueId target = gir_ssa_transient_image(module, &info);
         const GirValueId cleared =
             scenario == COVERAGE_STENCIL
-                ? gir_clear(module, target, &(GirClearValue){.depth_stencil = {.depth = 1.0f}})
+                ? gir_ssa_clear(module, target, &(GirClearValue){.depth_stencil = {.depth = 1.0f}})
                 : clear(module, target);
         const GirAccess access =
             scenario == COVERAGE_STENCIL ? GIR_ACCESS_DEPTH_STENCIL_RW : GIR_ACCESS_COLOR_RW;
         const GirResourceAccess attachments[] = {{cleared, access}};
         const GirExtent2D half = {32, 16};
         const GirExtent2D full = {64, 32};
-        gir_begin_rendering_area(
+        gir_ssa_begin_rendering_area(
             module,
             attachments,
             1,
@@ -597,7 +625,7 @@ test_clears_covering_more_than_the_pass_keep_their_transfer(void) {
         gir_bind_graphics_pipeline(module, 0);
         gir_draw(module, 3, 1);
         GirValueId end;
-        gir_end_rendering(module, &end);
+        gir_ssa_end_rendering(module, &end);
 
         GirProgram *program = compile(module, end);
         if (program) {
@@ -688,7 +716,7 @@ test_ownership_transfer_barrier_does_not_move(void) {
     const GirValueId first = transient_buffer(module);
     const GirValueId second = transient_buffer(module);
     const GirValueId third = transient_buffer(module);
-    const GirValueId filled = gir_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
+    const GirValueId filled = gir_ssa_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
     const GirValueId held = emit_buffer_barrier(
         module,
         second,
@@ -696,7 +724,7 @@ test_ownership_transfer_barrier_does_not_move(void) {
         GIR_ACCESS_COPY_READ,
         GIR_DOMAIN_GRAPHICS
     );
-    const GirValueId refilled = gir_fill_buffer(module, second, 0, 0, GIR_WHOLE_SIZE);
+    const GirValueId refilled = gir_ssa_fill_buffer(module, second, 0, 0, GIR_WHOLE_SIZE);
     const GirValueId transfer = emit_buffer_barrier(
         module,
         third,
@@ -723,7 +751,7 @@ test_barrier_climbs_to_join_a_run_of_its_own_domain_only(void) {
         const GirValueId first = transient_buffer(module);
         const GirValueId second = transient_buffer(module);
         const GirValueId third = transient_buffer(module);
-        const GirValueId start = gir_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
+        const GirValueId start = gir_ssa_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
         const GirValueId run = emit_buffer_barrier(
             module,
             second,
@@ -731,7 +759,7 @@ test_barrier_climbs_to_join_a_run_of_its_own_domain_only(void) {
             GIR_ACCESS_COPY_READ,
             GIR_DOMAIN_GRAPHICS
         );
-        const GirValueId use = gir_fill_buffer(module, second, 0, 0, GIR_WHOLE_SIZE);
+        const GirValueId use = gir_ssa_fill_buffer(module, second, 0, 0, GIR_WHOLE_SIZE);
         const GirValueId late = emit_buffer_barrier(
             module,
             third,
@@ -765,7 +793,7 @@ test_barrier_does_not_join_a_run_holding_an_ownership_transfer(void) {
         GIR_DOMAIN_GRAPHICS
     );
     module->instructions.data[transfer].barrier.dst_owner = GIR_DOMAIN_GRAPHICS;
-    const GirValueId use = gir_fill_buffer(module, second, 0, 0, GIR_WHOLE_SIZE);
+    const GirValueId use = gir_ssa_fill_buffer(module, second, 0, 0, GIR_WHOLE_SIZE);
     const GirValueId late = emit_buffer_barrier(
         module,
         third,
@@ -873,7 +901,7 @@ test_fold_run_is_closed_by_a_command(void) {
         GIR_ACCESS_COPY_READ,
         GIR_DOMAIN_GRAPHICS
     );
-    const GirValueId between = gir_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
+    const GirValueId between = gir_ssa_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
     const GirValueId y = emit_buffer_barrier(
         module,
         second,
@@ -906,7 +934,7 @@ test_fold_leaves_a_single_barrier_and_barriers_that_cannot_fold(void) {
         GIR_ACCESS_COPY_READ,
         GIR_DOMAIN_GRAPHICS
     );
-    const GirValueId use = gir_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
+    const GirValueId use = gir_ssa_fill_buffer(module, first, 0, 0, GIR_WHOLE_SIZE);
     const GirValueId discarded = emit_buffer_barrier(
         module,
         second,
@@ -1225,20 +1253,20 @@ test_a_write_stays_behind_the_pass_that_read_the_image(void) {
         const GirValueId image = write_pass(module, transient_image(module), &init);
         const GirResourceAccess reads[] = {{image, GIR_ACCESS_COMPUTE_SAMPLED}};
         GirValueId read[1];
-        gir_begin_compute(module, reads, 1);
+        gir_ssa_begin_compute(module, reads, 1);
         read_begin = module->pass.begin;
         gir_bind_compute_pipeline(module, 0);
         gir_dispatch(module, 1, 1, 1);
-        gir_end_compute(module, read);
+        gir_ssa_end_compute(module, read);
         const GirValueId unrelated = write_pass(module, transient_image(module), &other);
         GirValueId written;
         if (is_color) {
             const GirResourceAccess writes[] = {{read[0], GIR_ACCESS_COLOR_WRITE}};
-            gir_begin_rendering(module, writes, 1);
+            gir_ssa_begin_rendering(module, writes, 1);
             write_begin = module->pass.begin;
             gir_bind_graphics_pipeline(module, 0);
             gir_draw(module, 3, 1);
-            gir_end_rendering(module, &written);
+            gir_ssa_end_rendering(module, &written);
         } else {
             written = write_pass(module, read[0], &write_begin);
         }
@@ -1269,11 +1297,11 @@ test_buffer_and_image_barriers_of_one_batch_share_a_run(void) {
         {transient_image(module), GIR_ACCESS_COMPUTE_WRITE},
     };
     GirValueId results[2];
-    gir_begin_compute(module, attachments, 2);
+    gir_ssa_begin_compute(module, attachments, 2);
     b2 = module->pass.begin;
     gir_bind_compute_pipeline(module, 0);
     gir_dispatch(module, 1, 1, 1);
-    gir_end_compute(module, results);
+    gir_ssa_end_compute(module, results);
 
     const GirValueId roots[] = {a_end, results[1]};
     GirProgram *program = compile_all(module, 2, roots);
@@ -1317,10 +1345,10 @@ test_host_callback_passes_keep_their_relative_order(void) {
             {target, GIR_ACCESS_COMPUTE_WRITE},
         };
         const GIR_BOOL is_first = i == 0 || i == 3;
-        gir_begin_compute(module, is_first ? first : next, is_first ? 1 : 2);
+        gir_ssa_begin_compute(module, is_first ? first : next, is_first ? 1 : 2);
         begins[i] = module->pass.begin;
         gir_record(module, host_callback, GIR_NULLPTR, 0);
-        gir_end_compute(module, results);
+        gir_ssa_end_compute(module, results);
         previous = results[is_first ? 0 : 1];
         if (i == 2) {
             chain_end = previous;
@@ -1352,26 +1380,26 @@ static void
 test_a_per_mip_chain_keeps_its_order(void) {
     GirModule *module = gir_module_new();
     const GirImageInfo info = image_info(4, 1, FORMAT);
-    const GirValueId pyramid = gir_transient_image(module, &info);
+    const GirValueId pyramid = gir_ssa_transient_image(module, &info);
     GirValueId begins[3];
     GirValueId current = pyramid;
     for (u32 level = 1; level < 4; level++) {
         const GirResourceAccess attachments[] = {
-            {gir_mip(module, current, level - 1), GIR_ACCESS_COMPUTE_SAMPLED},
-            {gir_mip(module, current, level), GIR_ACCESS_COMPUTE_WRITE},
+            {gir_ssa_mip(module, current, level - 1), GIR_ACCESS_COMPUTE_SAMPLED},
+            {gir_ssa_mip(module, current, level), GIR_ACCESS_COMPUTE_WRITE},
         };
         GirValueId results[2];
-        gir_begin_compute(module, attachments, 2);
+        gir_ssa_begin_compute(module, attachments, 2);
         begins[level - 1] = module->pass.begin;
         gir_bind_compute_pipeline(module, 0);
         gir_dispatch(module, 1, 1, 1);
-        gir_end_compute(module, results);
+        gir_ssa_end_compute(module, results);
         current = results[1];
     }
 
-    const GirValueId exported = gir_export_to(
+    const GirValueId exported = gir_ssa_export_to(
         module,
-        gir_whole(module, current),
+        gir_ssa_whole(module, current),
         GIR_ACCESS_FRAGMENT_SAMPLED,
         GIR_DOMAIN_GRAPHICS
     );
@@ -1406,20 +1434,21 @@ test_barriers_on_an_acquired_image_follow_the_acquire(void) {
         .level_count = 1,
         .layer_count = 1,
     };
-    const GirValueId panel = gir_import_image(module, &panel_image, GIR_ACCESS_FRAGMENT_SAMPLED);
+    const GirValueId panel =
+        gir_ssa_import_image(module, &panel_image, GIR_ACCESS_FRAGMENT_SAMPLED);
     const GirValueId image =
-        gir_acquire_next_image(module, &swapchain, FORMAT, GIR_SAMPLES_1, &extent);
+        gir_ssa_acquire_next_image(module, &swapchain, FORMAT, GIR_SAMPLES_1, &extent);
     const GirResourceAccess attachments[] = {
         {image, GIR_ACCESS_COLOR_RW},
         {panel, GIR_ACCESS_FRAGMENT_SAMPLED},
     };
     GirValueId results[2];
-    gir_begin_rendering(module, attachments, 2);
+    gir_ssa_begin_rendering(module, attachments, 2);
     gir_bind_graphics_pipeline(module, 0);
     gir_draw(module, 3, 1);
-    gir_end_rendering(module, results);
+    gir_ssa_end_rendering(module, results);
 
-    GirProgram *program = compile(module, gir_present(module, results[0]));
+    GirProgram *program = compile(module, gir_ssa_present(module, results[0]));
     if (program) {
         const usize defined_at = position_of(program, image);
         const Barriers on_image = barriers_of(module, program, image);
@@ -1451,16 +1480,16 @@ build_module(GirModule *module) {
 
     const GirResourceAccess attachments[] = {{cleared, GIR_ACCESS_COLOR_RW}};
     GirValueId drawn;
-    gir_begin_rendering(module, attachments, 1);
+    gir_ssa_begin_rendering(module, attachments, 1);
     gir_bind_graphics_pipeline(module, 0);
-    gir_bind_vertex_buffer(module, 0, vertices, 0);
-    gir_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U32, 0);
+    gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
+    gir_ssa_bind_index_buffer(module, indices, GIR_INDEX_TYPE_U32, 0);
     gir_draw_indexed(module, 3, 1);
-    gir_end_rendering(module, &drawn);
+    gir_ssa_end_rendering(module, &drawn);
 
     const GirValueId redrawn = draw_into(module, drawn);
 
-    return (Built){.redrawn = redrawn, .copied = gir_copy_image(module, cleared, sink)};
+    return (Built){.redrawn = redrawn, .copied = gir_ssa_copy_image(module, cleared, sink)};
 }
 
 // view resolves the values a and b refer to, which the caller has found equal in both
@@ -1705,6 +1734,7 @@ main(void) {
     test_barriers_sharing_a_source_merge_their_destinations();
     test_a_pass_between_barriers_keeps_them_separate();
     test_folded_color_clear_becomes_a_load_op();
+    test_a_clear_of_one_mip_folds_unless_reformatted();
     test_folded_depth_clear_still_waits_on_the_previous_writer();
     test_clear_read_by_a_non_rendering_user_stays_a_transfer_command();
     test_clears_covering_more_than_the_pass_keep_their_transfer();

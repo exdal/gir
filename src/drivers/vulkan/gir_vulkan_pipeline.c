@@ -649,8 +649,7 @@ gir_vulkan_put_stencil_face(Arena *arena, GirVulkanBytes *bytes, const GirStenci
     gir_vulkan_put(arena, bytes, values, sizeof(values));
 }
 
-// What a graphics VkPipeline is made from. Depth bias set when the pipeline is bound is left out,
-// so its values share one VkPipeline.
+// what a graphics VkPipeline is made from, minus depth bias set at bind
 static void
 gir_vulkan_put_graphics_state(
     Arena *arena, GirVulkanBytes *bytes, const GirGraphicsPipelineState *state
@@ -832,7 +831,7 @@ gir_vulkan_stage_infos(
     return stages;
 }
 
-// Scratch stays in the frame's arena, which is cleared when the frame is begun again.
+// scratch stays in the frame's arena, cleared when the frame begins again
 static GirResult
 gir_vulkan_compute_variant(
     GirDriverFrame *frame, GirVulkanPipeline *pipeline, const GirSpecEntry *specialization,
@@ -922,7 +921,6 @@ gir_vulkan_group_infos(Arena *arena, const GirVulkanPipeline *pipeline) {
     return infos;
 }
 
-// Makes the shader binding table of a ray tracing pipeline. A region without groups stays zero.
 static GirResult
 gir_vulkan_build_table(
     GirDriverFrame *frame, const GirVulkanPipeline *pipeline, VkPipeline made,
@@ -1005,7 +1003,7 @@ gir_vulkan_build_table(
     return GIR_SUCCESS;
 }
 
-// Scratch stays in the frame's arena, which is cleared when the frame is begun again.
+// scratch stays in the frame's arena, cleared when the frame begins again
 static GirResult
 gir_vulkan_ray_tracing_variant(
     GirDriverFrame *frame, GirVulkanPipeline *pipeline, const GirSpecEntry *specialization,
@@ -1113,7 +1111,7 @@ gir_vulkan_vertex_input(Arena *arena, GirVulkanContext *context, const GirVulkan
     };
 }
 
-// Static viewports and scissors, a dynamic part is left null.
+// static viewports and scissors, null when dynamic
 static VkPipelineViewportStateCreateInfo
 gir_vulkan_viewport_state(Arena *arena, const GirGraphicsPipelineState *state) {
     VkViewport *viewports = GIR_NULLPTR;
@@ -1307,8 +1305,7 @@ gir_vulkan_graphics_variant(
     return GIR_SUCCESS;
 }
 
-// the core binds descriptors only for a pass that writes some, so the user's set goes with the
-// pipeline
+// the core binds descriptors only when a pass writes some, so the set goes with the pipeline
 static void
 gir_vulkan_bind_bindless(
     GirVulkanContext *context, VkCommandBuffer buffer, const GirVulkanPipeline *pipeline

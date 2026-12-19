@@ -25,6 +25,7 @@ add_library(gir STATIC
     src/base/gir_map.c
     src/base/gir_virtual_block.c
     src/ir/gir_access.c
+    src/ir/gir_frontend.c
     src/ir/gir_geom.c
     src/ir/gir_ir.c
     src/ir/gir_module.c
@@ -59,7 +60,7 @@ target_link_libraries(gir_vulkan PUBLIC gir)
 target_compile_options(gir_vulkan PRIVATE ${GIR_WARNINGS})
 
 enable_testing()
-foreach(name test_foundation test_module test_ir test_access test_pass test_opt test_execute test_sync test_schedule test_multiqueue test_virtual_block test_plan test_context)
+foreach(name test_foundation test_module test_ir test_access test_pass test_opt test_execute test_sync test_schedule test_multiqueue test_virtual_block test_plan test_context test_frontend)
     add_executable(${name} tests/${name}.c)
     target_include_directories(${name} PRIVATE src)
     target_link_libraries(${name} PRIVATE gir)
@@ -96,6 +97,7 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
     add_executable(test_vulkan tests/test_vulkan.c)
     add_dependencies(test_vulkan test_vulkan_shaders)
     target_compile_definitions(test_vulkan PRIVATE _CRT_SECURE_NO_WARNINGS GIR_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
+    target_include_directories(test_vulkan PRIVATE src)
     target_link_libraries(test_vulkan PRIVATE gir_vulkan gir Vulkan::Vulkan)
     target_compile_options(test_vulkan PRIVATE ${GIR_WARNINGS})
     add_test(NAME test_vulkan COMMAND test_vulkan)

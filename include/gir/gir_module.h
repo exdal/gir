@@ -17,6 +17,9 @@ typedef struct GirProgram GirProgram;
 #define GIR_DRAW_INDEXED_INDIRECT_STRIDE    20
 #define GIR_DRAW_MESH_TASKS_INDIRECT_STRIDE 12
 
+// recording order orders accesses: a read before a write sees the old contents
+// an error inside a pass drops the pass, outside one only the call
+
 typedef struct GirResourceAccess GirResourceAccess;
 struct GirResourceAccess {
     GirValueId resource;
@@ -27,11 +30,14 @@ GirModule *gir_module_new(void);
 void gir_module_free(GirModule *module);
 
 GirValueId gir_transient_buffer(GirModule *module, const GirBufferInfo *info);
-GirValueId gir_import_buffer(GirModule *module, const GirBuffer *buffer, GirAccess access);
 GirValueId gir_transient_image(GirModule *module, const GirImageInfo *info);
+// a repeated import returns the same handle, and one that disagrees is an error
+GirValueId gir_import_buffer(GirModule *module, const GirBuffer *buffer, GirAccess access);
 GirValueId gir_import_image(GirModule *module, const GirImage *image, GirAccess access);
-GirValueId gir_set_name(GirModule *module, GirValueId id, const char *name);
+void gir_set_name(GirModule *module, GirValueId resource, const char *name);
 
+// a view handle names part of an image and may be used wherever the image may
+// a view of a buffer is an error
 GirValueId gir_view(
     GirModule *module, GirValueId image, const GirSubresource *range, GirFormat format,
     GirImageViewType view_type
@@ -41,67 +47,66 @@ GirValueId gir_subrange(
     GirModule *module, GirValueId image, u32 base_mip, u32 mip_count, u32 base_layer,
     u32 layer_count
 );
-GirValueId gir_whole(GirModule *module, GirValueId image);
-// Fills mips [base_level + 1, base_level + level_count) by blitting each from the one above and
-// returns the whole image.
-GirValueId gir_generate_mips(GirModule *module, GirValueId image, u32 base_level, u32 level_count);
+// fills mips [base_level + 1, base_level + level_count) by blitting each from the one above
+// fewer than 2 levels is a no-op, and levels past the image are an error
+void gir_generate_mips(GirModule *module, GirValueId image, u32 base_level, u32 level_count);
 
 GirValueId gir_acquire_next_image(
     GirModule *module, const GirExternalSwapchain *swapchain, GirFormat format, GirSamples samples,
     const GirExtent2D *extent
 );
-GirValueId
+// nothing may use the resource after
+void
 gir_export_to(GirModule *module, GirValueId resource, GirAccess access, GirDomainFlag dst_domain);
-GirValueId gir_present(GirModule *module, GirValueId attachment);
-GirValueId gir_keep(GirModule *module, GirValueId value);
+void gir_present(GirModule *module, GirValueId image);
+// keeps the work behind the final contents though nothing after the frame sees them
+void gir_keep(GirModule *module, GirValueId resource);
 
-GirValueId gir_clear(GirModule *module, GirValueId attachment, const GirClearValue *color);
-GirValueId gir_blit(GirModule *module, GirValueId src, GirValueId dst, GirFilter filter);
-GirValueId gir_copy_buffer_to_image(GirModule *module, GirValueId buffer, GirValueId image);
-GirValueId gir_copy_buffer_to_image_region(
+void gir_clear(GirModule *module, GirValueId image, const GirClearValue *color);
+void gir_blit(GirModule *module, GirValueId src, GirValueId dst, GirFilter filter);
+void gir_copy_buffer_to_image(GirModule *module, GirValueId buffer, GirValueId image);
+void gir_copy_buffer_to_image_region(
     GirModule *module, GirValueId buffer, GirValueId image, const GirBufferImageCopy *region
 );
-GirValueId gir_copy_image_to_buffer(GirModule *module, GirValueId image, GirValueId buffer);
-GirValueId gir_copy_image_to_buffer_region(
+void gir_copy_image_to_buffer(GirModule *module, GirValueId image, GirValueId buffer);
+void gir_copy_image_to_buffer_region(
     GirModule *module, GirValueId image, GirValueId buffer, const GirBufferImageCopy *region
 );
-// A null region is {0, 0, GIR_WHOLE_SIZE}.
-GirValueId
+// a null region is {0, 0, GIR_WHOLE_SIZE}
+void
 gir_copy_buffer(GirModule *module, GirValueId src, GirValueId dst, const GirBufferCopy *region);
-// Pass GIR_WHOLE_SIZE as size to fill from offset to the end of the buffer.
-GirValueId gir_fill_buffer(GirModule *module, GirValueId buffer, u32 data, u64 offset, u64 size);
-GirValueId gir_update_buffer(
+// GIR_WHOLE_SIZE as size fills from offset to the end of the buffer
+void gir_fill_buffer(GirModule *module, GirValueId buffer, u32 data, u64 offset, u64 size);
+void gir_update_buffer(
     GirModule *module, GirValueId buffer, usize data_len, const void *data, u64 offset
 );
-GirValueId gir_copy_image(GirModule *module, GirValueId src, GirValueId dst);
-GirValueId
+void gir_copy_image(GirModule *module, GirValueId src, GirValueId dst);
+void
 gir_copy_image_region(GirModule *module, GirValueId src, GirValueId dst, const GirImageCopy *region);
-GirValueId gir_resolve(GirModule *module, GirValueId src, GirValueId dst);
-GirValueId
+void gir_resolve(GirModule *module, GirValueId src, GirValueId dst);
+void
 gir_resolve_region(GirModule *module, GirValueId src, GirValueId dst, const GirImageCopy *region);
 
 GirValueId gir_transient_query_pool(GirModule *module, GirQueryType type, u32 count);
+// imports of one external pool return the same handle, as for gir_import_buffer
 GirValueId gir_import_query_pool(GirModule *module, const GirQueryPool *pool);
-// builds points at builds_len build descriptions of the driver's own. They are read when the
-// program executes, so they must stay valid until it has. results has room for one value per
-// resource, in order.
+// builds are read at execute, so they must stay valid until then
 void gir_build_acceleration_structures(
     GirModule *module, const void *builds, u32 builds_len,
     const GirAccelerationStructureAddress *addresses, u32 addresses_len,
-    const GirResourceAccess *resources, u32 resources_len, GirValueId *results
+    const GirResourceAccess *resources, u32 resources_len
 );
-GirValueId gir_write_acceleration_structure_properties(
+void gir_write_acceleration_structure_properties(
     GirModule *module, GirValueId source, const GirExternalAccelerationStructure *structure,
     GirValueId queries, u32 first_query
 );
-GirValueId gir_copy_acceleration_structure(
+void gir_copy_acceleration_structure(
     GirModule *module, GirValueId src, GirValueId dst,
     const GirExternalAccelerationStructure *source,
     const GirExternalAccelerationStructure *destination, GirAccelerationStructureCopyMode mode
 );
 
-// Passes take every resource they touch with how, and give back a fresh value of each. A module
-// has at most one pass open, the builders below record into it.
+// at most one pass is open, the builders below record into it
 void
 gir_begin_rendering(GirModule *module, const GirResourceAccess *attachments, u32 attachments_len);
 void gir_begin_rendering_area(
@@ -110,9 +115,8 @@ void gir_begin_rendering_area(
 );
 void
 gir_begin_compute(GirModule *module, const GirResourceAccess *attachments, u32 attachments_len);
-// results has room for one value per declared attachment, in declaration order.
-void gir_end_rendering(GirModule *module, GirValueId *results);
-void gir_end_compute(GirModule *module, GirValueId *results);
+void gir_end_rendering(GirModule *module);
+void gir_end_compute(GirModule *module);
 
 void gir_with_name(GirModule *module, const char *name);
 void gir_with_domain(GirModule *module, GirDomainFlag domain);
@@ -157,11 +161,11 @@ void gir_set_primitive_topology(GirModule *module, GirPrimitiveTopology topology
 void gir_set_patch_control_points(GirModule *module, u32 count);
 void gir_set_depth(GirModule *module, const GirDepthState *depth);
 void gir_set_stencil(GirModule *module, const GirStencilState *stencil);
-// A zero line width is 1.
+// a zero line width is 1
 void gir_set_rasterization(GirModule *module, const GirRasterizationState *rasterization);
 void gir_set_dynamic_state(GirModule *module, GirDynamicState dynamic);
 void gir_set_viewport(GirModule *module, u32 index, const GirViewport *viewport);
-// The viewport covers depth 0 to 1.
+// the viewport covers depth 0 to 1
 void gir_set_viewport_rect(GirModule *module, u32 index, const GirRect2DSpec *rect);
 void gir_set_scissor(GirModule *module, u32 index, const GirRect2DSpec *rect);
 void gir_set_color_blend(GirModule *module, u32 index, const GirColorBlendState *blend);
@@ -199,8 +203,7 @@ void gir_draw_mesh_tasks_indirect_count(
     GirModule *module, GirValueId buffer, u64 offset, GirValueId count_buffer, u64 count_offset,
     u32 max_draw_count, u32 stride
 );
-// Records a callback into the open pass. user_size bytes at user are copied into the module and fn
-// is given the copy, so they need not outlive the call. A zero user_size hands user to fn as it is.
+// copies user_size bytes at user, or passes user as is when user_size is 0
 void gir_record(GirModule *module, GirCallbackFn fn, const void *user, usize user_size);
 
 void gir_dispatch(GirModule *module, u32 groups_x, u32 groups_y, u32 groups_z);
@@ -212,18 +215,9 @@ void gir_dispatch_invocations_per_element(
 void gir_dispatch_indirect(GirModule *module, GirValueId buffer, u64 offset);
 void gir_trace_rays(GirModule *module, u32 width, u32 height, u32 depth);
 
-// Returns GIR_NULLPTR for invalid or cyclic value dependencies, or descriptors that do not fit the
-// pipelines they are consumed by. A GIR_NULLPTR pipelines checks nothing against a reflection, so
-// it only suits modules that write no descriptors.
-// Compiling leaves the module unchanged, and the program keeps nothing of it: it holds no payload
-// and no pointer into the module, which may be freed right after. The program runs on any module
-// whose shape equals this one's (see gir_execute), with that module's payload. What it decided also
-// rests on what pipelines reflected, so a program is only reused against the same reflection. The
-// program keeps pipelines for callbacks to resolve their descriptors, so its user must outlive it.
-GirProgram *gir_module_compile(
-    const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
-    const GirValueId *roots
-);
+// GIR_NULLPTR on cycles or descriptors not fitting the pipelines
+// a program keeps nothing of the module but keeps pipelines, which must outlive it
+GirProgram *gir_module_compile(const GirModule *module, const GirPipelineBindings *pipelines);
 void gir_program_free(GirProgram *program);
 
 GIR_EXTERN_C_END

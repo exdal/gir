@@ -494,23 +494,35 @@ gir_exec_construct_image(GirExec *exec, GirValueId id, const GirConstructImage *
     return GIR_SUCCESS;
 }
 
-static GirResult
-gir_exec_view(GirExec *exec, GirValueId id, const GirView *view) {
+// a view is taken of its root's image, whichever version of it the view was made from
+static GIR_BOOL
+gir_exec_view_of(const GirExec *exec, const GirView *view, GirImageView *result) {
     const GirImageView *root = gir_exec_image(exec, view->root);
     if (!root) {
-        return GIR_ERROR_INVALID_PROGRAM;
+        return false;
     }
 
-    GirImageView result = *root;
-    if (!gir_exec_apply_range(root->range, view->range, &result.range)) {
-        return GIR_ERROR_INVALID_PROGRAM;
+    *result = *root;
+    if (!gir_exec_apply_range(root->range, view->range, &result->range)) {
+        return false;
     }
 
     if (view->format != GIR_FORMAT_UNDEFINED) {
-        result.format = view->format;
+        result->format = view->format;
     }
 
-    result.view_type = gir_exec_view_type(root->view_type, result.range, view->view_type);
+    result->view_type = gir_exec_view_type(root->view_type, result->range, view->view_type);
+
+    return true;
+}
+
+static GirResult
+gir_exec_view(GirExec *exec, GirValueId id, const GirView *view) {
+    GirImageView result;
+    if (!gir_exec_view_of(exec, view, &result)) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
     exec->values[id] = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_IMAGE, .image = result};
 
     return GIR_SUCCESS;
@@ -1635,12 +1647,16 @@ gir_recorder_image(
         return false;
     }
 
+    // a view handle whose own VIEW never ran names that view of its root all the same
+    const GirIR *ir = gir_program_view_get(&exec->view, id);
     const GirImageView *found = gir_exec_image(exec, id);
-    if (!found) {
+    if (found) {
+        *image = *found;
+    } else if (ir->kind != GIR_IR_VIEW || !gir_exec_view_of(exec, &ir->view, image)) {
         return false;
     }
 
-    *image = *found;
+    found = image;
     if (access) {
         *access = GIR_ACCESS_EMPTY;
         for (u32 i = 0; i < exec->callback_images.len; i++) {
@@ -1824,8 +1840,7 @@ gir_recorder_bind_index_buffer(
     exec->driver->cmd_bind_index_buffer(exec->frame, recorder->list, buffer, offset, index_type);
 }
 
-// consecutive transfers in one callback are not ordered against each other by the pass, so each
-// waits for the ones before it
+// transfers in one callback are not ordered by the pass, so each waits for the ones before it
 static GIR_BOOL
 gir_recorder_transfer(GirRecorder *recorder) {
     if (!gir_recorder_is_ok(recorder)) {

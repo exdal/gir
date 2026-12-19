@@ -1,6 +1,4 @@
-// A plan compiled from one recording has to run on any recording of the same shape exactly as a
-// plan compiled from that recording would. The recording driver logs every call with every
-// argument, so equal logs mean equal work.
+// a plan has to run any recording of the same shape as its own would
 
 #include "compiler/gir_program.h"
 #include "compiler/gir_shape.h"
@@ -177,11 +175,8 @@ draw_from_user(void *user, GirRecorder *recorder) {
     gir_recorder_draw(recorder, *draws, 1, 0, 0);
 }
 
-// Records a frame that exercises every kind of payload: an imported mipped image filled through a
-// region copy and sampled, a cleared target the clear folds into, an async compute producer read
-// by the rendering pass, a callback, a per-pixel dispatch, and a blit into a presented swapchain
-// image. Returns the root.
-static GirValueId
+// exercises every kind of payload
+static void
 record_frame(GirModule *module, const Payload *payload, const Structure *structure) {
     const GirImage imported = {
         .external = {.handle = payload->imported_handle, .view = payload->imported_handle + 1},
@@ -199,27 +194,25 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
     const GirValueId texture = gir_import_image(module, &imported, GIR_ACCESS_FRAGMENT_SAMPLED);
     const GirValueId staging =
         gir_transient_buffer(module, &(GirBufferInfo){.size = payload->staging_size});
-    const GirValueId uploaded =
-        gir_update_buffer(module, staging, sizeof(payload->upload), payload->upload, 0);
+    gir_update_buffer(module, staging, sizeof(payload->upload), payload->upload, 0);
     const GirBufferImageCopy region = {
         .image_offset = payload->region_offset,
         .image_extent = payload->region_extent,
         .mip_level = structure->region_mip,
         .layer_count = 1,
     };
-    const GirValueId filled = gir_copy_buffer_to_image_region(module, uploaded, texture, &region);
+    gir_copy_buffer_to_image_region(module, staging, texture, &region);
 
     const GirValueId storage =
         gir_transient_buffer(module, &(GirBufferInfo){.size = payload->storage_size});
     const GirResourceAccess async_attachments[] = {{storage, GIR_ACCESS_COMPUTE_WRITE}};
-    GirValueId produced;
     gir_begin_compute(module, async_attachments, 1);
     gir_with_domain(module, structure->async_domain);
     gir_with_name(module, payload->name);
     gir_bind_compute_pipeline(module, ASYNC_PIPELINE);
     gir_bind_buffer(module, 0, 0, storage);
     gir_dispatch(module, payload->groups[0], payload->groups[1], payload->groups[2]);
-    gir_end_compute(module, &produced);
+    gir_end_compute(module);
 
     const GirImageInfo info = {
         .extent = payload->extent,
@@ -232,11 +225,11 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
         .name = payload->name,
     };
     const GirValueId target = gir_transient_image(module, &info);
-    const GirValueId cleared = gir_clear(module, target, &payload->clear);
+    gir_clear(module, target, &payload->clear);
     const GirResourceAccess attachments[] = {
-        {cleared, GIR_ACCESS_COLOR_RW},
-        {filled, GIR_ACCESS_FRAGMENT_SAMPLED},
-        {produced, GIR_ACCESS_FRAGMENT_READ},
+        {target, GIR_ACCESS_COLOR_RW},
+        {texture, GIR_ACCESS_FRAGMENT_SAMPLED},
+        {storage, GIR_ACCESS_FRAGMENT_READ},
     };
     GirExtent2D area = {payload->extent.width, payload->extent.height};
     if (structure->is_area_partial) {
@@ -244,23 +237,21 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
     }
 
     const GirExternalSampler sampler = {.handle = structure->is_sampler_null ? 0 : payload->sampler};
-    GirValueId rendered[3];
     gir_begin_rendering_area(module, attachments, 3, &area, 1, 0);
     gir_with_name(module, payload->name);
     gir_bind_graphics_pipeline(module, GRAPHICS_PIPELINE);
     gir_push_constant_bytes(module, 0, sizeof(payload->push), payload->push);
-    gir_bind_texture(module, 0, 0, filled, &sampler);
-    gir_bind_buffer(module, 0, 1, produced);
+    gir_bind_texture(module, 0, 0, texture, &sampler);
+    gir_bind_buffer(module, 0, 1, storage);
     gir_draw(module, payload->vertex_count, payload->instance_count);
     gir_record(module, draw_from_user, &payload->callback_draws, sizeof(payload->callback_draws));
-    gir_end_rendering(module, rendered);
+    gir_end_rendering(module);
 
-    const GirResourceAccess post_attachments[] = {{rendered[0], GIR_ACCESS_COMPUTE_RW}};
-    GirValueId post;
+    const GirResourceAccess post_attachments[] = {{target, GIR_ACCESS_COMPUTE_RW}};
     gir_begin_compute(module, post_attachments, 1);
     gir_bind_compute_pipeline(module, POST_PIPELINE);
-    gir_dispatch_invocations_per_pixel(module, rendered[0], payload->scale);
-    gir_end_compute(module, &post);
+    gir_dispatch_invocations_per_pixel(module, target, payload->scale);
+    gir_end_compute(module);
 
     const GirExternalSwapchain swapchain = {.handle = payload->swapchain};
     const GirValueId backbuffer = gir_acquire_next_image(
@@ -270,16 +261,28 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
         GIR_SAMPLES_1,
         &payload->swapchain_extent
     );
-    const GirValueId blitted = gir_blit(module, post, backbuffer, GIR_FILTER_LINEAR);
+    gir_blit(module, target, backbuffer, GIR_FILTER_LINEAR);
+    gir_present(module, backbuffer);
+}
 
-    return gir_present(module, blitted);
+// the shape gir_submit looks the module up by, with the roots it keeps
+static GirShape
+module_shape(const GirModule *module, Arena *arena) {
+    const GirValueArray roots = gir_module_roots(module, arena);
+
+    return gir_module_shape(module, roots.len, roots.data, arena);
+}
+
+static GIR_BOOL
+roots_equal(const GirValueArray *a, const GirValueArray *b) {
+    return a->len == b->len && memcmp(a->data, b->data, a->len * sizeof(*a->data)) == 0;
 }
 
 static GirShape
 shape_of(const Payload *payload, const Structure *structure, Arena *arena) {
     GirModule *module = gir_module_new();
-    const GirValueId root = record_frame(module, payload, structure);
-    const GirShape shape = gir_module_shape(module, 1, &root, arena);
+    record_frame(module, payload, structure);
+    const GirShape shape = module_shape(module, arena);
     gir_module_free(module);
 
     return shape;
@@ -320,29 +323,35 @@ test_structure_changes_the_shape(void) {
         }
     }
 
-    // the roots are part of the shape too
+    // what the frame keeps is part of the shape too, though keeping records no instruction
     GirModule *module = gir_module_new();
-    const GirValueId root = record_frame(module, &FIRST, &BASE);
-    const GirShape rooted = gir_module_shape(module, 1, &root, arena);
-    const GirShape unrooted = gir_module_shape(module, 0, GIR_NULLPTR, arena);
-    CHECK(!gir_shape_equal(&rooted, &unrooted));
+    record_frame(module, &FIRST, &BASE);
+    const GirValueId unused = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
+    const GirShape unkept = module_shape(module, arena);
+    gir_keep(module, unused);
+    const GirShape kept = module_shape(module, arena);
+    CHECK(!gir_shape_equal(&kept, &unkept));
     gir_module_free(module);
     arena_release(arena);
 }
 
 static void
 test_plan_runs_on_another_payload(void) {
+    Arena *arena = ARENA_ALLOC();
     GirModule *first = gir_module_new();
-    const GirValueId first_root = record_frame(first, &FIRST, &BASE);
-    GirProgram *plan = gir_module_compile(first, &PIPELINES, 1, &first_root);
+    record_frame(first, &FIRST, &BASE);
+    const GirValueArray first_roots = gir_module_roots(first, arena);
+    GirProgram *plan = gir_module_compile(first, &PIPELINES);
     CHECK(plan != GIR_NULLPTR);
     // the plan keeps nothing of the recording it came from
     gir_module_free(first);
 
     GirModule *second = gir_module_new();
-    const GirValueId second_root = record_frame(second, &SECOND, &BASE);
-    CHECK(second_root == first_root);
-    GirProgram *fresh = gir_module_compile(second, &PIPELINES, 1, &second_root);
+    record_frame(second, &SECOND, &BASE);
+    const GirValueArray second_roots = gir_module_roots(second, arena);
+    CHECK(roots_equal(&second_roots, &first_roots));
+    arena_release(arena);
+    GirProgram *fresh = gir_module_compile(second, &PIPELINES);
     CHECK(fresh != GIR_NULLPTR);
     if (!plan || !fresh) {
         gir_module_free(second);
@@ -372,8 +381,7 @@ test_plan_runs_on_another_payload(void) {
         gir_recording_driver_log(&compiled)
     ));
 
-    // the log carries the payload, so running the plan on the first payload again records
-    // something else
+    // the log carries the payload, so the first payload run again differs
     GirModule *again = gir_module_new();
     record_frame(again, &FIRST, &BASE);
     GirRecordingDriver original;
@@ -393,8 +401,8 @@ test_plan_runs_on_another_payload(void) {
 static void
 test_plan_refuses_a_module_of_another_length(void) {
     GirModule *module = gir_module_new();
-    const GirValueId root = record_frame(module, &FIRST, &BASE);
-    GirProgram *plan = gir_module_compile(module, &PIPELINES, 1, &root);
+    record_frame(module, &FIRST, &BASE);
+    GirProgram *plan = gir_module_compile(module, &PIPELINES);
     CHECK(plan != GIR_NULLPTR);
 
     GirModule *longer = gir_module_new();

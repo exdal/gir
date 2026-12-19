@@ -25,7 +25,6 @@ enum GirResult {
 };
 typedef enum GirResult GirResult;
 
-// How a driver records work, fixed when it is created.
 enum GirExecutionModel {
     GIR_EXECUTION_MODEL_NONE = 0,
     // how passes render, a driver has exactly one
@@ -37,7 +36,6 @@ enum GirExecutionModel {
 };
 typedef enum GirExecutionModel GirExecutionModel;
 
-// Driver-defined state of one execution: its allocations, command lists and submits.
 typedef struct GirDriverFrame GirDriverFrame;
 typedef u64 GirCommandList;
 
@@ -177,8 +175,7 @@ struct GirPresent {
     u32 image_index;
 };
 
-// A submit waits for the earlier submits and acquired images it names, and its images are presented
-// once it completes.
+// a submit waits for the submits and acquired images it names
 typedef struct GirSubmit GirSubmit;
 struct GirSubmit {
     GirDomainFlag domain;
@@ -196,26 +193,23 @@ typedef struct GirDriver GirDriver;
 struct GirDriver {
     void *user;
     GirExecutionModel execution_model;
-    // The reflection of the pipelines the driver created, to pass to gir_module_compile.
     GirPipelineBindings pipelines;
 
-    // A pipeline lives until it is destroyed, which no frame in flight may still use.
+    // no frame in flight may still use a pipeline when it is destroyed
     GirResult (*create_pipeline)(void *user, const GirPipelineInfo *info, GirPipelineId *pipeline);
     void (*destroy_pipeline)(void *user, GirPipelineId pipeline);
 
     GirResult (*begin_frame)(void *user, GirDriverFrame **frame);
-    // Submits run in order, a later one may wait on an earlier one of another domain. The frame
-    // is done after this, whatever it returns.
+    // the frame is done after this, whatever it returns
     GirResult (*submit_frame)(GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len);
     void (*abort_frame)(GirDriverFrame *frame);
 
-    // Lives until the frame's work completes on the device.
+    // lives until the frame's work completes on the device
     GirResult (*create_buffer)(GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer);
     GirResult (*create_image)(GirDriverFrame *frame, const GirImageInfo *info, GirImage *image);
     GirResult (*acquire_next_image)(
         GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 *image_index
     );
-    // The whole image, with its levels and layers filled in.
     GirResult (*swapchain_image)(
         GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index,
         GirImage *image
@@ -226,7 +220,7 @@ struct GirDriver {
 
     GirResult (*begin_commands)(GirDriverFrame *frame, GirDomainFlag domain, GirCommandList *list);
 
-    // Mip levels and layers in copy regions count from the view's range, not from the image.
+    // mip levels and layers in copy regions count from the view's range, not the image
 
     void (*cmd_barriers)(
         GirDriverFrame *frame, GirCommandList list, const GirDriverBarrier *barriers,
@@ -275,7 +269,6 @@ struct GirDriver {
     );
     u64 (*buffer_address)(GirDriverFrame *frame, const GirBuffer *buffer);
 
-    // Either may be GIR_NULLPTR.
     void (*cmd_begin_label)(GirDriverFrame *frame, GirCommandList list, const char *name);
     void (*cmd_end_label)(GirDriverFrame *frame, GirCommandList list);
 
@@ -284,11 +277,10 @@ struct GirDriver {
     );
     void (*cmd_end_rendering)(GirDriverFrame *frame, GirCommandList list);
 
-    // The core calls these only when what is bound changes.
+    // the core calls these only when what is bound changes
     GirResult (*cmd_bind_graphics_pipeline)(
         GirDriverFrame *frame, GirCommandList list, const GirGraphicsPipelineState *state
     );
-    // A compute or ray tracing pipeline.
     GirResult (*cmd_bind_pipeline)(
         GirDriverFrame *frame, GirCommandList list, GirPipelineId pipeline,
         const GirSpecEntry *specialization, u32 specialization_len
@@ -341,13 +333,12 @@ struct GirDriver {
         GirDriverFrame *frame, GirCommandList list, u32 width, u32 height, u32 depth
     );
 
-    // builds are the descriptions the program was given, which only the driver reads. The patches
-    // are device addresses to write into build build_index before it is recorded.
+    // patches are device addresses to write into build build_index before it is recorded
     GirResult (*cmd_build_acceleration_structure)(
         GirDriverFrame *frame, GirCommandList list, const void *builds, u32 build_index,
         const GirAccelerationStructurePatch *patches, u32 patches_len
     );
-    // Resets the query before writing it.
+    // resets the query before writing it
     void (*cmd_write_acceleration_structure_properties)(
         GirDriverFrame *frame, GirCommandList list,
         const GirExternalAccelerationStructure *structure, const GirQueryPool *pool, u32 query
@@ -358,11 +349,7 @@ struct GirDriver {
     );
 };
 
-// Runs program on module, which supplies every value the program does not hold: handles, extents,
-// clear colors, counts, bytes, callbacks and names. module has to have the shape of the module the
-// program was compiled from, and making sure of that is the caller's job. gir_execute only refuses
-// a module with another instruction count, with GIR_ERROR_INVALID_PROGRAM. The module is read while
-// gir_execute runs and is left unchanged.
+// module must have the program's shape, though only the instruction count is checked
 GirResult gir_execute(const GirProgram *program, const GirModule *module, const GirDriver *driver);
 
 GIR_EXTERN_C_END

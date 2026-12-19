@@ -4,11 +4,8 @@
 #include "base/gir_arena.h"
 #include "ir/gir_module.h"
 
-// What compiling a recording depends on: each instruction's structure, the kept values and the
-// roots. Payload is left out. Compile either never reads a payload field, reads it only through a
-// predicate the shape records in its place, or carries it into the plan as the id of the
-// instruction that holds it. So recordings with equal shapes compile to plans that run the same on
-// either of them.
+// what compiling depends on: each instruction's structure, the kept values and the roots
+// payload is left out, so equal shapes compile to plans that run the same on either
 typedef struct GirShape GirShape;
 struct GirShape {
     const u8 *bytes;

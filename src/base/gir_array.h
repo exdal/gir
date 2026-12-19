@@ -4,11 +4,7 @@
 #include "base/gir_arena.h"
 #include "gir/gir_common.h"
 
-// A growable array in an arena. Growing copies into a new block and leaves the old one to the
-// arena, so pointers into `data` are invalidated by a push.
-//
-//     typedef GIR_ARRAY(GirIR) GirIRArray;
-//     gir_array_push(arena, &instructions, ir);
+// growable array in an arena, where a push can move data and invalidate pointers into it
 #define GIR_ARRAY(T)                                                                               \
     struct {                                                                                       \
         T *data;                                                                                   \
@@ -18,7 +14,6 @@
 
 void *gir_array_grow(Arena *arena, void *data, u32 len, u32 *cap, u32 min_cap, usize elem_size);
 
-// Returns GIR_NULLPTR for an empty array.
 void *gir_array_clone(Arena *arena, const void *data, u32 len, usize elem_size);
 
 #define gir_array_reserve(arena, array, min_cap)                                                   \

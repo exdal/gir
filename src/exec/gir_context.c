@@ -29,8 +29,7 @@ struct GirPlan {
 struct GirContext {
     const GirDriver *driver;
     GirModule *module;
-    // holds the context, and past it what one submit needs while it runs: the key and what the
-    // executor allocates
+    // holds the context, then what a submit needs while it runs: the key and executor allocations
     Arena *scratch;
     GirPlan plans[GIR_PLAN_CACHE_SIZE];
     u32 plans_len;
@@ -139,10 +138,8 @@ gir_context_pipeline_of(const GirIR *ir) {
     return pipeline ? *pipeline : GIR_INVALID_PIPELINE;
 }
 
-// Compile checks descriptors against what pipelines reflect, so a plan is only reused against the
-// same reflection. Writes it for every pipeline the module binds or runs, each once, in the order
-// it first appears. The driver may have recreated a pipeline since the last frame, so it is read
-// afresh every time.
+// writes the reflection of every pipeline the module binds or runs, once each in first-use order
+// read afresh, as the driver may have recreated a pipeline since the last frame
 static void
 gir_context_write_reflection(
     GirShapeWriter *writer, const GirModule *module, const GirPipelineBindings *pipelines
@@ -180,7 +177,7 @@ gir_context_find(
     return GIR_NULLPTR;
 }
 
-// Keeps program under the key, in place of the least recently used plan once the cache is full.
+// keeps program under the key, replacing the least recently used plan when the cache is full
 static GirPlan *
 gir_context_keep(
     GirContext *context, GirProgram *program, const GirShape *shape, const GirByteArray *reflection,
@@ -218,36 +215,24 @@ gir_context_keep(
 }
 
 GirResult
-gir_submit(GirContext *context, usize roots_len, const GirValueId *roots) {
+gir_submit(GirContext *context) {
     if (!context || !context->is_recording) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
     context->is_recording = false;
     context->stats.frames++;
-    if ((roots_len != 0 && !roots) || roots_len > (u32)-1) {
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
-
     GirModule *module = context->module;
-    if (module->pass.is_open) {
-        fprintf(
-            stderr,
-            "gir: a frame is submitted with the pass opened at %%%u still open\n",
-            module->pass.begin
-        );
-
-        return GIR_ERROR_INVALID_PROGRAM;
-    }
+    context->stats.record_errors += module->errors + gir_module_has_unended_pass(module);
 
     const GirDriver *driver = context->driver;
     Arena *scratch = context->scratch;
     const Temp temp = temp_begin(scratch);
-    const GirShape shape = gir_module_shape(module, (u32)roots_len, roots, scratch);
+    const GirValueArray roots = gir_module_roots(module, scratch);
+    const GirShape shape = gir_module_shape(module, roots.len, roots.data, scratch);
     GirShapeWriter reflection = {.arena = scratch};
     gir_context_write_reflection(&reflection, module, &driver->pipelines);
-    // fnv-1a goes on from the shape's hash, which makes this the whole key's without reading the
-    // shape again
+    // fnv-1a continues from the shape's hash, giving the whole key's without rereading it
     const u64 hash = gir_hash_bytes(shape.hash, reflection.bytes.data, reflection.bytes.len);
 
     GirPlan *plan = gir_context_find(context, &shape, &reflection.bytes, hash);
@@ -256,7 +241,8 @@ gir_submit(GirContext *context, usize roots_len, const GirValueId *roots) {
     } else {
         context->stats.misses++;
         const u64 start = gir_time_ns();
-        GirProgram *program = gir_module_compile(module, &driver->pipelines, roots_len, roots);
+        GirProgram *program =
+            gir_module_compile_roots(module, &driver->pipelines, roots.len, roots.data);
         context->stats.last_compile_ns = gir_time_ns() - start;
         context->stats.compile_ns += context->stats.last_compile_ns;
         if (!program) {
@@ -270,8 +256,7 @@ gir_submit(GirContext *context, usize roots_len, const GirValueId *roots) {
     }
 
     plan->used = context->stats.frames;
-    // callbacks resolve their descriptors through the program's copy of the reflection, which a hit
-    // would otherwise take from the driver as it was when the plan compiled
+    // callbacks use the program's copy of the reflection, as the driver's may predate the plan
     plan->program->pipelines = driver->pipelines;
     const GirResult result = gir_execute_in(plan->program, module, driver, scratch);
     temp_end(temp);

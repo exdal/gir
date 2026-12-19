@@ -10,14 +10,13 @@
 
 GIR_EXTERN_C_BEGIN
 
-// A callback records into the command list of the pass it sits in, starting from the descriptors
-// that pass wrote. Once a call fails the rest do nothing, and the failure ends the execution.
+// once a call fails the rest do nothing and the failure ends the execution
 
 GirDriverFrame *gir_recorder_frame(const GirRecorder *recorder);
 GirCommandList gir_recorder_command_list(const GirRecorder *recorder);
 GirRect2D gir_recorder_render_area(const GirRecorder *recorder);
+// takes the handle the module returned, or the value for a module recorded through SSA
 GIR_BOOL gir_recorder_buffer(const GirRecorder *recorder, GirValueId id, GirBuffer *buffer);
-// access is how the pass declared it touches the view, access may be GIR_NULLPTR.
 GIR_BOOL gir_recorder_image(
     const GirRecorder *recorder, GirValueId id, GirImageView *image, GirAccess *access
 );
@@ -46,8 +45,7 @@ void gir_recorder_bind_index_buffer(
     GirRecorder *recorder, const GirBuffer *buffer, GirIndexType index_type, u64 offset
 );
 
-// Transfers run only outside rendering, with the resources they touch declared on the pass. A
-// GIR_NULLPTR region covers the whole of both images.
+// transfers run only outside rendering
 void gir_recorder_copy_buffer(
     GirRecorder *recorder, const GirBuffer *src, const GirBuffer *dst, const GirBufferCopy *region
 );

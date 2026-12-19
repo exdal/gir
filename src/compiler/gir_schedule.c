@@ -82,15 +82,26 @@ gir_schedule_root_kind(const GirModule *module, GirValueId root) {
     return GIR_SCHEDULE_ROOT_UNKNOWN;
 }
 
+// as the layout has it, an array of what a frame writes is no global and stays in its run
 static GIR_BOOL
-gir_schedule_is_global(const GirIR *ir) {
+gir_schedule_is_global(const GirModule *module, const GirIR *ir) {
     switch (ir->kind) {
     case GIR_IR_TYPE:
-    case GIR_IR_CONST:
+    case GIR_IR_CONST: return true;
     case GIR_IR_ARRAY:
     case GIR_IR_CONSTRUCT_BUFFER:
     case GIR_IR_CONSTRUCT_IMAGE:
-    case GIR_IR_CONSTRUCT_QUERY_POOL: return true;
+    case GIR_IR_CONSTRUCT_QUERY_POOL: {
+        u32 cursor = 0;
+        GirValueId operand;
+        while (gir_ir_next_operand(ir, &cursor, &operand)) {
+            if (!gir_schedule_is_global(module, gir_module_get(module, operand))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
     default:;
     }
 
@@ -98,8 +109,9 @@ gir_schedule_is_global(const GirIR *ir) {
 }
 
 static GIR_BOOL
-gir_schedule_is_pinned(const GirIR *ir) {
-    return gir_schedule_is_global(ir) || (gir_ir_side_effects(ir) & GIR_SIDE_EFFECT_CONTROL) != 0;
+gir_schedule_is_pinned(const GirModule *module, const GirIR *ir) {
+    return gir_schedule_is_global(module, ir) ||
+           (gir_ir_side_effects(ir) & GIR_SIDE_EFFECT_CONTROL) != 0;
 }
 
 static GIR_BOOL
@@ -143,8 +155,7 @@ gir_schedule_is_member(const GirMap *position, const GirIR *ir, usize begin, usi
     return false;
 }
 
-// every instruction between a begin and its end has to belong to the pass, which is what a unit
-// can move as one
+// every instruction between a begin and its end belongs to the pass, so a unit can move it as one
 static GIR_BOOL
 gir_schedule_build_units(
     GirSchedule *schedule, const GirValueId *run, usize run_len, const GirMap *position,
@@ -385,8 +396,7 @@ gir_schedule_assign_batches(
             for (u32 i = 0; i < unit->accesses.len; i++) {
                 const GirScheduleAccess *held = &unit->accesses.data[i];
 
-                // a batch's barriers open it, so a root defined in this run (an acquired
-                // swapchain image) has to exist before the batch that waits on it starts
+                // a root defined in this run (an acquired image) must exist before its waiting batch
                 const u64 *defined = gir_map_get(unit_of, held->root);
                 if (defined && *defined != unit_index) {
                     batch = GIR_MAX(batch, units[*defined].batch + 1);
@@ -582,7 +592,7 @@ gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMa
     const GirValueId *instructions = program->instructions;
     usize run_begin = 0;
     for (usize i = 0; i < program->instructions_len; i++) {
-        if (!gir_schedule_is_pinned(gir_module_get(module, instructions[i]))) {
+        if (!gir_schedule_is_pinned(module, gir_module_get(module, instructions[i]))) {
             continue;
         }
 

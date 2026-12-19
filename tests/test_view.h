@@ -3,8 +3,7 @@
 
 #include "compiler/gir_program.h"
 
-// Tests read a compiled program through the view the executor runs it by. The views live until the
-// test exits, so the instructions they hand out stay valid however long a test holds one.
+// views live until the test exits, so the instructions they hand out stay valid
 static Arena *gir_test_views;
 
 static inline GirProgramView

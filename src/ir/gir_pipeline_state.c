@@ -557,8 +557,7 @@ gir_pass_state_resolve(
 ) {
     const u32 count = GIR_MAX(GIR_MAX(state->viewports.len, state->scissors.len), 1);
 
-    // a region without a depth attachment cannot test against one, so the state is dropped rather
-    // than handed to a pipeline that would fail validation
+    // a region without depth cannot test against it, so drop the state rather than fail validation
     const GIR_BOOL is_depth_attached = state->rendering.depth_format != GIR_FORMAT_UNDEFINED;
     const GIR_BOOL is_stencil_attached = state->rendering.stencil_format != GIR_FORMAT_UNDEFINED;
     *pipeline_state = (GirPipelineState){

@@ -32,8 +32,7 @@
 #include <intrin.h>
 #endif
 
-// M. Masmano, I. Ripoll, A. Crespo, and J. Real, "TLSF: a New Dynamic Memory Allocator for
-// Real-Time Systems", which finds 4 or 5 second level bits preferable.
+// the TLSF paper (Masmano et al.) finds 4 or 5 second level bits preferable
 #define GIR_TLSF_SECOND_LEVEL_INDEX 5
 #define GIR_TLSF_SMALL_BUFFER_SIZE  256
 #define GIR_TLSF_MEMORY_CLASS_SHIFT 7
@@ -88,8 +87,7 @@ enum GirLinearSecondMode {
 };
 typedef enum GirLinearSecondMode GirLinearSecondMode;
 
-// Two vectors used in turn: the one at first is the 1st, the other the 2nd, which holds
-// allocations only while the 1st does.
+// the 1st vector is used first, and the 2nd holds allocations only while the 1st does
 typedef struct GirLinear GirLinear;
 struct GirLinear {
     u64 free_size;

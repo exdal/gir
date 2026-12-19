@@ -50,21 +50,16 @@ struct GirDescriptorBinding {
     GirAccess access;
 };
 
-// What a module is compiled against: the reflected bindings of the pipelines it binds.
 typedef struct GirPipelineBindings GirPipelineBindings;
 struct GirPipelineBindings {
     const void *user;
-    // Returns GIR_NULLPTR for an unknown pipeline.
     const GirDescriptorBinding *(*bindings)(const void *user, GirPipelineId pipeline, u32 *len);
-    // Returns false when the pipeline has no bindless set.
     GIR_BOOL (*bindless_set)(const void *user, GirPipelineId pipeline, u32 *set);
 };
 
 typedef struct GirShaderInfo GirShaderInfo;
 struct GirShaderInfo {
-    // a single stage
     GirShaderStage stage;
-    // in the form the driver takes, SPIR-V for Vulkan
     const void *code;
     usize code_size;
     // GIR_NULLPTR is "main"
@@ -86,29 +81,23 @@ struct GirVertexAttribute {
     u32 offset;
 };
 
-// A descriptor set the user creates and fills, which the driver only binds: a
-// VkDescriptorSetLayout and a VkDescriptorSet for Vulkan.
+// user creates and fills the set, the driver only binds it
 typedef struct GirExternalDescriptorSet GirExternalDescriptorSet;
 struct GirExternalDescriptorSet {
     u64 layout;
     u64 handle;
 };
 
-// A shader field of a ray tracing shader group that names no shader.
 #define GIR_SHADER_UNUSED (~(u32)0)
 
 enum GirShaderGroupType {
-    // general names one ray generation, miss or callable shader
     GIR_SHADER_GROUP_TYPE_GENERAL,
-    // closest_hit and any_hit, either of which may be GIR_SHADER_UNUSED, for triangles
     GIR_SHADER_GROUP_TYPE_TRIANGLES_HIT,
-    // intersection, with optional closest_hit and any_hit, for AABBs
     GIR_SHADER_GROUP_TYPE_PROCEDURAL_HIT,
 };
 typedef enum GirShaderGroupType GirShaderGroupType;
 
-// A ray tracing shader group. The shader fields are indices into GirPipelineInfo.shaders, and the
-// fields a type does not list are ignored.
+// shader fields index GirPipelineInfo.shaders
 typedef struct GirShaderGroup GirShaderGroup;
 struct GirShaderGroup {
     GirShaderGroupType type;
@@ -118,39 +107,29 @@ struct GirShaderGroup {
     u32 intersection;
 };
 
-// What a driver makes a pipeline from. The stages decide its kind: compute, a ray tracing pipeline
-// when they are ray tracing stages, or graphics otherwise. The rest of the graphics state comes
-// from each pass that binds the pipeline.
+// the stages decide the kind, and graphics state comes from the pass that binds it
 typedef struct GirPipelineInfo GirPipelineInfo;
 struct GirPipelineInfo {
     const char *name;
     u32 shaders_len;
     const GirShaderInfo *shaders;
-    // The driver fills in access from usage and stages. Outside the bindless set a binding holds
-    // one descriptor, as a module writes one per binding.
+    // the driver fills in access, and outside bindless each binding holds one descriptor
     u32 bindings_len;
     const GirDescriptorBinding *bindings;
-    // bytes, seen by every stage of the pipeline
     u32 push_constant_size;
     u32 vertex_bindings_len;
     const GirVertexBinding *vertex_bindings;
     u32 vertex_attributes_len;
     const GirVertexAttribute *vertex_attributes;
-    // The workgroup size of a compute shader. Component i is the value of specialization constant
-    // local_size_spec_ids[i] instead when bit i of local_size_spec_mask is set and the pass
-    // specializes it.
+    // component i is local_size_spec_ids[i] instead when bit i of local_size_spec_mask is set
     u32 local_size[3];
     u32 local_size_spec_mask;
     u32 local_size_spec_ids[3];
-    // Needs GIR_EXECUTION_MODEL_BINDLESS. The set's bindings are among bindings as well, and a
-    // module may not write them.
+    // needs GIR_EXECUTION_MODEL_BINDLESS, and a module may not write these bindings
     GIR_BOOL has_bindless_set;
     u32 bindless_set;
     GirExternalDescriptorSet bindless;
-    // Ray tracing only. A trace starts at the one group whose shader is a ray generation shader.
-    // Miss indices count the miss groups in the order given, hit group offsets (an instance's
-    // offset plus a trace's record offset and stride) count the hit groups in order, and callable
-    // indices count the callable groups in order.
+    // ray tracing only, and each kind of group is indexed in its own order
     u32 groups_len;
     const GirShaderGroup *groups;
     // how deeply traces may nest, 0 means 1
@@ -190,7 +169,7 @@ enum GirCullMode {
 };
 typedef enum GirCullMode GirCullMode;
 
-// The winding of a triangle as it lands in the framebuffer, whose y points down.
+// winding of a triangle as it lands in the framebuffer, whose y points down
 enum GirFrontFace {
     GIR_FRONT_FACE_COUNTER_CLOCKWISE,
     GIR_FRONT_FACE_CLOCKWISE,
@@ -266,9 +245,7 @@ enum GirDynamicState {
 };
 typedef enum GirDynamicState GirDynamicState;
 
-// Every driver uses Vulkan's orientation: the framebuffer's origin is its top-left corner and y
-// points down, so clip space y of -1 is the top of the viewport. A driver whose API differs flips
-// to match.
+// every driver uses Vulkan's orientation (y down), a driver whose API differs flips to match
 typedef struct GirViewport GirViewport;
 struct GirViewport {
     GirRect2DSpec rect;

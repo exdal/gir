@@ -126,8 +126,7 @@ gir_vulkan_find_acquire(GirDriverFrame *frame, const GirPresent *present) {
     return GIR_NULLPTR;
 }
 
-// A suboptimal acquire still holds an image, so it succeeds and the frame reports it once its
-// images are presented.
+// a suboptimal acquire still holds an image, so it succeeds and the frame reports it later
 GirResult
 gir_vulkan_acquire_next_image(
     GirDriverFrame *frame, const GirExternalSwapchain *external, u32 *image_index
@@ -186,9 +185,7 @@ gir_vulkan_swapchain_image(
     return GIR_SUCCESS;
 }
 
-// Presents an image the frame acquired, after the batch that signals its semaphore went out. The
-// semaphore is waited on even when the swapchain turns out to be out of date, so only a lost
-// device fails the frame's submits.
+// the semaphore is waited on even when out of date, so only a lost device fails the submits
 GirResult
 gir_vulkan_present(GirDriverFrame *frame, VkQueue queue, const GirPresent *present) {
     GirVulkanContext *context = frame->context;

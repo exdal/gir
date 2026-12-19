@@ -24,9 +24,7 @@ struct GirRewiredResult {
 typedef GIR_ARRAY(GirFoldedClear) GirFoldedClearArray;
 typedef GIR_ARRAY(GirRewiredResult) GirRewiredResultArray;
 
-// What compiling decided about a module. It holds no payload and nothing of the module, so it runs
-// on any module of the same shape: ids name the module's instructions, and what compile changed in
-// them is kept as tables of ids that a GirProgramView applies to the module the program runs on.
+// what compiling decided, without payload, so it runs on any module of the same shape
 struct GirProgram {
     Arena *arena;
     GirPipelineBindings pipelines;
@@ -35,8 +33,8 @@ struct GirProgram {
     usize instructions_len;
     // ids below module_len name the module's instructions, the rest the program's own
     u32 module_len;
-    // the barriers and queue syncs compile added, own[i] has id module_len + i. they name module
-    // instructions only
+    // the barriers and queue syncs compile added, own[i] has id module_len + i
+    // they name module instructions only
     const GirIR *own;
     u32 own_len;
     // grouped by begin, each begin's in attachment order
@@ -48,8 +46,7 @@ struct GirProgram {
     GirMap write_accesses;
 };
 
-// What each id of a program resolves to when it runs on a module: the module's instructions, with
-// what compile changed in them made again from that module's payload, then the program's own.
+// what an id resolves to on a module: its remade instruction or the program's own
 typedef struct GirProgramView GirProgramView;
 struct GirProgramView {
     const GirIR **instructions;
@@ -72,28 +69,29 @@ gir_batch_unpack(u64 packed) {
     return (GirBatch){.index = (u32)(packed >> 32), .domain = (GirDomainFlag)(u32)packed};
 }
 
-// module has to have the shape of the module the program was compiled from, which is the caller's
-// to check. An empty view for a module of another instruction count. What the view makes again
-// lives in arena.
+// compiles explicit roots plus kept values, as gir_module_compile does with implicit roots
+GirProgram *gir_module_compile_roots(
+    const GirModule *module, const GirPipelineBindings *pipelines, usize roots_len,
+    const GirValueId *roots
+);
+
+// module must have the program's shape, though only the instruction count is checked
 GirProgramView gir_program_view(const GirProgram *program, const GirModule *module, Arena *arena);
 const GirIR *gir_program_view_get(const GirProgramView *view, GirValueId id);
-// Makes the attachments named by folded load the images their clears wrote, and appends a clear of
-// each with its clear's color. The clears are read from module, the new arrays live in arena.
+// folded attachments load what their clears wrote, with each clear's color appended
 void gir_program_fold_into(
     Arena *arena, const GirModule *module, GirBeginRendering *begin, const GirFoldedClear *folded,
     u32 folded_len
 );
-// Takes the instructions compiling appended to module past module_len as the program's own, once
-// no pass changes them any more.
+// takes the instructions compiling appended past module_len as the program's own
 void gir_program_take_own(GirProgram *program, const GirModule *module);
 
 GIR_BOOL gir_program_write_access(const GirProgram *program, GirValueId id, GirAccess *access);
 GIR_BOOL
 gir_program_write_type(const GirProgram *program, GirValueId id, GirDescriptorType *type);
 
-// The passes below run on a module of their own, which they change, and record what they change in
-// a module instruction into the program as they change it.
-// Maps the id of the first instruction of each scheduled command to its GirBatch.
+// the passes below run on a module of their own and record what they change into the program
+// maps the id of the first instruction of each scheduled command to its GirBatch
 GIR_BOOL
 gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMap *batches);
 GIR_BOOL gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches);
