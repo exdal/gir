@@ -123,6 +123,10 @@ void gir_end_rendering(GirModule *module);
 void gir_end_compute(GirModule *module);
 
 void gir_with_name(GirModule *module, const char *name);
+// the queue of the open compute pass, or between passes of the copy, fill or update just recorded
+// a transfer queue may refuse depth or stencil copies and regions finer than its granularity
+// an exclusive imported image a frame leaves on another queue goes back to graphics at its end,
+// a graphics submit that a concurrent image does not need
 void gir_with_domain(GirModule *module, GirDomainFlag domain);
 
 void gir_push_constant_bytes(GirModule *module, u32 offset, usize data_len, const void *data);

@@ -95,6 +95,9 @@ struct Env {
     // a compute capable family other than the graphics one, ~0u without one
     VkQueue compute_queue;
     u32 compute_family;
+    // a family only for transfers, ~0u without one
+    VkQueue transfer_queue;
+    u32 transfer_family;
     GirVulkanFeature features;
     // acceleration structures and ray queries, on the Vulkan 1.3 envs of a device that has them
     GIR_BOOL has_acceleration;
@@ -275,6 +278,15 @@ pick_device(
             }
         }
 
+        u32 transfer_family = ~0u;
+        for (u32 j = 0; j < families_len && transfer_family == ~0u; j++) {
+            const VkQueueFlags flags = families[j].queueFlags;
+            const VkQueueFlags others = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+            if ((flags & VK_QUEUE_TRANSFER_BIT) != 0 && (flags & others) == 0) {
+                transfer_family = j;
+            }
+        }
+
         free(families);
         const GIR_BOOL is_discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
         if (family == ~0u || (found && (found_discrete || !is_discrete))) {
@@ -286,6 +298,7 @@ pick_device(
         env->physical_device = devices[i];
         env->family = family;
         env->compute_family = compute_family;
+        env->transfer_family = transfer_family;
         *has_bda = is_bda;
         *has_maintenance4 = is_maintenance4;
         *has_acceleration = is_acceleration;
@@ -316,6 +329,7 @@ env_init(Env *env, EnvKind kind) {
         .has_sync2 = has_sync2,
         .has_dynamic_rendering = has_dynamic_rendering,
         .compute_family = ~0u,
+        .transfer_family = ~0u,
     };
     switch (kind) {
     case ENV_DYNAMIC_RENDERING: env->label = "dynamic rendering"; break;
@@ -439,21 +453,20 @@ env_init(Env *env, EnvKind kind) {
 #endif
 
     const f32 priority = 1.0f;
-    const VkDeviceQueueCreateInfo queue_infos[2] = {
-        {
-            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .queueFamilyIndex = env->family,
-            .queueCount = 1,
-            .pQueuePriorities = &priority,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .queueFamilyIndex = env->compute_family,
-            .queueCount = 1,
-            .pQueuePriorities = &priority,
-        },
-    };
-    const GIR_BOOL has_compute_queue = env->compute_family != ~0u;
+    const u32 queue_families[3] = {env->family, env->compute_family, env->transfer_family};
+    VkDeviceQueueCreateInfo queue_infos[3];
+    u32 queue_infos_len = 0;
+    for (u32 i = 0; i < 3; i++) {
+        if (queue_families[i] != ~0u) {
+            queue_infos[queue_infos_len++] = (VkDeviceQueueCreateInfo){
+                .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                .queueFamilyIndex = queue_families[i],
+                .queueCount = 1,
+                .pQueuePriorities = &priority,
+            };
+        }
+    }
+
     VkPhysicalDeviceRayTracingPipelineFeaturesKHR ray_tracing_features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
         .rayTracingPipeline = VK_TRUE,
@@ -510,7 +523,7 @@ env_init(Env *env, EnvKind kind) {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = is_legacy ? (has_timeline ? (const void *)&timeline : GIR_NULLPTR)
                            : (const void *)&features12,
-        .queueCreateInfoCount = has_compute_queue ? 2 : 1,
+        .queueCreateInfoCount = queue_infos_len,
         .pQueueCreateInfos = queue_infos,
         .enabledExtensionCount = device_extensions_len,
         .ppEnabledExtensionNames = device_extensions,
@@ -523,8 +536,12 @@ env_init(Env *env, EnvKind kind) {
     }
 
     vkGetDeviceQueue(env->device, env->family, 0, &env->queue);
-    if (has_compute_queue) {
+    if (env->compute_family != ~0u) {
         vkGetDeviceQueue(env->device, env->compute_family, 0, &env->compute_queue);
+    }
+
+    if (env->transfer_family != ~0u) {
+        vkGetDeviceQueue(env->device, env->transfer_family, 0, &env->transfer_queue);
     }
 
     // what the device was created with, and so what the driver may call
@@ -617,6 +634,7 @@ context_info(const Env *env, GirExecutionModel model) {
         .get_instance_proc_addr = vkGetInstanceProcAddr,
         .graphics = {env->queue, env->family},
         .compute = {env->compute_queue, env->compute_family},
+        .transfer = {env->transfer_queue, env->transfer_family},
         .features = env->features,
         .execution_model = model,
     };
@@ -2544,7 +2562,7 @@ sync_point_buffer_new(SyncPointRun *run, SyncPointBuffer *target) {
     if (!make_u32_buffer(
             run->context,
             QUEUE_ELEMENTS,
-            GIR_BUFFER_USAGE_NONE,
+            GIR_BUFFER_USAGE_TRANSFER_SRC | GIR_BUFFER_USAGE_TRANSFER_DST,
             &target->buffer,
             &target->values
         )) {
@@ -3165,6 +3183,469 @@ case_an_empty_frame_gives_a_zero_sync_point(SyncPointRun *run, const char *what)
     sync_point_buffer_free(run, &idle);
 }
 
+// transfer queue
+
+// what an upload adds to the source values, so a copy shows apart from the targets' own
+#define TRANSFER_ADD 1000u
+// a device buffer pair that copies bounce between, keeping the transfer queue busy
+#define TRANSFER_LOAD_SIZE (64ull << 20)
+#define TRANSFER_BOUNCES   32u
+// what the load is filled with and so what an upload leaves in its target
+#define TRANSFER_VALUE 0xA11CEu
+
+typedef struct TransferLoad TransferLoad;
+struct TransferLoad {
+    GirBuffer buffers[2];
+    GIR_BOOL is_made[2];
+};
+
+static GIR_BOOL
+transfer_load_new(SyncPointRun *run, TransferLoad *load) {
+    *load = (TransferLoad){0};
+    const GirBufferInfo info = {
+        .size = TRANSFER_LOAD_SIZE,
+        .usage = GIR_BUFFER_USAGE_TRANSFER_SRC | GIR_BUFFER_USAGE_TRANSFER_DST,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+    };
+    for (u32 i = 0; i < 2; i++) {
+        load->is_made[i] =
+            gir_vulkan_create_buffer(run->context, &info, &load->buffers[i]) == GIR_SUCCESS;
+        CHECK(load->is_made[i]);
+    }
+
+    return load->is_made[0] && load->is_made[1];
+}
+
+static void
+transfer_load_free(SyncPointRun *run, TransferLoad *load) {
+    for (u32 i = 0; i < 2; i++) {
+        if (load->is_made[i]) {
+            gir_vulkan_destroy_buffer(run->context, &load->buffers[i]);
+        }
+    }
+}
+
+// records a frame into context on transfer that fills the load, bounces it between its pair, then
+// copies its start into target, which so holds TRANSFER_VALUE only once all of it ran
+static GirResult
+transfer_upload_frame(
+    GirContext *context, const TransferLoad *load, const SyncPointBuffer *target,
+    GirSyncPoint *sync_point
+) {
+    GirModule *module = gir_begin(context);
+    GirValueId pair[2];
+    for (u32 i = 0; i < 2; i++) {
+        pair[i] = gir_import_buffer(module, &load->buffers[i], GIR_ACCESS_NONE);
+    }
+
+    const GirValueId to = gir_import_buffer(module, &target->buffer, GIR_ACCESS_NONE);
+    gir_fill_buffer(module, pair[0], TRANSFER_VALUE, 0, TRANSFER_LOAD_SIZE);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+    const GirBufferCopy whole = {.size = TRANSFER_LOAD_SIZE};
+    for (u32 i = 0; i < TRANSFER_BOUNCES; i++) {
+        gir_copy_buffer(module, pair[i % 2], pair[(i + 1) % 2], &whole);
+        gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+    }
+
+    const GirBufferCopy start = {.size = QUEUE_ELEMENTS * sizeof(u32)};
+    gir_copy_buffer(module, pair[TRANSFER_BOUNCES % 2], to, &start);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+    gir_keep(module, to);
+
+    return gir_submit(context, sync_point);
+}
+
+// an upload context on the transfer queue gives a point there and submits nothing to graphics
+static void
+case_an_upload_on_transfer_leaves_graphics_free(
+    const Env *env, SyncPointRun *run, const char *what
+) {
+    if (!env->transfer_queue) {
+        printf("note: %s: no transfer-only queue family, skipping\n", what);
+
+        return;
+    }
+
+    GirContext *upload = gir_context_new(&run->driver);
+    SyncPointBuffer src = {0};
+    SyncPointBuffer dst = {0};
+    const GIR_BOOL is_ready =
+        upload && sync_point_buffer_new(run, &src) && sync_point_buffer_new(run, &dst);
+    CHECK(is_ready);
+    if (is_ready) {
+        for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
+            src.values[i] = i + TRANSFER_ADD;
+        }
+
+        const GirSyncPoint graphics = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
+        const GirSyncPoint transfer = gir_last_sync_point(&run->driver, GIR_DOMAIN_TRANSFER);
+        GirModule *module = gir_begin(upload);
+        const GirValueId from = gir_import_buffer(module, &src.buffer, GIR_ACCESS_NONE);
+        const GirValueId to = gir_import_buffer(module, &dst.buffer, GIR_ACCESS_NONE);
+        gir_copy_buffer(module, from, to, GIR_NULLPTR);
+        gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+        gir_keep(module, to);
+        GirSyncPoint uploaded = {0};
+        CHECK(gir_submit(upload, &uploaded) == GIR_SUCCESS);
+        CHECK(uploaded.queue == transfer.queue && uploaded.queue != graphics.queue);
+        CHECK(uploaded.value > transfer.value);
+        // the fence path hands every frame over through graphics
+        if (env->has_timeline) {
+            CHECK(gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS).value == graphics.value);
+        }
+
+        CHECK(gir_wait(&run->driver, uploaded, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+        check_added(dst.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, TRANSFER_ADD, 0, what);
+    }
+
+    gir_context_free(upload);
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    sync_point_buffer_free(run, &src);
+    sync_point_buffer_free(run, &dst);
+}
+
+// an upload context copies into an image on transfer, a render context reads it after the point
+// an exclusive image goes back to graphics at the upload's end, a concurrent one stays put
+// the second round finds the image sampled on graphics, a stage the transfer queue does not have
+static void
+case_an_image_upload_on_transfer_reads_back(
+    const Env *env, SyncPointRun *run, GIR_BOOL is_concurrent, const char *what
+) {
+    if (!env->transfer_queue) {
+        return;
+    }
+
+    const GirImageInfo info = {
+        .extent = {QUEUE_ELEMENTS / 16, 16, 1},
+        .format = GIR_FORMAT_R32_UINT,
+        .usage =
+            GIR_IMAGE_USAGE_TRANSFER_SRC | GIR_IMAGE_USAGE_TRANSFER_DST | GIR_IMAGE_USAGE_SAMPLED,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .mip_levels = 1,
+        .array_layers = 1,
+        .samples = GIR_SAMPLES_1,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+        .is_concurrent = is_concurrent,
+    };
+    GirImage image = {0};
+    const GIR_BOOL has_image = gir_vulkan_create_image(run->context, &info, &image) == GIR_SUCCESS;
+    GirContext *upload = gir_context_new(&run->driver);
+    GirContext *render = gir_context_new(&run->driver);
+    SyncPointBuffer src = {0};
+    SyncPointBuffer readback = {0};
+    const GIR_BOOL is_ready = has_image && upload && render && sync_point_buffer_new(run, &src) &&
+                              sync_point_buffer_new(run, &readback);
+    CHECK(is_ready);
+    for (u32 round = 0; is_ready && round < 2; round++) {
+        for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
+            src.values[i] = i + TRANSFER_ADD + round;
+            readback.values[i] = 0;
+        }
+
+        GirModule *module;
+        GirAccess found = GIR_ACCESS_NONE;
+        if (round == 1) {
+            // an empty pass on graphics leaves the image sampled
+            module = gir_begin(render);
+            const GirValueId sampled = gir_import_image(module, &image, GIR_ACCESS_COPY_READ);
+            const GirResourceAccess attachments[] = {{sampled, GIR_ACCESS_COMPUTE_SAMPLED}};
+            gir_begin_compute(module, attachments, 1);
+            gir_end_compute(module);
+            gir_keep(module, sampled);
+            GirSyncPoint seen = {0};
+            CHECK(gir_submit(render, &seen) == GIR_SUCCESS);
+            CHECK(gir_wait(&run->driver, seen, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+            found = GIR_ACCESS_COMPUTE_SAMPLED;
+        }
+
+        const GirSyncPoint graphics = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
+        module = gir_begin(upload);
+        const GirValueId from = gir_import_buffer(module, &src.buffer, GIR_ACCESS_NONE);
+        const GirValueId to = gir_import_image(module, &image, found);
+        gir_copy_buffer_to_image(module, from, to);
+        gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+        gir_keep(module, to);
+        GirSyncPoint uploaded = {0};
+        CHECK(gir_submit(upload, &uploaded) == GIR_SUCCESS);
+        // only the hand-back of an exclusive image reaches graphics
+        const GirSyncPoint after = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
+        if (env->has_timeline) {
+            CHECK((after.value != graphics.value) == !is_concurrent);
+        }
+
+        module = gir_begin(render);
+        gir_after(module, uploaded);
+        const GirValueId shown = gir_import_image(module, &image, GIR_ACCESS_COPY_WRITE);
+        const GirValueId out = gir_import_buffer(module, &readback.buffer, GIR_ACCESS_NONE);
+        gir_copy_image_to_buffer(module, shown, out);
+        gir_keep(module, out);
+        GirSyncPoint read = {0};
+        CHECK(gir_submit(render, &read) == GIR_SUCCESS);
+        CHECK(gir_wait(&run->driver, read, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+        check_added(readback.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, TRANSFER_ADD + round, 0, what);
+    }
+
+    gir_context_free(upload);
+    gir_context_free(render);
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    sync_point_buffer_free(run, &src);
+    sync_point_buffer_free(run, &readback);
+    if (has_image) {
+        gir_vulkan_destroy_image(run->context, &image);
+    }
+}
+
+// a render frame after an upload's point sees all of it, as does a frame of the upload's own
+// context with no point; a render frame with neither overlaps the upload, so the load is long
+static void
+case_a_frame_after_an_upload_waits_for_it(const Env *env, SyncPointRun *run, const char *what) {
+    if (!env->transfer_queue) {
+        return;
+    }
+
+    TransferLoad load;
+    const GIR_BOOL has_load = transfer_load_new(run, &load);
+    GirContext *upload = gir_context_new(&run->driver);
+    GirContext *render = gir_context_new(&run->driver);
+    SyncPointBuffer targets[3] = {0};
+    SyncPointBuffer snapshots[3] = {0};
+    GIR_BOOL is_ready = has_load && upload && render;
+    for (u32 i = 0; is_ready && i < 3; i++) {
+        is_ready =
+            sync_point_buffer_new(run, &targets[i]) && sync_point_buffer_new(run, &snapshots[i]);
+    }
+
+    CHECK(is_ready);
+    // every plan is compiled first, so the frames below spend their time on the GPU
+    GIR_BOOL is_submitted = is_ready;
+    for (u32 i = 0; is_submitted && i < 3; i++) {
+        GirSyncPoint uploaded = {0};
+        is_submitted = transfer_upload_frame(upload, &load, &targets[i], &uploaded) == GIR_SUCCESS;
+        is_submitted = is_submitted && sync_point_snapshot_frame(
+                                           run,
+                                           i == 2 ? upload : render,
+                                           &targets[i],
+                                           &snapshots[i],
+                                           GIR_DOMAIN_GRAPHICS,
+                                           (GirSyncPoint){0}
+                                       ) == GIR_SUCCESS;
+        CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    }
+
+    for (u32 i = 0; is_submitted && i < 3; i++) {
+        for (u32 j = 0; j < QUEUE_ELEMENTS; j++) {
+            targets[i].values[j] = j;
+            snapshots[i].values[j] = j;
+        }
+    }
+
+    // the reader is another context without the point, then after it, then the upload's own
+    for (u32 i = 0; is_submitted && i < 3; i++) {
+        GirSyncPoint uploaded = {0};
+        is_submitted =
+            transfer_upload_frame(upload, &load, &targets[i], &uploaded) == GIR_SUCCESS &&
+            sync_point_snapshot_frame(
+                run,
+                i == 2 ? upload : render,
+                &targets[i],
+                &snapshots[i],
+                GIR_DOMAIN_GRAPHICS,
+                i == 1 ? uploaded : (GirSyncPoint){0}
+            ) == GIR_SUCCESS;
+        CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    }
+
+    CHECK(is_submitted);
+    if (is_submitted) {
+        check_added(snapshots[1].values, QUEUE_ELEMENTS, 0, 0, TRANSFER_VALUE, what);
+        check_added(snapshots[2].values, QUEUE_ELEMENTS, 0, 0, TRANSFER_VALUE, what);
+        // without timelines every frame waits for all earlier ones, so nothing overlaps
+        if (env->has_timeline) {
+            GIR_BOOL is_partial = false;
+            for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
+                is_partial = is_partial || snapshots[0].values[i] != TRANSFER_VALUE;
+            }
+
+            if (!is_partial) {
+                fprintf(stderr, "%s: a frame not after the upload saw all of it\n", what);
+            }
+
+            CHECK(is_partial);
+        }
+    }
+
+    gir_context_free(upload);
+    gir_context_free(render);
+    for (u32 i = 0; i < 3; i++) {
+        sync_point_buffer_free(run, &targets[i]);
+        sync_point_buffer_free(run, &snapshots[i]);
+    }
+
+    if (has_load) {
+        transfer_load_free(run, &load);
+    }
+}
+
+// one frame copies on transfer what a graphics pass and a graphics clear just wrote
+// the barriers on the transfer queue name stages only graphics has, which the driver must clamp
+static void
+case_a_copy_on_transfer_reads_what_graphics_wrote(
+    const Env *env, SyncPointRun *run, GIR_BOOL is_concurrent, const char *what
+) {
+    if (!env->transfer_queue) {
+        return;
+    }
+
+    const GirImageInfo info = {
+        .extent = {QUEUE_ELEMENTS / 16, 16, 1},
+        .format = GIR_FORMAT_R32_UINT,
+        .usage = GIR_IMAGE_USAGE_TRANSFER_SRC | GIR_IMAGE_USAGE_TRANSFER_DST,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .mip_levels = 1,
+        .array_layers = 1,
+        .samples = GIR_SAMPLES_1,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+        .is_concurrent = is_concurrent,
+    };
+    GirImage image = {0};
+    const GIR_BOOL has_image = gir_vulkan_create_image(run->context, &info, &image) == GIR_SUCCESS;
+    GirContext *context = gir_context_new(&run->driver);
+    SyncPointBuffer src = {0};
+    SyncPointBuffer mid = {0};
+    SyncPointBuffer out = {0};
+    SyncPointBuffer texels = {0};
+    const GIR_BOOL is_ready = has_image && context && sync_point_buffer_new(run, &src) &&
+                              sync_point_buffer_new(run, &mid) &&
+                              sync_point_buffer_new(run, &out) &&
+                              sync_point_buffer_new(run, &texels);
+    CHECK(is_ready);
+    if (is_ready) {
+        for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
+            src.values[i] = i + TRANSFER_ADD;
+            out.values[i] = 0;
+            texels.values[i] = 0;
+        }
+
+        GirModule *module = gir_begin(context);
+        const GirValueId from = gir_import_buffer(module, &src.buffer, GIR_ACCESS_NONE);
+        const GirValueId between = gir_import_buffer(module, &mid.buffer, GIR_ACCESS_NONE);
+        const GirValueId to = gir_import_buffer(module, &out.buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess attachments[] = {
+            {from, GIR_ACCESS_COMPUTE_READ},
+            {between, GIR_ACCESS_COMPUTE_WRITE},
+        };
+        const AddPush constants = {.add = 0, .count = QUEUE_ELEMENTS};
+        gir_begin_compute(module, attachments, 2);
+        gir_bind_compute_pipeline(module, run->snapshot);
+        gir_bind_buffer(module, 0, 0, from);
+        gir_bind_buffer(module, 0, 1, between);
+        gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
+        gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
+        gir_end_compute(module);
+        gir_copy_buffer(module, between, to, GIR_NULLPTR);
+        gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+        gir_keep(module, to);
+
+        const GirValueId cleared = gir_import_image(module, &image, GIR_ACCESS_NONE);
+        const GirValueId read = gir_import_buffer(module, &texels.buffer, GIR_ACCESS_NONE);
+        const GirClearValue color = {.color_u32 = {TRANSFER_VALUE, 0, 0, 0}};
+        gir_clear(module, cleared, &color);
+        gir_copy_image_to_buffer(module, cleared, read);
+        gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+        gir_keep(module, read);
+        GirSyncPoint done = {0};
+        CHECK(gir_submit(context, &done) == GIR_SUCCESS);
+        CHECK(gir_wait(&run->driver, done, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+        check_added(out.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, TRANSFER_ADD, 0, what);
+        check_added(texels.values, QUEUE_ELEMENTS, 0, 0, TRANSFER_VALUE, what);
+    }
+
+    gir_context_free(context);
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    sync_point_buffer_free(run, &src);
+    sync_point_buffer_free(run, &mid);
+    sync_point_buffer_free(run, &out);
+    sync_point_buffer_free(run, &texels);
+    if (has_image) {
+        gir_vulkan_destroy_image(run->context, &image);
+    }
+}
+
+// an upload after a render context's point copies all the render wrote, one without overlaps it
+static void
+case_an_upload_after_a_render_point_waits_for_it(
+    const Env *env, SyncPointRun *run, const char *what
+) {
+    if (!env->transfer_queue) {
+        return;
+    }
+
+    GirContext *render = gir_context_new(&run->driver);
+    GirContext *upload = gir_context_new(&run->driver);
+    SyncPointBuffer targets[2] = {0};
+    SyncPointBuffer copies[2] = {0};
+    GIR_BOOL is_ready = render && upload;
+    for (u32 i = 0; is_ready && i < 2; i++) {
+        is_ready =
+            sync_point_buffer_new(run, &targets[i]) && sync_point_buffer_new(run, &copies[i]);
+    }
+
+    CHECK(is_ready);
+    // the first upload goes without the point, the second after it
+    GIR_BOOL is_submitted = is_ready;
+    for (u32 i = 0; is_submitted && i < 2; i++) {
+        GirSyncPoint spun = {0};
+        is_submitted = sync_point_spin_frame(
+                           run,
+                           render,
+                           &targets[i],
+                           GIR_DOMAIN_GRAPHICS,
+                           SYNC_POINT_SPIN,
+                           (GirSyncPoint){0},
+                           &spun
+                       ) == GIR_SUCCESS;
+        if (is_submitted) {
+            GirModule *module = gir_begin(upload);
+            gir_after(module, i == 1 ? spun : (GirSyncPoint){0});
+            const GirValueId from = gir_import_buffer(module, &targets[i].buffer, GIR_ACCESS_NONE);
+            const GirValueId to = gir_import_buffer(module, &copies[i].buffer, GIR_ACCESS_NONE);
+            gir_copy_buffer(module, from, to, GIR_NULLPTR);
+            gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+            gir_keep(module, to);
+            GirSyncPoint uploaded = {0};
+            is_submitted = gir_submit(upload, &uploaded) == GIR_SUCCESS;
+        }
+
+        CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    }
+
+    CHECK(is_submitted);
+    if (is_submitted) {
+        check_added(copies[1].values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, SYNC_POINT_SPIN, 0, what);
+        if (env->has_timeline) {
+            GIR_BOOL is_partial = false;
+            for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
+                is_partial = is_partial || copies[0].values[i] != i + SYNC_POINT_SPIN;
+            }
+
+            if (!is_partial) {
+                fprintf(stderr, "%s: an upload not after the render saw all of it\n", what);
+            }
+
+            CHECK(is_partial);
+        }
+    }
+
+    gir_context_free(render);
+    gir_context_free(upload);
+    for (u32 i = 0; i < 2; i++) {
+        sync_point_buffer_free(run, &targets[i]);
+        sync_point_buffer_free(run, &copies[i]);
+    }
+}
+
 static void
 case_a_sync_point_beyond_the_last_submit_is_invalid(SyncPointRun *run) {
     const GirSyncPoint last = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
@@ -3226,6 +3707,13 @@ test_sync_points(const Env *env) {
         case_a_frame_after_a_point_waits_for_it(env, &run, what);
         case_a_frame_after_a_point_never_given_fails(&run, what);
         case_freeing_a_context_waits_for_its_frames(&run, what);
+        case_an_upload_on_transfer_leaves_graphics_free(env, &run, what);
+        case_an_image_upload_on_transfer_reads_back(env, &run, true, what);
+        case_an_image_upload_on_transfer_reads_back(env, &run, false, what);
+        case_a_frame_after_an_upload_waits_for_it(env, &run, what);
+        case_a_copy_on_transfer_reads_what_graphics_wrote(env, &run, true, what);
+        case_a_copy_on_transfer_reads_what_graphics_wrote(env, &run, false, what);
+        case_an_upload_after_a_render_point_waits_for_it(env, &run, what);
         case_an_empty_frame_gives_a_zero_sync_point(&run, what);
         case_a_sync_point_beyond_the_last_submit_is_invalid(&run);
     }
@@ -3391,6 +3879,11 @@ struct SwapRun {
     GirDriver driver;
     SwapFrame frames[SWAP_FRAMES];
     u32 frames_len;
+    // when set, each frame also uploads the buffer into the image on the transfer queue
+    const GirBuffer *upload_src;
+    const GirImage *upload_image;
+    // what each frame finds the image in
+    GirAccess upload_access;
 };
 
 // the present is the first root, so the compiler has to order the copy ahead of it
@@ -3510,6 +4003,14 @@ swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
     gir_clear(module, image, &color);
     gir_copy_image_to_buffer(module, image, buffer);
     gir_present(module, image);
+    if (run->upload_image) {
+        const GirValueId from = gir_import_buffer(module, run->upload_src, GIR_ACCESS_NONE);
+        const GirValueId to = gir_import_image(module, run->upload_image, run->upload_access);
+        gir_copy_buffer_to_image(module, from, to);
+        gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+        gir_keep(module, to);
+    }
+
     GirSyncPoint sync_point = {0};
     const GirResult result = gir_submit(context, &sync_point);
     if (result == GIR_SUCCESS) {
@@ -3862,6 +4363,115 @@ test_swapchain_context(const Env *env) {
     SetWindowPos(env->window, GIR_NULLPTR, 0, 0, 64, 64, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+// frames that present and leave an exclusive image on transfer, whose hand-back comes after
+static void
+test_swapchain_with_an_upload(const Env *env) {
+    char what[160];
+    snprintf(what, sizeof(what), "%s: swapchain with an upload", env->label);
+    snprintf(current_env, sizeof(current_env), "%s", what);
+    if (!env->can_present || !env->transfer_queue) {
+        printf("note: %s: no presenting graphics family or no transfer queue, skipping\n", what);
+
+        return;
+    }
+
+    Swap swap;
+    if (!swap_create(env, &swap)) {
+        return;
+    }
+
+    GirVulkanContext *vulkan = new_context(env, env->model);
+    SwapRun *run = calloc(1, sizeof(*run));
+    run->context = vulkan;
+    GirContext *context = GIR_NULLPTR;
+    GirImage image = {0};
+    GIR_BOOL has_image = false;
+    GirBuffer src = {0};
+    GirBuffer readback = {0};
+    u32 *src_values = GIR_NULLPTR;
+    u32 *read_values = GIR_NULLPTR;
+    if (vulkan) {
+        run->driver = gir_vulkan_driver(vulkan);
+        context = gir_context_new(&run->driver);
+        CHECK(context != GIR_NULLPTR);
+        const GirImageInfo info = {
+            .extent = {QUEUE_ELEMENTS / 16, 16, 1},
+            .format = GIR_FORMAT_R32_UINT,
+            .usage = GIR_IMAGE_USAGE_TRANSFER_SRC | GIR_IMAGE_USAGE_TRANSFER_DST,
+            .image_type = GIR_IMAGE_TYPE_2D,
+            .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+            .mip_levels = 1,
+            .array_layers = 1,
+            .samples = GIR_SAMPLES_1,
+            .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+        };
+        has_image = gir_vulkan_create_image(vulkan, &info, &image) == GIR_SUCCESS;
+        CHECK(has_image);
+        const GirBufferUsage usage = GIR_BUFFER_USAGE_TRANSFER_SRC | GIR_BUFFER_USAGE_TRANSFER_DST;
+        if (make_u32_buffer(vulkan, QUEUE_ELEMENTS, usage, &src, &src_values) &&
+            make_u32_buffer(vulkan, QUEUE_ELEMENTS, usage, &readback, &read_values)) {
+            for (u32 i = 0; i < QUEUE_ELEMENTS; i++) {
+                src_values[i] = i + TRANSFER_ADD;
+                read_values[i] = 0;
+            }
+        }
+    }
+
+    // another context leaves the image as the frames find it, so they all compile to one plan
+    GIR_BOOL is_primed = false;
+    if (context && has_image && read_values) {
+        GirContext *primer = gir_context_new(&run->driver);
+        GirModule *module = gir_begin(primer);
+        const GirValueId from = gir_import_buffer(module, &readback, GIR_ACCESS_NONE);
+        const GirValueId to = gir_import_image(module, &image, GIR_ACCESS_NONE);
+        gir_copy_buffer_to_image(module, from, to);
+        gir_keep(module, to);
+        GirSyncPoint primed = {0};
+        is_primed = gir_submit(primer, &primed) == GIR_SUCCESS &&
+                    gir_wait(&run->driver, primed, GIR_WAIT_FOREVER) == GIR_SUCCESS;
+        CHECK(is_primed);
+        gir_context_free(primer);
+    }
+
+    run->upload_src = &src;
+    run->upload_image = &image;
+    run->upload_access = GIR_ACCESS_COPY_WRITE;
+    if (is_primed && swap_import(vulkan, &swap) && swap_submit_frames(run, &swap, context, what)) {
+        swap_verify(run, what);
+        GirModule *module = gir_begin(context);
+        const GirValueId shown = gir_import_image(module, &image, GIR_ACCESS_COPY_WRITE);
+        const GirValueId out = gir_import_buffer(module, &readback, GIR_ACCESS_NONE);
+        gir_copy_image_to_buffer(module, shown, out);
+        gir_keep(module, out);
+        GirSyncPoint read = {0};
+        CHECK(gir_submit(context, &read) == GIR_SUCCESS);
+        CHECK(gir_wait(&run->driver, read, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+        check_added(read_values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, TRANSFER_ADD, 0, what);
+    }
+
+    if (vulkan) {
+        gir_vulkan_wait_idle(vulkan);
+        swap_run_free(run);
+        swap_destroy(env, vulkan, &swap);
+        gir_context_free(context);
+        if (has_image) {
+            gir_vulkan_destroy_image(vulkan, &image);
+        }
+
+        if (src_values) {
+            gir_vulkan_destroy_buffer(vulkan, &src);
+        }
+
+        if (read_values) {
+            gir_vulkan_destroy_buffer(vulkan, &readback);
+        }
+
+        gir_vulkan_context_free(vulkan);
+    }
+
+    free(run);
+}
+
 #else
 
 static void
@@ -3872,6 +4482,11 @@ test_swapchain(const Env *env) {
 static void
 test_swapchain_context(const Env *env) {
     printf("note: %s: no window system support, skipping swapchain through a context\n", env->label);
+}
+
+static void
+test_swapchain_with_an_upload(const Env *env) {
+    printf("note: %s: no window system support, skipping swapchain with an upload\n", env->label);
 }
 
 #endif
@@ -5489,6 +6104,7 @@ test_env(const Env *env) {
     test_sync_points(env);
     test_swapchain(env);
     test_swapchain_context(env);
+    test_swapchain_with_an_upload(env);
     test_acceleration(env);
     test_ray_tracing(env);
 }

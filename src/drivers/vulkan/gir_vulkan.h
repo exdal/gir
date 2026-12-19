@@ -19,6 +19,7 @@ struct GirVulkanFunctions {
     PFN_vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2;
     PFN_vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties;
     PFN_vkGetPhysicalDeviceFormatProperties vkGetPhysicalDeviceFormatProperties;
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties;
 
     PFN_vkDeviceWaitIdle vkDeviceWaitIdle;
     PFN_vkQueueSubmit vkQueueSubmit;
@@ -169,6 +170,8 @@ typedef struct GirVulkanQueueState GirVulkanQueueState;
 struct GirVulkanQueueState {
     VkQueue queue;
     u32 family;
+    // the stages its family runs, which a barrier recorded on it may name
+    VkPipelineStageFlags2 stages;
     // with GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE
     VkSemaphore timeline;
     // the last value submitted, which without timelines counts the queue's fenced batches
@@ -459,6 +462,14 @@ VkPipelineStageFlags gir_vulkan_stages1(VkPipelineStageFlags2 stages, VkPipeline
 VkAccessFlags gir_vulkan_access1(VkAccessFlags2 access);
 VkPipelineStageFlags2 gir_vulkan_stages(GirAccess access);
 VkAccessFlags2 gir_vulkan_access(GirAccess access);
+// the stages a queue family with these flags runs
+VkPipelineStageFlags2 gir_vulkan_family_stages(VkQueueFlags flags);
+// the stages and flags of access on a queue running `runs`, a stage it lacks ran on another queue
+// behind a semaphore wait, and ALL_COMMANDS stands for it so the barrier chains with that wait
+void gir_vulkan_scope(
+    GirAccess access, VkPipelineStageFlags2 runs, VkPipelineStageFlags2 *stages,
+    VkAccessFlags2 *flags
+);
 VkShaderStageFlags gir_vulkan_shader_stages(GirShaderStage stages);
 VkDescriptorType gir_vulkan_descriptor_type(GirDescriptorType type);
 VkImageViewType

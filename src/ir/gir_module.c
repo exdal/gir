@@ -161,6 +161,8 @@ gir_module_emit(GirModule *module, GirIR ir) {
     const GirResourceResolution resolution = gir_ir_resolution_for(id, &ir, next);
     gir_array_push(module->arena, &module->instructions, ir);
     gir_array_push(module->arena, &module->resolutions, resolution);
+    module->has_command = gir_ir_command_domain(&ir) != GIR_NULLPTR;
+    module->command = id;
 
     return id;
 }
@@ -530,6 +532,7 @@ gir_ssa_import_image(GirModule *module, const GirImage *image, GirAccess access)
                 .base_layer = image->base_layer,
                 .layer_count = image->layer_count,
                 .usage = image->usage,
+                .is_concurrent = image->is_concurrent,
                 .initial_access = initial_access,
             },
         }
@@ -762,6 +765,8 @@ GirValueId
 gir_ssa_copy_buffer_to_image_region(
     GirModule *module, GirValueId buffer, GirValueId image, const GirBufferImageCopy *region
 ) {
+    // an instruction skipped here must not leave an earlier one for gir_with_domain
+    module->has_command = false;
     if (gir_buffer_image_copy_is_empty(region)) {
         return image;
     }
@@ -795,6 +800,7 @@ GirValueId
 gir_ssa_copy_image_to_buffer_region(
     GirModule *module, GirValueId image, GirValueId buffer, const GirBufferImageCopy *region
 ) {
+    module->has_command = false;
     if (gir_buffer_image_copy_is_empty(region)) {
         return buffer;
     }
@@ -815,6 +821,7 @@ gir_ssa_copy_image_to_buffer_region(
 
 GirValueId
 gir_ssa_copy_buffer(GirModule *module, GirValueId src, GirValueId dst, const GirBufferCopy *region) {
+    module->has_command = false;
     if (!gir_module_is_buffer(module, src) || !gir_module_is_buffer(module, dst)) {
         return dst;
     }
@@ -832,6 +839,7 @@ gir_ssa_copy_buffer(GirModule *module, GirValueId src, GirValueId dst, const Gir
 
 GirValueId
 gir_ssa_fill_buffer(GirModule *module, GirValueId buffer, u32 data, u64 offset, u64 size) {
+    module->has_command = false;
     if (!gir_module_is_buffer(module, buffer)) {
         return buffer;
     }
@@ -849,6 +857,7 @@ GirValueId
 gir_ssa_update_buffer(
     GirModule *module, GirValueId buffer, usize data_len, const void *data, u64 offset
 ) {
+    module->has_command = false;
     gir_module_expect_no_open_pass(module, "a buffer update is recorded");
     if (!data || data_len == 0) {
         return buffer;
@@ -890,6 +899,7 @@ GirValueId
 gir_ssa_copy_image_region(
     GirModule *module, GirValueId src, GirValueId dst, const GirImageCopy *region
 ) {
+    module->has_command = false;
     gir_module_expect_no_open_pass(module, "an image copy is recorded");
     if (gir_image_copy_is_empty(region)) {
         return dst;

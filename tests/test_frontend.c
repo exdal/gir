@@ -1943,8 +1943,125 @@ test_the_shape_follows_what_is_written(void) {
     arena_release(arena);
 }
 
+static GirDomainFlag
+domain_of_kind(const GirModule *module, GirIRKind kind, u32 nth) {
+    return gir_ir_domain(gir_module_get(module, nth_of_kind(module, kind, nth)));
+}
+
+static void
+test_a_domain_after_a_copy_or_fill_moves_it(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId src = import_buffer(module, 0x51, GIR_ACCESS_NONE);
+    const GirValueId dst = import_buffer(module, 0x52, GIR_ACCESS_NONE);
+    gir_copy_buffer(module, src, dst, GIR_NULLPTR);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+    gir_fill_buffer(module, dst, 1, 0, GIR_WHOLE_SIZE);
+    gir_with_domain(module, GIR_DOMAIN_COMPUTE);
+    gir_fill_buffer(module, src, 2, 0, GIR_WHOLE_SIZE);
+
+    CHECK(module->errors == 0);
+    CHECK(domain_of_kind(module, GIR_IR_COPY_BUFFER, 0) == GIR_DOMAIN_TRANSFER);
+    CHECK(domain_of_kind(module, GIR_IR_FILL_BUFFER, 0) == GIR_DOMAIN_COMPUTE);
+    CHECK(domain_of_kind(module, GIR_IR_FILL_BUFFER, 1) == GIR_DOMAIN_GRAPHICS);
+    gir_module_free(module);
+}
+
+static void
+test_a_dropped_call_leaves_the_copy_before_it(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId src = import_buffer(module, 0x51, GIR_ACCESS_NONE);
+    const GirValueId dst = import_buffer(module, 0x52, GIR_ACCESS_NONE);
+    gir_copy_buffer(module, src, dst, GIR_NULLPTR);
+    const u32 errors = module->errors;
+    gir_copy_buffer(module, GIR_INVALID_VALUE, dst, GIR_NULLPTR);
+    CHECK(module->errors > errors);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+
+    CHECK(count_of_kind(module, GIR_IR_COPY_BUFFER) == 1);
+    CHECK(domain_of_kind(module, GIR_IR_COPY_BUFFER, 0) == GIR_DOMAIN_GRAPHICS);
+    gir_module_free(module);
+}
+
+static void
+test_a_skipped_copy_leaves_the_copy_before_it(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId src = import_buffer(module, 0x51, GIR_ACCESS_NONE);
+    const GirValueId dst = import_buffer(module, 0x52, GIR_ACCESS_NONE);
+    const GirValueId image = transient_image(module, 64, 32, 1);
+    gir_copy_buffer(module, src, dst, GIR_NULLPTR);
+    // an empty region emits nothing and is not an error
+    const GirBufferImageCopy empty = {.layer_count = 1};
+    gir_copy_buffer_to_image_region(module, src, image, &empty);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+
+    CHECK(module->errors == 0);
+    CHECK(count_of_kind(module, GIR_IR_COPY_BUFFER) == 1);
+    CHECK(count_of_kind(module, GIR_IR_COPY_BUFFER_TO_IMAGE) == 0);
+    CHECK(domain_of_kind(module, GIR_IR_COPY_BUFFER, 0) == GIR_DOMAIN_GRAPHICS);
+    gir_module_free(module);
+}
+
+static void
+test_an_unknown_domain_moves_nothing(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId src = import_buffer(module, 0x51, GIR_ACCESS_NONE);
+    const GirValueId dst = import_buffer(module, 0x52, GIR_ACCESS_NONE);
+    gir_copy_buffer(module, src, dst, GIR_NULLPTR);
+    gir_with_domain(module, GIR_DOMAIN_NONE);
+    CHECK(domain_of_kind(module, GIR_IR_COPY_BUFFER, 0) == GIR_DOMAIN_GRAPHICS);
+    gir_with_domain(module, (GirDomainFlag)0x7F);
+    CHECK(domain_of_kind(module, GIR_IR_COPY_BUFFER, 0) == GIR_DOMAIN_GRAPHICS);
+    gir_module_free(module);
+}
+
+// every copy, fill and update entry point is a command gir_with_domain moves
+static void
+test_a_domain_moves_every_copy_kind(void) {
+    const GirIRKind kinds[] = {
+        GIR_IR_COPY_BUFFER_TO_IMAGE,
+        GIR_IR_COPY_BUFFER_TO_IMAGE,
+        GIR_IR_COPY_IMAGE_TO_BUFFER,
+        GIR_IR_COPY_IMAGE_TO_BUFFER,
+        GIR_IR_UPDATE_BUFFER,
+        GIR_IR_COPY_IMAGE,
+        GIR_IR_COPY_IMAGE,
+    };
+    const GirBufferImageCopy texels = {.image_extent = {8, 8, 1}, .layer_count = 1};
+    const GirImageCopy pixels = {.extent = {8, 8, 1}, .layer_count = 1};
+    const u32 words[4] = {1, 2, 3, 4};
+    for (u32 i = 0; i < (u32)(sizeof(kinds) / sizeof(kinds[0])); i++) {
+        GirModule *module = gir_module_new();
+        const GirValueId buffer = import_buffer(module, 0x51, GIR_ACCESS_NONE);
+        const GirValueId image = transient_image(module, 64, 32, 1);
+        const GirValueId other = transient_image(module, 64, 32, 1);
+        switch (i) {
+        case 0: gir_copy_buffer_to_image(module, buffer, image); break;
+        case 1: gir_copy_buffer_to_image_region(module, buffer, image, &texels); break;
+        case 2: gir_copy_image_to_buffer(module, image, buffer); break;
+        case 3: gir_copy_image_to_buffer_region(module, image, buffer, &texels); break;
+        case 4: gir_update_buffer(module, buffer, sizeof(words), words, 0); break;
+        case 5: gir_copy_image(module, image, other); break;
+        default: gir_copy_image_region(module, image, other, &pixels); break;
+        }
+
+        gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+        CHECK(module->errors == 0);
+        CHECK(count_of_kind(module, kinds[i]) == 1);
+        if (count_of_kind(module, kinds[i]) == 1) {
+            CHECK(domain_of_kind(module, kinds[i], 0) == GIR_DOMAIN_TRANSFER);
+        }
+
+        gir_module_free(module);
+    }
+}
+
 int
 main(void) {
+    test_a_domain_after_a_copy_or_fill_moves_it();
+    test_a_dropped_call_leaves_the_copy_before_it();
+    test_a_skipped_copy_leaves_the_copy_before_it();
+    test_an_unknown_domain_moves_nothing();
+    test_a_domain_moves_every_copy_kind();
     test_plan_frame_matches_the_ssa_layer();
     test_views_match_the_ssa_layer();
     test_commands_take_handles_as_the_ssa_layer_takes_values();

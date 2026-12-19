@@ -268,16 +268,40 @@ gir_vulkan_name(GirVulkanContext *context, VkObjectType type, u64 handle, const 
     context->fn.vkSetDebugUtilsObjectNameEXT(context->device, &info);
 }
 
+// the distinct families of the context's queues, which concurrent resources are shared between
+static u32
+gir_vulkan_families(const GirVulkanContext *context, u32 families[GIR_VULKAN_QUEUES]) {
+    u32 families_len = 0;
+    for (u32 i = 0; i < context->queues_len; i++) {
+        GIR_BOOL is_listed = false;
+        for (u32 j = 0; j < families_len; j++) {
+            is_listed |= families[j] == context->queues[i].family;
+        }
+
+        if (!is_listed) {
+            families[families_len++] = context->queues[i].family;
+        }
+    }
+
+    return families_len;
+}
+
 GirResult
 gir_vulkan_create_buffer_resource(
     GirVulkanContext *context, u64 size, VkBufferUsageFlags usage, GirMemoryLocation location,
     const char *name, GirVulkanResource **out
 ) {
+    // the graph moves buffers between queues without ownership transfers, as vir does
+    u32 families[GIR_VULKAN_QUEUES];
+    const u32 families_len = gir_vulkan_families(context, families);
+    const GIR_BOOL is_concurrent = families_len > 1;
     const VkBufferCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = size,
         .usage = usage,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .sharingMode = is_concurrent ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = is_concurrent ? families_len : 0,
+        .pQueueFamilyIndices = is_concurrent ? families : GIR_NULLPTR,
     };
     VkBuffer buffer;
     const VkResult created =
@@ -352,18 +376,7 @@ gir_vulkan_create_image_resource(
     }
 
     u32 families[GIR_VULKAN_QUEUES];
-    u32 families_len = 0;
-    for (u32 i = 0; i < context->queues_len; i++) {
-        GIR_BOOL is_listed = false;
-        for (u32 j = 0; j < families_len; j++) {
-            is_listed |= families[j] == context->queues[i].family;
-        }
-
-        if (!is_listed) {
-            families[families_len++] = context->queues[i].family;
-        }
-    }
-
+    const u32 families_len = gir_vulkan_families(context, families);
     const GIR_BOOL is_concurrent = info->is_concurrent && families_len > 1;
     const VkImageCreateInfo create_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -479,6 +492,7 @@ gir_vulkan_image_of(VkImage handle, const GirImageInfo *info) {
         .usage = info->usage,
         .level_count = GIR_MAX(info->mip_levels, 1),
         .layer_count = GIR_MAX(info->array_layers, 1),
+        .is_concurrent = info->is_concurrent,
     };
 }
 

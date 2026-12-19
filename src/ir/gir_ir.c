@@ -389,6 +389,36 @@ gir_ir_closes_region(const GirIR *ir) {
     return ir->kind == GIR_IR_END_RENDERING || ir->kind == GIR_IR_END_COMPUTE;
 }
 
+GirDomainFlag *
+gir_ir_command_domain(GirIR *ir) {
+    switch (ir->kind) {
+    case GIR_IR_COPY_BUFFER_TO_IMAGE: return &ir->copy_buffer_to_image.domain;
+    case GIR_IR_COPY_IMAGE_TO_BUFFER: return &ir->copy_image_to_buffer.domain;
+    case GIR_IR_COPY_BUFFER: return &ir->copy_buffer.domain;
+    case GIR_IR_FILL_BUFFER: return &ir->fill_buffer.domain;
+    case GIR_IR_UPDATE_BUFFER: return &ir->update_buffer.domain;
+    case GIR_IR_COPY_IMAGE: return &ir->copy_image.domain;
+    default:;
+    }
+
+    return GIR_NULLPTR;
+}
+
+GirDomainFlag
+gir_ir_domain(const GirIR *ir) {
+    GirDomainFlag domain = GIR_DOMAIN_NONE;
+    if (ir->kind == GIR_IR_BEGIN_COMPUTE) {
+        domain = ir->begin_compute.domain;
+    } else {
+        const GirDomainFlag *command = gir_ir_command_domain((GirIR *)ir);
+        if (command) {
+            domain = *command;
+        }
+    }
+
+    return domain != GIR_DOMAIN_NONE ? domain : GIR_DOMAIN_GRAPHICS;
+}
+
 GirDrawContext *
 gir_ir_draw_context(GirIR *ir) {
     switch (ir->kind) {
@@ -827,27 +857,33 @@ gir_ir_write_shape(GirShapeWriter *writer, const GirIR *ir) {
         gir_shape_write_u32(writer, copy->buffer);
         gir_shape_write_u32(writer, copy->image);
         gir_shape_write_buffer_image_copy(writer, copy->has_region, &copy->region);
+        gir_shape_write_u32(writer, gir_ir_domain(ir));
     } break;
     case GIR_IR_COPY_IMAGE_TO_BUFFER: {
         const GirCopyImageToBuffer *copy = &ir->copy_image_to_buffer;
         gir_shape_write_u32(writer, copy->image);
         gir_shape_write_u32(writer, copy->buffer);
         gir_shape_write_buffer_image_copy(writer, copy->has_region, &copy->region);
+        gir_shape_write_u32(writer, gir_ir_domain(ir));
     } break;
     case GIR_IR_COPY_BUFFER: {
         gir_shape_write_u32(writer, ir->copy_buffer.src);
         gir_shape_write_u32(writer, ir->copy_buffer.dst);
+        gir_shape_write_u32(writer, gir_ir_domain(ir));
     } break;
     case GIR_IR_FILL_BUFFER: {
         gir_shape_write_u32(writer, ir->fill_buffer.buffer);
+        gir_shape_write_u32(writer, gir_ir_domain(ir));
     } break;
     case GIR_IR_UPDATE_BUFFER: {
         gir_shape_write_u32(writer, ir->update_buffer.buffer);
+        gir_shape_write_u32(writer, gir_ir_domain(ir));
     } break;
     case GIR_IR_COPY_IMAGE: {
         gir_shape_write_u32(writer, ir->copy_image.src);
         gir_shape_write_u32(writer, ir->copy_image.dst);
         gir_shape_write_image_copy(writer, ir->copy_image.has_region, &ir->copy_image.region);
+        gir_shape_write_u32(writer, gir_ir_domain(ir));
     } break;
     case GIR_IR_RESOLVE_IMAGE: {
         gir_shape_write_u32(writer, ir->resolve_image.src);

@@ -427,6 +427,51 @@ gir_vulkan_access(GirAccess access) {
     return flags;
 }
 
+VkPipelineStageFlags2
+gir_vulkan_family_stages(VkQueueFlags flags) {
+    if (flags & VK_QUEUE_GRAPHICS_BIT) {
+        return ~(VkPipelineStageFlags2)0;
+    }
+
+    // every family that runs commands runs transfers, whether or not it says so
+    VkPipelineStageFlags2 stages =
+        VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT |
+        VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT |
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT |
+        VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_RESOLVE_BIT |
+        VK_PIPELINE_STAGE_2_CLEAR_BIT;
+    if (flags & VK_QUEUE_COMPUTE_BIT) {
+        stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+                  VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
+                  VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_COPY_BIT_KHR |
+                  VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+    }
+
+    return stages;
+}
+
+void
+gir_vulkan_scope(
+    GirAccess access, VkPipelineStageFlags2 runs, VkPipelineStageFlags2 *stages,
+    VkAccessFlags2 *flags
+) {
+    *stages = VK_PIPELINE_STAGE_2_NONE;
+    *flags = VK_ACCESS_2_NONE;
+    for (GirAccess rest = access; rest != 0; rest &= rest - 1) {
+        const GirVulkanAccessMapping mapping = gir_vulkan_access_mapping(rest & (~rest + 1));
+        const VkPipelineStageFlags2 kept = mapping.stages & runs;
+        if (kept != mapping.stages) {
+            *stages |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        }
+
+        // an access none of whose stages run here happened elsewhere, the wait already covers it
+        if (kept != VK_PIPELINE_STAGE_2_NONE || mapping.stages == VK_PIPELINE_STAGE_2_NONE) {
+            *stages |= kept;
+            *flags |= mapping.flags;
+        }
+    }
+}
+
 typedef struct GirVulkanStageMapping GirVulkanStageMapping;
 struct GirVulkanStageMapping {
     GirShaderStage stage;

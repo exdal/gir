@@ -49,6 +49,9 @@ struct Structure {
     u32 region_mip;
     GirDomainFlag async_domain;
     GIR_BOOL is_sampler_null;
+    GIR_BOOL has_fill;
+    GirDomainFlag fill_domain;
+    GIR_BOOL is_texture_concurrent;
 };
 
 static const Payload FIRST = {
@@ -191,11 +194,17 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
         .level_count = structure->imported_levels,
         .base_layer = 0,
         .layer_count = 1,
+        .is_concurrent = structure->is_texture_concurrent,
     };
     const GirValueId texture = gir_import_image(module, &imported, GIR_ACCESS_FRAGMENT_SAMPLED);
     const GirValueId staging =
         gir_transient_buffer(module, &(GirBufferInfo){.size = payload->staging_size});
     gir_update_buffer(module, staging, sizeof(payload->upload), payload->upload, 0);
+    if (structure->has_fill) {
+        gir_fill_buffer(module, staging, 0, 0, GIR_WHOLE_SIZE);
+        gir_with_domain(module, structure->fill_domain);
+    }
+
     const GirBufferImageCopy region = {
         .image_offset = payload->region_offset,
         .image_extent = payload->region_extent,
@@ -357,6 +366,44 @@ test_hit_runs_the_new_payload(void) {
 
     gir_recording_driver_free(&alone);
     gir_module_free(module);
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_a_fill_domain_misses(void) {
+    Structure on_graphics = BASE;
+    on_graphics.has_fill = true;
+    on_graphics.fill_domain = GIR_DOMAIN_GRAPHICS;
+    Structure on_transfer = on_graphics;
+    on_transfer.fill_domain = GIR_DOMAIN_TRANSFER;
+
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    CHECK(run_frame(context, &FIRST, &on_graphics) == GIR_SUCCESS);
+    CHECK(run_frame(context, &FIRST, &on_transfer) == GIR_SUCCESS);
+    CHECK_STATS(context, .frames = 2, .misses = 2, .cached = 2);
+
+    CHECK(run_frame(context, &SECOND, &on_graphics) == GIR_SUCCESS);
+    CHECK_STATS(context, .frames = 3, .hits = 1, .misses = 2, .cached = 2);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+// a concurrent image needs no ownership transfers, so the two are different plans
+static void
+test_a_concurrent_import_misses(void) {
+    Structure concurrent = BASE;
+    Structure exclusive = concurrent;
+    concurrent.is_texture_concurrent = true;
+
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    CHECK(run_frame(context, &FIRST, &exclusive) == GIR_SUCCESS);
+    CHECK(run_frame(context, &FIRST, &concurrent) == GIR_SUCCESS);
+    CHECK_STATS(context, .frames = 2, .misses = 2, .cached = 2);
+
     gir_context_free(context);
     gir_recording_driver_free(&recording);
 }
@@ -754,6 +801,8 @@ int
 main(void) {
     test_hit_runs_the_new_payload();
     test_structure_misses();
+    test_a_fill_domain_misses();
+    test_a_concurrent_import_misses();
     test_least_recently_used_goes();
     test_reflection_misses();
     test_flush_empties_the_cache();

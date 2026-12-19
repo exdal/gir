@@ -95,6 +95,9 @@ struct GirModule {
     u32 errors;
     // what gir_after gave, the highest per queue, which is payload and not part of the shape
     GirSyncPointArray waits;
+    // the last instruction emitted, when it is a command gir_with_domain can move
+    GIR_BOOL has_command;
+    GirValueId command;
 };
 
 // reports a pass never ended and not yet dropped, which compiling leaves out

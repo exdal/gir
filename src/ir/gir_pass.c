@@ -465,16 +465,23 @@ gir_with_name(GirModule *module, const char *name) {
 
 void
 gir_with_domain(GirModule *module, GirDomainFlag domain) {
-    if (!module->pass.is_open || module->pass.kind == GIR_PASS_KIND_RENDERING) {
-        return;
-    }
-
     if (domain != GIR_DOMAIN_GRAPHICS && domain != GIR_DOMAIN_COMPUTE &&
         domain != GIR_DOMAIN_TRANSFER) {
         return;
     }
 
-    module->instructions.data[module->pass.begin].begin_compute.domain = domain;
+    if (module->pass.is_open) {
+        if (module->pass.kind != GIR_PASS_KIND_RENDERING) {
+            module->instructions.data[module->pass.begin].begin_compute.domain = domain;
+        }
+
+        return;
+    }
+
+    // between passes it moves the command just recorded, never one from before a dropped call
+    if (module->has_command && !module->is_in_pass && !module->is_pass_dropped) {
+        *gir_ir_command_domain(&module->instructions.data[module->command]) = domain;
+    }
 }
 
 void

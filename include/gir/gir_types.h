@@ -386,6 +386,9 @@ struct GirImage {
     u32 level_count;
     u32 base_layer;
     u32 layer_count;
+    // made with concurrent sharing, so it moves between queue families without ownership transfers
+    // and is not handed back to graphics at the end of a frame that used it on another queue
+    GIR_BOOL is_concurrent;
 };
 
 typedef union GirClearValue GirClearValue;

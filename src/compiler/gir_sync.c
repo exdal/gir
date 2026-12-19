@@ -388,11 +388,15 @@ gir_sync_extent(u32 count) {
 }
 
 // images the graph does not create keep their sharing mode, so moves need an ownership transfer
+// unless the import says they were made concurrent
 static GIR_BOOL
 gir_sync_is_exclusive(const GirSyncState *sync, GirValueId root) {
     const GirIR *ir = gir_module_get(sync->module, root);
+    if (ir->kind != GIR_IR_CONSTRUCT_IMAGE) {
+        return true;
+    }
 
-    return ir->kind != GIR_IR_CONSTRUCT_IMAGE || ir->construct_image.is_imported;
+    return ir->construct_image.is_imported && !ir->construct_image.is_concurrent;
 }
 
 static void
@@ -1050,6 +1054,37 @@ gir_sync_copy_range(GIR_BOOL has_region, u32 mip, u32 base_layer, u32 layer_coun
     };
 }
 
+// exclusive imported images rest with the graphics family between runs, as the next run imports them
+static void
+gir_sync_hand_back(GirSyncState *sync) {
+    for (u32 i = 0; i < sync->image_roots.len; i++) {
+        const GirValueId root = sync->image_roots.data[i];
+        if (!gir_sync_is_exclusive(sync, root)) {
+            continue;
+        }
+
+        GirImageSegmentArray *segments = gir_sync_table_segments(sync, &sync->images, i);
+        for (u32 j = 0; j < segments->len; j++) {
+            GirImageSegment *segment = &segments->data[j];
+            const GirDomainFlag others =
+                gir_sync_difference(segment->state.owner, GIR_DOMAIN_GRAPHICS);
+            if (others == GIR_DOMAIN_NONE || segment->state.is_undefined ||
+                !gir_sync_crosses_family(sync, others)) {
+                continue;
+            }
+
+            segment->state = gir_sync_cross(
+                sync,
+                root,
+                segment->range,
+                segment->state,
+                others,
+                segment->state.access
+            );
+        }
+    }
+}
+
 static void
 gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize index) {
     const GirModule *module = sync->module;
@@ -1190,33 +1225,7 @@ gir_sync_instruction(GirSyncState *sync, GirValueId id, const GirIR *ir, usize i
         sync->is_exporting = false;
     } break;
     case GIR_IR_RETURN: {
-        // imported images rest with the graphics family between runs
-        for (u32 i = 0; i < sync->image_roots.len; i++) {
-            const GirValueId root = sync->image_roots.data[i];
-            if (!gir_sync_is_exclusive(sync, root)) {
-                continue;
-            }
-
-            GirImageSegmentArray *segments = gir_sync_table_segments(sync, &sync->images, i);
-            for (u32 j = 0; j < segments->len; j++) {
-                GirImageSegment *segment = &segments->data[j];
-                const GirDomainFlag others =
-                    gir_sync_difference(segment->state.owner, GIR_DOMAIN_GRAPHICS);
-                if (others == GIR_DOMAIN_NONE || segment->state.is_undefined ||
-                    !gir_sync_crosses_family(sync, others)) {
-                    continue;
-                }
-
-                segment->state = gir_sync_cross(
-                    sync,
-                    root,
-                    segment->range,
-                    segment->state,
-                    others,
-                    segment->state.access
-                );
-            }
-        }
+        gir_sync_hand_back(sync);
     } break;
     default:;
     }
@@ -1235,12 +1244,14 @@ gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches) 
     gir_array_reserve(sync.arena, &sync.order, (u32)program->instructions_len * 2);
 
     GIR_BOOL has_batch = false;
+    GIR_BOOL is_returned = false;
     u64 current_batch = 0;
     for (usize i = 0; i < program->instructions_len; i++) {
         const GirValueId id = program->instructions[i];
         const GirIR ir = module->instructions.data[id];
         if (ir.kind == GIR_IR_RETURN) {
             has_batch = false;
+            is_returned = true;
             sync.queue = GIR_DOMAIN_GRAPHICS;
         } else {
             const u64 *found = gir_map_get(batches, id);
@@ -1258,6 +1269,13 @@ gir_program_sync(GirProgram *program, GirModule *module, const GirMap *batches) 
 
         gir_sync_instruction(&sync, id, &ir, i);
         gir_array_push(sync.arena, &sync.order, id);
+    }
+
+    // a frame without a return still ends as one would, on graphics
+    if (!is_returned) {
+        sync.queue = GIR_DOMAIN_GRAPHICS;
+        gir_sync_open_at(&sync, sync.order.len);
+        gir_sync_hand_back(&sync);
     }
 
     if (sync.is_failed) {

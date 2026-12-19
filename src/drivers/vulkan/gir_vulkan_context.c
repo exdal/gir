@@ -90,6 +90,7 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_INSTANCE(fn, get, instance, vkGetPhysicalDeviceProperties2);
     GIR_VK_INSTANCE(fn, get, instance, vkGetPhysicalDeviceMemoryProperties);
     GIR_VK_INSTANCE(fn, get, instance, vkGetPhysicalDeviceFormatProperties);
+    GIR_VK_INSTANCE(fn, get, instance, vkGetPhysicalDeviceQueueFamilyProperties);
     if (!fn->vkGetDeviceProcAddr) {
         return false;
     }
@@ -186,7 +187,8 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
         fn->vkCmdResolveImage && fn->vkCmdCopyBufferToImage && fn->vkCmdCopyImageToBuffer &&
         fn->vkCmdClearColorImage && fn->vkCmdClearDepthStencilImage && fn->vkCreateQueryPool &&
         fn->vkDestroyQueryPool && fn->vkCmdResetQueryPool && fn->vkGetPhysicalDeviceProperties2 &&
-        fn->vkGetPhysicalDeviceMemoryProperties && fn->vkGetPhysicalDeviceFormatProperties;
+        fn->vkGetPhysicalDeviceMemoryProperties && fn->vkGetPhysicalDeviceFormatProperties &&
+        fn->vkGetPhysicalDeviceQueueFamilyProperties;
     if (!is_complete) {
         return false;
     }
@@ -284,9 +286,28 @@ gir_vulkan_add_queue(GirVulkanContext *context, const GirVulkanQueue *queue) {
         }
     }
 
+    u32 families_len = 0;
+    context->fn.vkGetPhysicalDeviceQueueFamilyProperties(
+        context->physical_device,
+        &families_len,
+        GIR_NULLPTR
+    );
+    Temp scratch = temp_begin(context->arena);
+    VkQueueFamilyProperties *families =
+        push_array(scratch.arena, VkQueueFamilyProperties, GIR_MAX(families_len, 1));
+    context->fn.vkGetPhysicalDeviceQueueFamilyProperties(
+        context->physical_device,
+        &families_len,
+        families
+    );
+    // a family the device does not list is taken to run everything
+    const VkQueueFlags flags =
+        queue->family < families_len ? families[queue->family].queueFlags : VK_QUEUE_GRAPHICS_BIT;
+    temp_end(scratch);
     context->queues[context->queues_len] = (GirVulkanQueueState){
         .queue = queue->queue,
         .family = queue->family,
+        .stages = gir_vulkan_family_stages(flags),
     };
 
     return context->queues_len++;

@@ -119,11 +119,6 @@ gir_schedule_is_command(const GirIR *ir) {
     return (gir_ir_side_effects(ir) & (GIR_SIDE_EFFECT_COMMAND | GIR_SIDE_EFFECT_EXTERNAL)) != 0;
 }
 
-static GirDomainFlag
-gir_schedule_domain_of(const GirIR *ir) {
-    return ir->kind == GIR_IR_BEGIN_COMPUTE ? ir->begin_compute.domain : GIR_DOMAIN_GRAPHICS;
-}
-
 static GIR_BOOL
 gir_schedule_has_index(const GirIndexArray *indices, u32 index) {
     for (u32 i = 0; i < indices->len; i++) {
@@ -193,9 +188,10 @@ gir_schedule_build_units(
 
             unit.kind =
                 ir->kind == GIR_IR_BEGIN_COMPUTE ? GIR_SCHEDULE_COMPUTE : GIR_SCHEDULE_GRAPHICS;
-            unit.domain = gir_schedule_domain_of(ir);
+            unit.domain = gir_ir_domain(ir);
         } else if (gir_schedule_is_command(ir)) {
             unit.kind = GIR_SCHEDULE_TRANSFER;
+            unit.domain = gir_ir_domain(ir);
         }
 
         for (usize at = unit.first; at <= unit.last; at++) {
@@ -215,12 +211,7 @@ gir_schedule_skip_run(GirSchedule *schedule, const GirValueId *run, usize run_le
     for (usize i = 0; i < run_len; i++) {
         const GirIR *ir = gir_module_get(schedule->module, run[i]);
         if (gir_schedule_is_command(ir)) {
-            gir_schedule_set_batch(
-                schedule,
-                run[i],
-                schedule->next_batch++,
-                gir_schedule_domain_of(ir)
-            );
+            gir_schedule_set_batch(schedule, run[i], schedule->next_batch++, gir_ir_domain(ir));
         }
 
         gir_array_push(schedule->arena, &schedule->result, run[i]);

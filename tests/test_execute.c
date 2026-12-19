@@ -634,6 +634,109 @@ imported_image(GirModule *module, u32 base_level, u32 level_count) {
     return gir_ssa_import_image(module, &image, GIR_ACCESS_NONE);
 }
 
+static GirValueId
+imported_image_with(GirModule *module, u64 handle, GIR_BOOL is_concurrent) {
+    const GirImage image = {
+        .external = {.handle = handle},
+        .extent = {64, 32, 1},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .samples = GIR_SAMPLES_1,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .usage = GIR_IMAGE_USAGE_TRANSFER_SRC | GIR_IMAGE_USAGE_TRANSFER_DST,
+        .level_count = 1,
+        .layer_count = 1,
+        .is_concurrent = is_concurrent,
+    };
+
+    return gir_ssa_import_image(module, &image, GIR_ACCESS_NONE);
+}
+
+// an upload on transfer into an imported image
+static GirResult
+upload_on_transfer(GIR_BOOL is_concurrent, Mock *mock) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 4096);
+    const GirValueId image = imported_image_with(module, 9, is_concurrent);
+    const GirValueId uploaded = gir_ssa_copy_buffer_to_image(module, buffer, image);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+    const GirResult result = compile_and_execute(module, uploaded, mock);
+    gir_module_free(module);
+
+    return result;
+}
+
+static void
+test_a_fill_on_transfer_is_one_transfer_submit(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 64);
+    const GirValueId filled = gir_ssa_fill_buffer(module, buffer, 7, 0, GIR_WHOLE_SIZE);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, filled, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len == 1);
+    if (mock.submits_len == 1) {
+        CHECK(mock.submits[0].domain == GIR_DOMAIN_TRANSFER);
+        CHECK(mock.lists_len[0] == 1);
+        CHECK(mock.submits[0].waits_len == 0);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_a_copy_into_a_concurrent_image_stays_on_transfer(void) {
+    Mock mock;
+    CHECK(upload_on_transfer(true, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len == 1);
+    if (mock.submits_len == 1) {
+        CHECK(mock.submits[0].domain == GIR_DOMAIN_TRANSFER);
+    }
+}
+
+// the exclusive image is handed back to graphics at the frame's end, with no return asked for
+static void
+test_a_copy_into_an_exclusive_image_goes_back_to_graphics(void) {
+    Mock mock;
+    CHECK(upload_on_transfer(false, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len >= 2);
+    if (mock.submits_len >= 2) {
+        CHECK(mock.submits[0].domain == GIR_DOMAIN_TRANSFER);
+    }
+
+    GIR_BOOL is_on_graphics = false;
+    for (u32 i = 0; i < mock.submits_len; i++) {
+        is_on_graphics = is_on_graphics || mock.submits[i].domain == GIR_DOMAIN_GRAPHICS;
+    }
+
+    CHECK(is_on_graphics);
+    CHECK(mock.submits_len > 0);
+    if (mock.submits_len > 0) {
+        CHECK(mock.submits[mock.submits_len - 1].domain == GIR_DOMAIN_GRAPHICS);
+    }
+}
+
+static void
+test_a_domain_after_a_blit_moves_nothing(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = imported_buffer(module, 1, 4096);
+    const GirValueId source = imported_image_with(module, 9, true);
+    const GirValueId target = imported_image_with(module, 10, true);
+    const GirValueId uploaded = gir_ssa_copy_buffer_to_image(module, buffer, source);
+    const GirValueId blitted = gir_ssa_blit(module, uploaded, target, GIR_FILTER_LINEAR);
+    gir_with_domain(module, GIR_DOMAIN_TRANSFER);
+
+    Mock mock;
+    CHECK(compile_and_execute(module, blitted, &mock) == GIR_SUCCESS);
+    CHECK(mock.submits_len >= 1);
+    for (u32 i = 0; i < mock.submits_len; i++) {
+        CHECK(mock.submits[i].domain == GIR_DOMAIN_GRAPHICS);
+    }
+
+    gir_module_free(module);
+}
+
 static void
 test_whole_buffer_copy_takes_the_smaller_size(void) {
     GirModule *module = gir_module_new();
@@ -1697,6 +1800,10 @@ test_acceleration_structure_copy_is_recorded(void) {
 int
 main(void) {
     test_whole_buffer_copy_takes_the_smaller_size();
+    test_a_fill_on_transfer_is_one_transfer_submit();
+    test_a_copy_into_a_concurrent_image_stays_on_transfer();
+    test_a_copy_into_an_exclusive_image_goes_back_to_graphics();
+    test_a_domain_after_a_blit_moves_nothing();
     test_transient_buffer_is_created_and_filled_whole();
     test_views_are_absolute_within_the_image();
     test_whole_upload_covers_the_view();

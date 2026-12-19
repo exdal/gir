@@ -140,6 +140,8 @@ struct GirCopyBufferToImage {
     GirValueId image;
     GIR_BOOL has_region;
     GirBufferImageCopy region;
+    // none runs on graphics
+    GirDomainFlag domain;
 };
 
 typedef struct GirCopyImageToBuffer GirCopyImageToBuffer;
@@ -148,6 +150,7 @@ struct GirCopyImageToBuffer {
     GirValueId buffer;
     GIR_BOOL has_region;
     GirBufferImageCopy region;
+    GirDomainFlag domain;
 };
 
 typedef struct GirCopyBuffer GirCopyBuffer;
@@ -155,6 +158,7 @@ struct GirCopyBuffer {
     GirValueId src;
     GirValueId dst;
     GirBufferCopy region;
+    GirDomainFlag domain;
 };
 
 typedef struct GirFillBuffer GirFillBuffer;
@@ -163,6 +167,7 @@ struct GirFillBuffer {
     u64 offset;
     u64 size;
     u32 data;
+    GirDomainFlag domain;
 };
 
 typedef struct GirUpdateBuffer GirUpdateBuffer;
@@ -171,6 +176,7 @@ struct GirUpdateBuffer {
     u32 data_len;
     const u8 *data;
     u64 offset;
+    GirDomainFlag domain;
 };
 
 typedef struct GirCopyImage GirCopyImage;
@@ -179,6 +185,7 @@ struct GirCopyImage {
     GirValueId dst;
     GIR_BOOL has_region;
     GirImageCopy region;
+    GirDomainFlag domain;
 };
 
 typedef struct GirResolveImage GirResolveImage;
@@ -649,6 +656,10 @@ GirSideEffect gir_ir_side_effects(const GirIR *ir);
 GIR_BOOL gir_ir_is_terminator(const GirIR *ir);
 GIR_BOOL gir_ir_opens_region(const GirIR *ir);
 GIR_BOOL gir_ir_closes_region(const GirIR *ir);
+// the queue an instruction runs on: a compute pass's, a copy's, fill's or update's, else graphics
+GirDomainFlag gir_ir_domain(const GirIR *ir);
+// the domain of a copy, fill or update, which a transfer queue can run, GIR_NULLPTR for the rest
+GirDomainFlag *gir_ir_command_domain(GirIR *ir);
 // the pipeline a draw or dispatch runs, GIR_NULLPTR for everything else
 const GirPipelineId *gir_ir_pipeline_of(const GirIR *ir);
 GirDrawContext *gir_ir_draw_context(GirIR *ir);

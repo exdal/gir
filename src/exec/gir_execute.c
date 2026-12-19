@@ -2296,7 +2296,7 @@ static void
 gir_exec_route(GirExec *exec, const GirIR *ir) {
     switch (ir->kind) {
     case GIR_IR_BEGIN_COMPUTE: {
-        gir_exec_switch_to(exec, ir->begin_compute.domain);
+        gir_exec_switch_to(exec, gir_ir_domain(ir));
         exec->is_in_pass = true;
 
         return;
@@ -2313,7 +2313,7 @@ gir_exec_route(GirExec *exec, const GirIR *ir) {
 
     const GirSideEffect routed = GIR_SIDE_EFFECT_COMMAND | GIR_SIDE_EFFECT_EXTERNAL;
     if (!exec->is_in_pass && (gir_ir_side_effects(ir) & routed) != 0) {
-        gir_exec_switch_to(exec, GIR_DOMAIN_GRAPHICS);
+        gir_exec_switch_to(exec, gir_ir_domain(ir));
     }
 }
 

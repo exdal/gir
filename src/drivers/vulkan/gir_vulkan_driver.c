@@ -879,10 +879,13 @@ gir_vulkan_add_barrier(
         }
     }
 
-    VkPipelineStageFlags2 src_stages = gir_vulkan_stages(barrier->src_access);
-    VkAccessFlags2 src_access = gir_vulkan_access(barrier->src_access);
-    VkPipelineStageFlags2 dst_stages = gir_vulkan_stages(barrier->dst_access);
-    VkAccessFlags2 dst_access = gir_vulkan_access(barrier->dst_access);
+    const VkPipelineStageFlags2 runs = gir_vulkan_domain_queue(context, list->domain)->stages;
+    VkPipelineStageFlags2 src_stages;
+    VkAccessFlags2 src_access;
+    gir_vulkan_scope(barrier->src_access, runs, &src_stages, &src_access);
+    VkPipelineStageFlags2 dst_stages;
+    VkAccessFlags2 dst_access;
+    gir_vulkan_scope(barrier->dst_access, runs, &dst_stages, &dst_access);
     if (is_release) {
         dst_stages = VK_PIPELINE_STAGE_2_NONE;
         dst_access = VK_ACCESS_2_NONE;

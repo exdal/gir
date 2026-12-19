@@ -36,6 +36,8 @@ gir_frontend_error(GirModule *module, const char *format, ...) {
     va_end(args);
 
     module->errors++;
+    // a later gir_with_domain must not move a command recorded before the dropped call
+    module->has_command = false;
     if (module->is_in_pass) {
         gir_frontend_drop_pass(module);
     }
