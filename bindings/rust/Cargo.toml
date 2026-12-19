@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["gir-sys", "gir"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+gir-sys = { path = "gir-sys" }
+ash = "0.38.0"
+bitflags = "2"
+log = "0.4"
+
+[workspace.lints]
