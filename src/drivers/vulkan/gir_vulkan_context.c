@@ -35,7 +35,8 @@ gir_vulkan_load_features(GirVulkanContext *context) {
 
     if (features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) {
         GIR_VK_DEVICE_OR(fn, device, vkWaitSemaphores, vkWaitSemaphoresKHR);
-        if (!fn->vkWaitSemaphores) {
+        GIR_VK_DEVICE_OR(fn, device, vkGetSemaphoreCounterValue, vkGetSemaphoreCounterValueKHR);
+        if (!fn->vkWaitSemaphores || !fn->vkGetSemaphoreCounterValue) {
             return false;
         }
     }
@@ -102,6 +103,7 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     GIR_VK_DEVICE(fn, device, vkDestroyFence);
     GIR_VK_DEVICE(fn, device, vkWaitForFences);
     GIR_VK_DEVICE(fn, device, vkResetFences);
+    GIR_VK_DEVICE(fn, device, vkGetFenceStatus);
     GIR_VK_DEVICE(fn, device, vkGetSwapchainImagesKHR);
     GIR_VK_DEVICE(fn, device, vkAcquireNextImageKHR);
     GIR_VK_DEVICE(fn, device, vkQueuePresentKHR);
@@ -176,14 +178,14 @@ gir_vulkan_load(GirVulkanContext *context, PFN_vkGetInstanceProcAddr get) {
     const GIR_BOOL is_complete =
         fn->vkDeviceWaitIdle && fn->vkCreateSemaphore && fn->vkDestroySemaphore &&
         fn->vkCreateFence && fn->vkDestroyFence && fn->vkWaitForFences && fn->vkResetFences &&
-        fn->vkQueueSubmit && fn->vkCreateCommandPool && fn->vkDestroyCommandPool &&
-        fn->vkResetCommandPool && fn->vkAllocateCommandBuffers && fn->vkBeginCommandBuffer &&
-        fn->vkEndCommandBuffer && fn->vkCreateBuffer && fn->vkDestroyBuffer && fn->vkCreateImage &&
-        fn->vkDestroyImage && fn->vkGetBufferMemoryRequirements &&
-        fn->vkGetImageMemoryRequirements && fn->vkAllocateMemory && fn->vkFreeMemory &&
-        fn->vkMapMemory && fn->vkBindBufferMemory && fn->vkBindImageMemory &&
-        fn->vkCmdPipelineBarrier && fn->vkCmdCopyBuffer && fn->vkCmdFillBuffer &&
-        fn->vkCmdUpdateBuffer && fn->vkCmdCopyImage && fn->vkCmdBlitImage &&
+        fn->vkGetFenceStatus && fn->vkQueueSubmit && fn->vkCreateCommandPool &&
+        fn->vkDestroyCommandPool && fn->vkResetCommandPool && fn->vkAllocateCommandBuffers &&
+        fn->vkBeginCommandBuffer && fn->vkEndCommandBuffer && fn->vkCreateBuffer &&
+        fn->vkDestroyBuffer && fn->vkCreateImage && fn->vkDestroyImage &&
+        fn->vkGetBufferMemoryRequirements && fn->vkGetImageMemoryRequirements &&
+        fn->vkAllocateMemory && fn->vkFreeMemory && fn->vkMapMemory && fn->vkBindBufferMemory &&
+        fn->vkBindImageMemory && fn->vkCmdPipelineBarrier && fn->vkCmdCopyBuffer &&
+        fn->vkCmdFillBuffer && fn->vkCmdUpdateBuffer && fn->vkCmdCopyImage && fn->vkCmdBlitImage &&
         fn->vkCmdResolveImage && fn->vkCmdCopyBufferToImage && fn->vkCmdCopyImageToBuffer &&
         fn->vkCmdClearColorImage && fn->vkCmdClearDepthStencilImage && fn->vkCreateQueryPool &&
         fn->vkDestroyQueryPool && fn->vkCmdResetQueryPool && fn->vkGetPhysicalDeviceProperties2 &&
@@ -402,9 +404,16 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
         return GIR_ERROR_UNSUPPORTED;
     }
 
+    GirMutex *mutex = gir_mutex_new();
+    if (!mutex) {
+        return GIR_ERROR_OUT_OF_MEMORY;
+    }
+
     Arena *arena = ARENA_ALLOC();
     GirVulkanContext *context = push_array(arena, GirVulkanContext, 1);
     context->arena = arena;
+    context->mutex = mutex;
+    context->memory_arena = ARENA_ALLOC();
     context->instance = info->instance;
     context->physical_device = info->physical_device;
     context->device = info->device;
@@ -412,6 +421,8 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
     context->execution_model = execution_model;
     context->free_pipeline = GIR_INVALID_PIPELINE;
     if (!gir_vulkan_load(context, info->get_instance_proc_addr)) {
+        arena_release(context->memory_arena);
+        gir_mutex_free(mutex);
         arena_release(arena);
 
         return GIR_ERROR_DRIVER;
@@ -444,13 +455,13 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
 GirResult
 gir_vulkan_wait_idle(GirVulkanContext *context) {
     const VkResult result = context->fn.vkDeviceWaitIdle(context->device);
-    switch (result) {
-    case VK_SUCCESS: return GIR_SUCCESS;
-    case VK_ERROR_DEVICE_LOST: return GIR_ERROR_DEVICE_LOST;
-    default:;
+    if (result == VK_SUCCESS) {
+        gir_vulkan_reap(context, false);
+
+        return GIR_SUCCESS;
     }
 
-    return GIR_ERROR_DRIVER;
+    return result == VK_ERROR_DEVICE_LOST ? GIR_ERROR_DEVICE_LOST : GIR_ERROR_DRIVER;
 }
 
 void
@@ -464,6 +475,9 @@ gir_vulkan_context_free(GirVulkanContext *context) {
         gir_vulkan_ring_free(context->rings);
     }
 
+    // the device is idle and no frame is left, so every free is done
+    gir_vulkan_reap(context, true);
+
     gir_vulkan_destroy_pipelines(context);
     gir_vulkan_destroy_render_passes(context);
 
@@ -475,6 +489,8 @@ gir_vulkan_context_free(GirVulkanContext *context) {
     }
 
     gir_vulkan_free_blocks(context);
+    arena_release(context->memory_arena);
+    gir_mutex_free(context->mutex);
     arena_release(context->arena);
 }
 
@@ -482,6 +498,7 @@ GirDriver
 gir_vulkan_driver(GirVulkanContext *context) {
     GirDriver driver = {.user = context, .execution_model = context->execution_model};
     gir_vulkan_driver_ops(&driver);
+    gir_vulkan_memory_ops(&driver);
     gir_vulkan_pipeline_ops(context, &driver);
     gir_vulkan_rendering_ops(context, &driver);
 

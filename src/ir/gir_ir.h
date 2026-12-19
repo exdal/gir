@@ -635,6 +635,8 @@ struct GirResourceResolution {
 };
 
 GirAspect gir_format_aspect(GirFormat format);
+// bytes per texel, 0 for a block-compressed format or one whose size the device picks
+u32 gir_format_size(GirFormat format);
 // a barrier with no resource orders every buffer access
 GIR_BOOL gir_barrier_is_memory(const GirBarrier *barrier);
 

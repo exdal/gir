@@ -21,7 +21,8 @@ driver.create_pipeline(driver.user, &triangle_info, &triangle);
 GirContext *context = gir_context_new(&driver);
 
 // every frame
-GirModule *frame = gir_begin(context);
+GirModule *frame;
+gir_begin(context, &frame);
 const GirValueId target =
     gir_acquire_next_image(frame, &swapchain, GIR_FORMAT_BGRA8_SRGB, GIR_SAMPLES_1, &extent);
 // becomes the pass's load op
@@ -44,10 +45,6 @@ cmake -S . -B build -G Ninja
 cmake --build build
 cd build && ctest
 ```
-
-`test_vulkan` builds when CMake finds Vulkan and glslc, and skips when there is no device. `-DGIR_REQUIRE_VULKAN_TESTS=ON` makes both a failure, as CI does on Linux with lavapipe.
-
-xmake builds just the libraries, as xmake packages use them: `xmake`, then `xmake install -o <dir>`. The tests build with CMake only.
 
 ## License
 

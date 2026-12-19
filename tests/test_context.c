@@ -1,6 +1,7 @@
 // the cached plan has to log what compiling the frame afresh logs
 
 #include "base/gir_arena.h"
+#include "gir/gir_allocator.h"
 #include "gir/gir_context.h"
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
@@ -278,6 +279,7 @@ record_frame(GirModule *module, const Payload *payload, const Structure *structu
 static GirContext *
 context_new(GirRecordingDriver *recording) {
     gir_recording_driver_init(recording);
+    gir_recording_driver_enable_rings(recording);
     recording->driver.pipelines = PIPELINES;
     GirContext *context = gir_context_new(&recording->driver);
     CHECK(context != GIR_NULLPTR);
@@ -285,9 +287,18 @@ context_new(GirRecordingDriver *recording) {
     return context;
 }
 
+static GirModule *
+begin(GirContext *context) {
+    GirModule *module = GIR_NULLPTR;
+    CHECK(gir_begin(context, &module) == GIR_SUCCESS);
+    CHECK(module != GIR_NULLPTR);
+
+    return module;
+}
+
 static GirResult
 run_frame(GirContext *context, const Payload *payload, const Structure *structure) {
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin(context);
     record_frame(module, payload, structure);
 
     return gir_submit(context, GIR_NULLPTR);
@@ -342,6 +353,7 @@ test_hit_runs_the_new_payload(void) {
     // the second frame on a driver as fresh as the standalone run's, so the logs line up
     gir_recording_driver_free(&recording);
     gir_recording_driver_init(&recording);
+    gir_recording_driver_enable_rings(&recording);
     recording.driver.pipelines = PIPELINES;
     CHECK(run_frame(context, &SECOND, &BASE) == GIR_SUCCESS);
     CHECK_STATS(context, .frames = 2, .hits = 1, .misses = 1, .cached = 1);
@@ -358,11 +370,11 @@ test_hit_runs_the_new_payload(void) {
         gir_program_free(program);
     }
 
-    CHECK(strlen(gir_recording_driver_log(&alone)) != 0);
-    CHECK(gir_recording_logs_equal(
-        gir_recording_driver_log(&recording),
-        gir_recording_driver_log(&alone)
-    ));
+    // past the first line, a begin_frame which names the context's ring and not the driver's
+    const char *log = strchr(gir_recording_driver_log(&recording), '\n');
+    const char *alone_log = strchr(gir_recording_driver_log(&alone), '\n');
+    CHECK(log != GIR_NULLPTR && alone_log != GIR_NULLPTR);
+    CHECK(gir_recording_logs_equal(log, alone_log));
 
     gir_recording_driver_free(&alone);
     gir_module_free(module);
@@ -536,8 +548,10 @@ test_failed_compile_caches_nothing(void) {
     GirContext *context = context_new(&recording);
     CHECK(run_frame(context, &FIRST, &unsampled) == GIR_ERROR_INVALID_PROGRAM);
     CHECK_STATS(context, .frames = 1, .misses = 1, .failures = 1, .cached = 0);
-    // the frame did not reach the driver
-    CHECK(strlen(gir_recording_driver_log(&recording)) == 0);
+    // begin claimed the frame, and the failed compile gave it back without running anything
+    CHECK(strstr(gir_recording_driver_log(&recording), "abort_frame") != GIR_NULLPTR);
+    CHECK(strstr(gir_recording_driver_log(&recording), "submit_frame") == GIR_NULLPTR);
+    CHECK(strstr(gir_recording_driver_log(&recording), "cmd_") == GIR_NULLPTR);
 
     CHECK(run_frame(context, &FIRST, &unsampled) == GIR_ERROR_INVALID_PROGRAM);
     CHECK_STATS(context, .frames = 2, .misses = 2, .failures = 2, .cached = 0);
@@ -558,9 +572,9 @@ test_calls_out_of_order(void) {
     CHECK_STATS(context, .frames = 0);
 
     // beginning again drops what was recorded
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin(context);
     record_frame(module, &FIRST, &BASE);
-    CHECK(gir_begin(context) == module);
+    CHECK(begin(context) == module);
     CHECK(module->instructions.len == 0);
     record_frame(module, &SECOND, &BASE);
     // the present is the last instruction the frame records
@@ -575,7 +589,7 @@ test_calls_out_of_order(void) {
     CHECK_STATS(context, .frames = 1, .misses = 1, .cached = 1);
 
     // a pass left open is dropped and the rest of the frame runs
-    module = gir_begin(context);
+    module = begin(context);
     const GirValueId buffer = gir_transient_buffer(module, &(GirBufferInfo){.size = 64});
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_WRITE}};
     gir_begin_compute(module, attachments, 1);
@@ -615,7 +629,7 @@ test_frames_reuse_the_module(void) {
         CHECK(run_frame(context, &FIRST, &BASE) == GIR_SUCCESS);
     }
 
-    Arena *arena = gir_begin(context)->arena;
+    Arena *arena = begin(context)->arena;
     CHECK(run_frame(context, &FIRST, &BASE) == GIR_SUCCESS);
     const ArenaSize warm = arena_size(arena);
     CHECK(warm.pos > ARENA_HEADER_SIZE);
@@ -637,7 +651,7 @@ test_frames_reuse_the_module(void) {
 
 static GirResult
 run_frame_sync_point(GirContext *context, const Structure *structure, GirSyncPoint *sync_point) {
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin(context);
     record_frame(module, &FIRST, structure);
 
     return gir_submit(context, sync_point);
@@ -763,7 +777,7 @@ static void
 test_after_reaches_the_driver_for_one_frame(void) {
     GirRecordingDriver recording;
     GirContext *context = context_new(&recording);
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin(context);
     record_frame(module, &FIRST, &BASE);
     gir_after(module, (GirSyncPoint){.queue = 0, .value = 5});
     CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
@@ -783,7 +797,7 @@ test_frames_differing_in_waits_hit_the_cache(void) {
     GirRecordingDriver recording;
     GirContext *context = context_new(&recording);
     for (u64 i = 0; i < 2; i++) {
-        GirModule *module = gir_begin(context);
+        GirModule *module = begin(context);
         record_frame(module, &FIRST, &BASE);
         gir_after(module, (GirSyncPoint){.queue = 0, .value = 5 + 4 * i});
         CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
@@ -794,6 +808,308 @@ test_frames_differing_in_waits_hit_the_cache(void) {
     CHECK(count_of(gir_recording_driver_log(&recording), " waits=[{0,9}]\n") == 1);
 
     gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+#define MAPPED_BYTES 16
+
+// a frame buffer's id and the bytes the host wrote, checked against its memory at execute
+typedef struct MappedCheck MappedCheck;
+struct MappedCheck {
+    GirValueId buffer;
+    u8 expected[MAPPED_BYTES];
+    u32 *matched;
+};
+
+static void
+check_mapped(void *user, GirRecorder *recorder) {
+    const MappedCheck *check = user;
+    GirBuffer buffer;
+    if (!gir_recorder_buffer(recorder, check->buffer, &buffer)) {
+        return;
+    }
+
+    if (buffer.mapped != GIR_NULLPTR &&
+        memcmp(buffer.mapped, check->expected, sizeof(check->expected)) == 0) {
+        (*check->matched)++;
+    }
+}
+
+// two frame buffers of seed's size and bytes, which a compute pass reads and checks
+static void
+record_mapped_frame(GirContext *context, GirModule *module, u8 seed, u32 *matched) {
+    const GirAllocator frame = gir_frame_allocator(context);
+    GirValueId ids[2] = {GIR_INVALID_VALUE, GIR_INVALID_VALUE};
+    MappedCheck checks[2];
+    for (u32 i = 0; i < 2; i++) {
+        const GirBufferInfo info = {
+            .size = MAPPED_BYTES + seed * (i + 1),
+            .usage = GIR_BUFFER_USAGE_STORAGE,
+            .location = GIR_MEMORY_LOCATION_CPU_TO_GPU,
+        };
+        GirBuffer buffer;
+        CHECK(gir_allocate_buffer(&frame, &info, &buffer) == GIR_SUCCESS);
+        CHECK(buffer.mapped != GIR_NULLPTR);
+        ids[i] = gir_import_buffer(module, &buffer, GIR_ACCESS_HOST_WRITE);
+        checks[i] = (MappedCheck){.buffer = ids[i], .matched = matched};
+        for (u32 b = 0; b < MAPPED_BYTES; b++) {
+            checks[i].expected[b] = (u8)(seed * 32 + i * MAPPED_BYTES + b);
+        }
+
+        if (buffer.mapped != GIR_NULLPTR) {
+            memcpy(buffer.mapped, checks[i].expected, sizeof(checks[i].expected));
+        }
+    }
+
+    const GirResourceAccess attachments[] = {
+        {ids[0], GIR_ACCESS_COMPUTE_READ},
+        {ids[1], GIR_ACCESS_COMPUTE_RW},
+    };
+    gir_begin_compute(module, attachments, 2);
+    gir_record(module, check_mapped, &checks[0], sizeof(checks[0]));
+    gir_record(module, check_mapped, &checks[1], sizeof(checks[1]));
+    gir_end_compute(module);
+}
+
+static GirResult
+run_mapped_frame(GirContext *context, u8 seed, u32 *matched) {
+    record_mapped_frame(context, begin(context), seed, matched);
+
+    return gir_submit(context, GIR_NULLPTR);
+}
+
+static void
+test_frame_buffers_hold_what_the_host_wrote(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    u32 matched = 0;
+    CHECK(run_mapped_frame(context, 1, &matched) == GIR_SUCCESS);
+    CHECK(matched == 2);
+    CHECK(gir_context_stats(context).record_errors == 0);
+
+    // gir_begin claims the frame, which the allocations and the submit use
+    const char *log = gir_recording_driver_log(&recording);
+    CHECK(strstr(log, "begin_frame ring=1 out_frame=1\ncreate_buffer frame=1 ") != GIR_NULLPTR);
+    CHECK(count_of(log, "begin_frame") == 1);
+    CHECK(count_of(log, "create_buffer frame=1 ") == 2);
+    CHECK(count_of(log, "submit_frame frame=1 ") == 1);
+    CHECK(count_of(log, "abort_frame") == 0);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_frames_differing_in_frame_buffers_hit_the_cache(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    u32 matched = 0;
+    for (u8 seed = 1; seed <= 3; seed++) {
+        CHECK(run_mapped_frame(context, seed, &matched) == GIR_SUCCESS);
+    }
+
+    // other handles, sizes and bytes each frame, one plan
+    CHECK(matched == 6);
+    CHECK_STATS(context, .frames = 3, .hits = 2, .misses = 1, .cached = 1);
+    const char *log = gir_recording_driver_log(&recording);
+    CHECK(count_of(log, "begin_frame ring=1 ") == 3);
+    CHECK(count_of(log, "submit_frame") == 3);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static GirResult
+allocate_bytes(GirContext *context, u64 size) {
+    const GirAllocator frame = gir_frame_allocator(context);
+    const GirBufferInfo info = {.size = size, .location = GIR_MEMORY_LOCATION_CPU_TO_GPU};
+    GirBuffer buffer = {.size = 1};
+    const GirResult result = gir_allocate_buffer(&frame, &info, &buffer);
+    CHECK((result == GIR_SUCCESS) == (buffer.mapped != GIR_NULLPTR));
+
+    return result;
+}
+
+static void
+test_a_begin_without_a_submit_is_aborted(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    GirModule *module = begin(context);
+    CHECK(allocate_bytes(context, 64) == GIR_SUCCESS);
+    CHECK(count_of(gir_recording_driver_log(&recording), "begin_frame") == 1);
+
+    // a module begun again drops its frame and claims another, which runs
+    CHECK(begin(context) == module);
+    CHECK(count_of(gir_recording_driver_log(&recording), "abort_frame frame=1\n") == 1);
+    u32 matched = 0;
+    record_mapped_frame(context, module, 2, &matched);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
+    CHECK(matched == 2);
+    CHECK(count_of(gir_recording_driver_log(&recording), "submit_frame frame=2 ") == 1);
+
+    // a frame that fails to compile runs nothing on its frame
+    Structure unsampled = BASE;
+    unsampled.is_sampler_null = true;
+    module = begin(context);
+    CHECK(allocate_bytes(context, 64) == GIR_SUCCESS);
+    record_frame(module, &FIRST, &unsampled);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(count_of(gir_recording_driver_log(&recording), "abort_frame frame=3\n") == 1);
+
+    CHECK(run_frame(context, &FIRST, &BASE) == GIR_SUCCESS);
+    CHECK(count_of(gir_recording_driver_log(&recording), "submit_frame frame=4 ") == 1);
+
+    // freeing the context drops its frame
+    begin(context);
+    CHECK(allocate_bytes(context, 64) == GIR_SUCCESS);
+    gir_context_free(context);
+    const char *log = gir_recording_driver_log(&recording);
+    CHECK(count_of(log, "abort_frame frame=5\n") == 1);
+    CHECK(count_of(log, "abort_frame") == 3);
+    CHECK(count_of(log, "submit_frame") == 2);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_frame_allocations_refused_outside_a_frame(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    const usize before = strlen(gir_recording_driver_log(&recording));
+    CHECK(allocate_bytes(context, 64) == GIR_ERROR_INVALID_PROGRAM);
+    const GirAllocator frame = gir_frame_allocator(context);
+    const GirImageInfo image_info = {
+        .extent = {4, 4, 1},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .usage = GIR_IMAGE_USAGE_SAMPLED,
+    };
+    GirImage image;
+    CHECK(gir_allocate_image(&frame, &image_info, &image) == GIR_ERROR_INVALID_PROGRAM);
+    CHECK(strlen(gir_recording_driver_log(&recording)) == before);
+
+    // allocations hold between begin and submit, and frees of them do nothing
+    begin(context);
+    CHECK(allocate_bytes(context, 64) == GIR_SUCCESS);
+    CHECK(gir_allocate_image(&frame, &image_info, &image) == GIR_SUCCESS);
+    CHECK(image.extent.width == 4 && image.layer_count == 1 && image.level_count == 1);
+    gir_free_image(&frame, &image);
+    CHECK(count_of(gir_recording_driver_log(&recording), "destroy_device") == 0);
+    record_frame(begin(context), &FIRST, &BASE);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
+    CHECK(allocate_bytes(context, 64) == GIR_ERROR_INVALID_PROGRAM);
+
+    // null arguments, and a driver without device hooks
+    GirBuffer buffer;
+    CHECK(gir_allocate_buffer(GIR_NULLPTR, &(GirBufferInfo){.size = 4}, &buffer) != GIR_SUCCESS);
+    CHECK(gir_allocate_buffer(&frame, GIR_NULLPTR, &buffer) != GIR_SUCCESS);
+    GirDriver without_hooks = recording.driver;
+    without_hooks.create_persistent_buffer = GIR_NULLPTR;
+    const GirAllocator persistent = gir_persistent_allocator(&without_hooks);
+    CHECK(
+        gir_allocate_buffer(&persistent, &(GirBufferInfo){.size = 4}, &buffer) ==
+        GIR_ERROR_UNSUPPORTED
+    );
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_a_driver_without_rings_gives_no_context(void) {
+    GirRecordingDriver recording;
+    gir_recording_driver_init(&recording);
+    CHECK(gir_context_new(&recording.driver) == GIR_NULLPTR);
+    CHECK(gir_context_new(GIR_NULLPTR) == GIR_NULLPTR);
+    CHECK(strlen(gir_recording_driver_log(&recording)) == 0);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_host_visible_transients_are_refused(void) {
+    GirRecordingDriver recording;
+    GirContext *context = context_new(&recording);
+    GirModule *module = begin(context);
+    const GirMemoryLocation refused[] = {
+        GIR_MEMORY_LOCATION_CPU_TO_GPU,
+        GIR_MEMORY_LOCATION_GPU_TO_CPU,
+    };
+    for (u32 i = 0; i < 2; i++) {
+        const GirBufferInfo info = {.size = 64, .location = refused[i]};
+        CHECK(gir_transient_buffer(module, &info) == GIR_INVALID_VALUE);
+    }
+
+    CHECK(module->errors == 2);
+    const GirBufferInfo gpu = {.size = 64, .location = GIR_MEMORY_LOCATION_GPU_ONLY};
+    CHECK(gir_transient_buffer(module, &gpu) != GIR_INVALID_VALUE);
+    CHECK(gir_transient_buffer(module, &(GirBufferInfo){.size = 64}) != GIR_INVALID_VALUE);
+    CHECK(module->errors == 2);
+
+    gir_context_free(context);
+    gir_recording_driver_free(&recording);
+}
+
+static void
+test_a_persistent_free_waits_for_open_frames(void) {
+    GirRecordingDriver recording;
+    GirContext *first = context_new(&recording);
+    GirContext *second = gir_context_new(&recording.driver);
+    CHECK(second != GIR_NULLPTR);
+    const GirAllocator persistent = gir_persistent_allocator(&recording.driver);
+    const GirBufferInfo info = {
+        .size = 32,
+        .usage = GIR_BUFFER_USAGE_STORAGE,
+        .location = GIR_MEMORY_LOCATION_CPU_TO_GPU,
+    };
+
+    // no frame open, so the next begin releases it
+    GirBuffer idle;
+    CHECK(gir_allocate_buffer(&persistent, &info, &idle) == GIR_SUCCESS);
+    CHECK(idle.mapped != GIR_NULLPTR);
+    gir_free_buffer(&persistent, &idle);
+    CHECK(count_of(gir_recording_driver_log(&recording), "destroy_persistent_buffer ") == 1);
+    CHECK(count_of(gir_recording_driver_log(&recording), "release_buffer") == 0);
+    GirModule *module = begin(first);
+    CHECK(count_of(gir_recording_driver_log(&recording), "release_buffer") == 1);
+
+    // freed while both contexts record, so it waits for both
+    GirBuffer used;
+    CHECK(gir_allocate_buffer(&persistent, &info, &used) == GIR_SUCCESS);
+    begin(second);
+    const GirValueId value = gir_import_buffer(module, &used, GIR_ACCESS_HOST_WRITE);
+    gir_export_to(module, value, GIR_ACCESS_HOST_READ, GIR_DOMAIN_HOST);
+    gir_free_buffer(&persistent, &used);
+    CHECK(gir_submit(first, GIR_NULLPTR) == GIR_SUCCESS);
+    CHECK(count_of(gir_recording_driver_log(&recording), "release_buffer") == 1);
+    // a frame begun after the free does not hold it back
+    begin(first);
+    CHECK(count_of(gir_recording_driver_log(&recording), "release_buffer") == 1);
+    // the second context's frame is aborted, and the next begin finds nothing open of before
+    begin(second);
+    char released[64];
+    snprintf(
+        released,
+        sizeof(released),
+        "release_buffer handle=0x%llx\n",
+        (unsigned long long)used.external.handle
+    );
+    CHECK(count_of(gir_recording_driver_log(&recording), released) == 1);
+
+    // persistent images defer the same way
+    const GirImageInfo image_info = {
+        .extent = {4, 4, 1},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .usage = GIR_IMAGE_USAGE_SAMPLED,
+    };
+    GirImage image;
+    CHECK(gir_allocate_image(&persistent, &image_info, &image) == GIR_SUCCESS);
+    CHECK(image.extent.width == 4 && image.level_count == 1 && image.layer_count == 1);
+    gir_free_image(&persistent, &image);
+    CHECK(count_of(gir_recording_driver_log(&recording), "release_image") == 0);
+    gir_context_free(first);
+    gir_context_free(second);
+    // the frees no open frame holds back go at the next begin
+    GirContext *third = gir_context_new(&recording.driver);
+    begin(third);
+    CHECK(count_of(gir_recording_driver_log(&recording), "release_image") == 1);
+    gir_context_free(third);
     gir_recording_driver_free(&recording);
 }
 
@@ -816,6 +1132,13 @@ main(void) {
     test_a_context_frames_in_its_own_ring();
     test_after_reaches_the_driver_for_one_frame();
     test_frames_differing_in_waits_hit_the_cache();
+    test_frame_buffers_hold_what_the_host_wrote();
+    test_frames_differing_in_frame_buffers_hit_the_cache();
+    test_a_begin_without_a_submit_is_aborted();
+    test_frame_allocations_refused_outside_a_frame();
+    test_a_driver_without_rings_gives_no_context();
+    test_host_visible_transients_are_refused();
+    test_a_persistent_free_waits_for_open_frames();
 
     return gir_test_failed;
 }

@@ -20,4 +20,17 @@ void gir_release_memory(void *ptr, u64 size);
 
 u64 gir_time_ns(void);
 
+// null when out of memory
+typedef struct GirMutex GirMutex;
+GirMutex *gir_mutex_new(void);
+void gir_mutex_free(GirMutex *mutex);
+void gir_mutex_lock(GirMutex *mutex);
+void gir_mutex_unlock(GirMutex *mutex);
+
+// null when the thread did not start, join waits for it and frees it
+typedef struct GirThread GirThread;
+typedef void (*GirThreadFunction)(void *user);
+GirThread *gir_thread_start(GirThreadFunction function, void *user);
+void gir_thread_join(GirThread *thread);
+
 #endif

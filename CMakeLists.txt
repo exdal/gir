@@ -6,6 +6,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 # CI turns this on, so a machine without Vulkan or a device fails instead of skipping test_vulkan
 option(GIR_REQUIRE_VULKAN_TESTS "Fail when test_vulkan cannot build or finds no device" OFF)
+# the header-only C++23 API in bindings/cpp, off leaves a C-only build
+option(GIR_BUILD_CPP "Add the gir_cpp target and its tests, which need a C++23 compiler" ON)
 
 if(WIN32)
     set(GIR_OS_SOURCE src/base/gir_os_windows.c)
@@ -41,6 +43,7 @@ add_library(gir STATIC
     src/ir/gir_module.c
     src/ir/gir_pass.c
     src/ir/gir_pipeline_state.c
+    src/ir/gir_reflection.c
     src/compiler/gir_analysis.c
     src/compiler/gir_opt.c
     src/compiler/gir_program.c
@@ -53,6 +56,11 @@ add_library(gir STATIC
     )
 target_include_directories(gir PUBLIC include PRIVATE src)
 target_compile_options(gir PRIVATE ${GIR_WARNINGS})
+if(UNIX)
+    # the OS layer's mutex and threads
+    find_package(Threads REQUIRED)
+    target_link_libraries(gir PUBLIC Threads::Threads)
+endif()
 
 add_library(gir_vulkan STATIC
     src/drivers/vulkan/gir_vulkan_context.c
@@ -69,14 +77,42 @@ target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include 
 target_link_libraries(gir_vulkan PUBLIC gir)
 target_compile_options(gir_vulkan PRIVATE ${GIR_WARNINGS})
 
+if(GIR_BUILD_CPP)
+    enable_language(CXX)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        set(GIR_CPP_TEST_WARNINGS /W4 /wd4127)
+    else()
+        set(GIR_CPP_TEST_WARNINGS -Wall -Wextra -Wpedantic)
+    endif()
+
+    add_library(gir_cpp INTERFACE)
+    add_library(gir::cpp ALIAS gir_cpp)
+    target_include_directories(gir_cpp INTERFACE bindings/cpp/include)
+    target_link_libraries(gir_cpp INTERFACE gir gir_vulkan)
+    target_compile_features(gir_cpp INTERFACE cxx_std_23)
+endif()
+
 enable_testing()
-foreach(name test_foundation test_module test_ir test_access test_pass test_opt test_execute test_sync test_schedule test_multiqueue test_virtual_block test_plan test_context test_frontend)
+foreach(name test_foundation test_module test_ir test_access test_pass test_opt test_execute test_sync test_schedule test_multiqueue test_virtual_block test_plan test_context test_frontend test_reflection)
     add_executable(${name} tests/${name}.c)
     target_include_directories(${name} PRIVATE src)
     target_link_libraries(${name} PRIVATE gir)
     target_compile_options(${name} PRIVATE ${GIR_TEST_WARNINGS})
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
+
+if(GIR_BUILD_CPP)
+    # every public header compiles on its own, and the API test compiles a call to every method
+    set(GIR_CPP_HEADER_TESTS)
+    foreach(header allocator base context driver generated generated_vulkan gir module pipeline types vulkan)
+        set(header_test ${CMAKE_CURRENT_BINARY_DIR}/cpp_headers/${header}.cpp)
+        file(CONFIGURE OUTPUT ${header_test} CONTENT "#include <gir/${header}.hpp>\n")
+        list(APPEND GIR_CPP_HEADER_TESTS ${header_test})
+    endforeach()
+    add_library(test_cpp_headers OBJECT ${GIR_CPP_HEADER_TESTS} bindings/cpp/tests/test_cpp_api.cpp)
+    target_link_libraries(test_cpp_headers PRIVATE gir_cpp)
+    target_compile_options(test_cpp_headers PRIVATE ${GIR_CPP_TEST_WARNINGS})
+endif()
 
 find_package(Vulkan COMPONENTS glslc)
 if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
@@ -115,6 +151,21 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
     set_tests_properties(test_vulkan PROPERTIES TIMEOUT 120)
     if(GIR_REQUIRE_VULKAN_TESTS)
         set_tests_properties(test_vulkan PROPERTIES FAIL_REGULAR_EXPRESSION "SKIP:")
+    endif()
+
+    if(GIR_BUILD_CPP)
+        # the allocator test allocates from several threads
+        find_package(Threads REQUIRED)
+        add_executable(test_cpp bindings/cpp/tests/test_cpp.cpp)
+        add_dependencies(test_cpp test_vulkan_shaders)
+        target_compile_definitions(test_cpp PRIVATE GIR_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
+        target_link_libraries(test_cpp PRIVATE gir_cpp test_cpp_headers Vulkan::Vulkan Threads::Threads)
+        target_compile_options(test_cpp PRIVATE ${GIR_CPP_TEST_WARNINGS})
+        add_test(NAME test_cpp COMMAND test_cpp)
+        set_tests_properties(test_cpp PROPERTIES TIMEOUT 120)
+        if(GIR_REQUIRE_VULKAN_TESTS)
+            set_tests_properties(test_cpp PROPERTIES FAIL_REGULAR_EXPRESSION "SKIP:")
+        endif()
     endif()
 elseif(GIR_REQUIRE_VULKAN_TESTS)
     message(FATAL_ERROR "Vulkan or glslc not found, and GIR_REQUIRE_VULKAN_TESTS is on")

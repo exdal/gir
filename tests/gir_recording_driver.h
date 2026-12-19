@@ -36,11 +36,32 @@ typedef struct GirRecordingDriver GirRecordingDriver;
 struct GirDriverFrame {
     GirRecordingDriver *recording;
     u64 id;
+    // begun and not yet submitted or aborted
+    GIR_BOOL is_open;
     GirDriverFrame *next;
 };
 
 struct GirDriverRing {
     u64 id;
+};
+
+// host memory of a host-visible buffer, one per buffer handle
+typedef struct GirRecordingMemory GirRecordingMemory;
+struct GirRecordingMemory {
+    u64 handle;
+    u8 *bytes;
+    GirRecordingMemory *next;
+};
+
+// a persistent free waiting for the frames open when it was made
+typedef struct GirRecordingGarbage GirRecordingGarbage;
+struct GirRecordingGarbage {
+    GIR_BOOL is_image;
+    u64 handle;
+    // frames with ids up to this were begun before the free, open of them still open
+    u64 begun;
+    u32 open;
+    GirRecordingGarbage *next;
 };
 
 struct GirRecordingDriver {
@@ -50,6 +71,11 @@ struct GirRecordingDriver {
     usize log_len;
     usize log_cap;
     GirDriverFrame *frames;
+    GirRecordingMemory *memories;
+    // persistent frees not released yet, and the frames begun and not yet submitted or aborted
+    // not thread-safe, unlike a real driver's device hooks
+    GirRecordingGarbage *garbage;
+    u32 frames_open;
     u64 next_frame;
     u64 next_buffer;
     u64 next_image;
@@ -389,12 +415,12 @@ gir_recording_spec_entry(GirRecordingDriver *recording, const GirSpecEntry *entr
     gir_recording_append(recording, "{id=%u,kind=%u,value=", entry->id, (u32)entry->value.kind);
     switch (entry->value.kind) {
     case GIR_SPEC_VALUE_BOOL:
-        gir_recording_append(recording, "%u", (u32)(entry->value.b != 0));
+        gir_recording_append(recording, "%u", (u32)(entry->value.as_bool != 0));
         break;
-    case GIR_SPEC_VALUE_U32: gir_recording_append(recording, "%u", entry->value.u32); break;
-    case GIR_SPEC_VALUE_I32: gir_recording_append(recording, "%d", entry->value.i32); break;
-    case GIR_SPEC_VALUE_F32: gir_recording_f32(recording, entry->value.f32); break;
-    case GIR_SPEC_VALUE_F64: gir_recording_f64(recording, entry->value.f64); break;
+    case GIR_SPEC_VALUE_U32: gir_recording_append(recording, "%u", entry->value.as_u32); break;
+    case GIR_SPEC_VALUE_I32: gir_recording_append(recording, "%d", entry->value.as_i32); break;
+    case GIR_SPEC_VALUE_F32: gir_recording_f32(recording, entry->value.as_f32); break;
+    case GIR_SPEC_VALUE_F64: gir_recording_f64(recording, entry->value.as_f64); break;
     default: gir_recording_bytes(recording, &entry->value, sizeof(entry->value)); break;
     }
 
@@ -688,20 +714,6 @@ gir_recording_patch(GirRecordingDriver *recording, const GirAccelerationStructur
 }
 
 static void
-gir_recording_shader(GirRecordingDriver *recording, const GirShaderInfo *shader) {
-    gir_recording_append(
-        recording,
-        "{stage=0x%x,code_size=%llu,code=",
-        (u32)shader->stage,
-        GIR_RECORDING_ULL(shader->code_size)
-    );
-    gir_recording_bytes(recording, shader->code, shader->code_size);
-    gir_recording_append(recording, ",entry_point=");
-    gir_recording_string(recording, shader->entry_point);
-    gir_recording_append(recording, "}");
-}
-
-static void
 gir_recording_descriptor_binding(
     GirRecordingDriver *recording, const GirDescriptorBinding *binding
 ) {
@@ -744,6 +756,61 @@ gir_recording_vertex_attribute(GirRecordingDriver *recording, const GirVertexAtt
 }
 
 static void
+gir_recording_vertex_input(GirRecordingDriver *recording, const GirVertexInput *input) {
+    gir_recording_append(recording, "{location=%u,format=%u}", input->location, (u32)input->format);
+}
+
+static void
+gir_recording_reflection(GirRecordingDriver *recording, const GirShaderReflection *reflection) {
+    gir_recording_append(recording, "{bindings=");
+    GIR_RECORDING_ARRAY(
+        recording,
+        reflection->bindings,
+        reflection->bindings_len,
+        gir_recording_descriptor_binding
+    );
+    gir_recording_append(
+        recording,
+        ",push_constant_offset=%u,push_constant_size=%u,vertex_inputs=",
+        reflection->push_constant_offset,
+        reflection->push_constant_size
+    );
+    GIR_RECORDING_ARRAY(
+        recording,
+        reflection->vertex_inputs,
+        reflection->vertex_inputs_len,
+        gir_recording_vertex_input
+    );
+    gir_recording_append(
+        recording,
+        ",local_size=(%u,%u,%u),local_size_spec_mask=0x%x,local_size_spec_ids=(%u,%u,%u)}",
+        reflection->local_size[0],
+        reflection->local_size[1],
+        reflection->local_size[2],
+        reflection->local_size_spec_mask,
+        reflection->local_size_spec_ids[0],
+        reflection->local_size_spec_ids[1],
+        reflection->local_size_spec_ids[2]
+    );
+}
+
+static void
+gir_recording_shader(GirRecordingDriver *recording, const GirShaderInfo *shader) {
+    gir_recording_append(
+        recording,
+        "{stage=0x%x,code_size=%llu,code=",
+        (u32)shader->stage,
+        GIR_RECORDING_ULL(shader->code_size)
+    );
+    gir_recording_bytes(recording, shader->code, shader->code_size);
+    gir_recording_append(recording, ",entry_point=");
+    gir_recording_string(recording, shader->entry_point);
+    gir_recording_append(recording, ",reflection=");
+    gir_recording_reflection(recording, &shader->reflection);
+    gir_recording_append(recording, "}");
+}
+
+static void
 gir_recording_shader_group(GirRecordingDriver *recording, const GirShaderGroup *group) {
     gir_recording_append(
         recording,
@@ -762,18 +829,7 @@ gir_recording_pipeline_info(GirRecordingDriver *recording, const GirPipelineInfo
     gir_recording_string(recording, info->name);
     gir_recording_append(recording, ",shaders=");
     GIR_RECORDING_ARRAY(recording, info->shaders, info->shaders_len, gir_recording_shader);
-    gir_recording_append(recording, ",bindings=");
-    GIR_RECORDING_ARRAY(
-        recording,
-        info->bindings,
-        info->bindings_len,
-        gir_recording_descriptor_binding
-    );
-    gir_recording_append(
-        recording,
-        ",push_constant_size=%u,vertex_bindings=",
-        info->push_constant_size
-    );
+    gir_recording_append(recording, ",vertex_bindings=");
     GIR_RECORDING_ARRAY(
         recording,
         info->vertex_bindings,
@@ -789,15 +845,7 @@ gir_recording_pipeline_info(GirRecordingDriver *recording, const GirPipelineInfo
     );
     gir_recording_append(
         recording,
-        ",local_size=(%u,%u,%u),local_size_spec_mask=0x%x,local_size_spec_ids=(%u,%u,%u),"
-        "has_bindless_set=%u,bindless_set=%u,bindless={layout=0x%llx,handle=0x%llx},groups=",
-        info->local_size[0],
-        info->local_size[1],
-        info->local_size[2],
-        info->local_size_spec_mask,
-        info->local_size_spec_ids[0],
-        info->local_size_spec_ids[1],
-        info->local_size_spec_ids[2],
+        ",has_bindless_set=%u,bindless_set=%u,bindless={layout=0x%llx,handle=0x%llx},groups=",
         (u32)(info->has_bindless_set != 0),
         info->bindless_set,
         GIR_RECORDING_ULL(info->bindless.layout),
@@ -849,6 +897,172 @@ gir_recording_destroy_ring(void *user, GirDriverRing *ring) {
     free(ring);
 }
 
+// the host memory of a handle, made zeroed on first use with at least size bytes
+static u8 *
+gir_recording_host_memory(GirRecordingDriver *recording, u64 handle, u64 size) {
+    for (GirRecordingMemory *memory = recording->memories; memory != GIR_NULLPTR;
+         memory = memory->next) {
+        if (memory->handle == handle) {
+            return memory->bytes;
+        }
+    }
+
+    GirRecordingMemory *memory = (GirRecordingMemory *)calloc(1, sizeof(GirRecordingMemory));
+    u8 *bytes = (u8 *)calloc(1, (usize)(size + 1));
+    if (memory == GIR_NULLPTR || bytes == GIR_NULLPTR) {
+        abort();
+    }
+
+    memory->handle = handle;
+    memory->bytes = bytes;
+    memory->next = recording->memories;
+    recording->memories = memory;
+
+    return bytes;
+}
+
+static void
+gir_recording_free_host_memory(GirRecordingDriver *recording, u64 handle) {
+    GirRecordingMemory **link = &recording->memories;
+    while (*link != GIR_NULLPTR) {
+        GirRecordingMemory *memory = *link;
+        if (memory->handle == handle) {
+            *link = memory->next;
+            free(memory->bytes);
+            free(memory);
+
+            return;
+        }
+
+        link = &memory->next;
+    }
+}
+
+static GIR_BOOL
+gir_recording_is_host_visible(GirMemoryLocation location) {
+    return location == GIR_MEMORY_LOCATION_CPU_TO_GPU || location == GIR_MEMORY_LOCATION_GPU_TO_CPU;
+}
+
+// releases the persistent frees no open frame may use, as nothing runs on a device here
+static void
+gir_recording_release(GirRecordingDriver *recording) {
+    GirRecordingGarbage **link = &recording->garbage;
+    while (*link != GIR_NULLPTR) {
+        GirRecordingGarbage *garbage = *link;
+        if (garbage->open != 0) {
+            link = &garbage->next;
+            continue;
+        }
+
+        *link = garbage->next;
+        gir_recording_append(
+            recording,
+            "release_%s handle=0x%llx\n",
+            garbage->is_image ? "image" : "buffer",
+            GIR_RECORDING_ULL(garbage->handle)
+        );
+        gir_recording_free_host_memory(recording, garbage->handle);
+        free(garbage);
+    }
+}
+
+// the frees made while the frame was open stop waiting for it
+static void
+gir_recording_close_frame(GirDriverFrame *frame) {
+    GirRecordingDriver *recording = frame->recording;
+    if (!frame->is_open) {
+        return;
+    }
+
+    frame->is_open = false;
+    recording->frames_open--;
+    for (GirRecordingGarbage *garbage = recording->garbage; garbage != GIR_NULLPTR;
+         garbage = garbage->next) {
+        if (frame->id <= garbage->begun) {
+            garbage->open--;
+        }
+    }
+}
+
+static void
+gir_recording_defer(GirRecordingDriver *recording, GIR_BOOL is_image, u64 handle) {
+    GirRecordingGarbage *garbage = (GirRecordingGarbage *)calloc(1, sizeof(GirRecordingGarbage));
+    if (garbage == GIR_NULLPTR) {
+        abort();
+    }
+
+    garbage->is_image = is_image;
+    garbage->handle = handle;
+    garbage->begun = recording->next_frame - 1;
+    garbage->open = recording->frames_open;
+    garbage->next = recording->garbage;
+    recording->garbage = garbage;
+}
+
+static GirResult
+gir_recording_create_persistent_buffer(void *user, const GirBufferInfo *info, GirBuffer *buffer) {
+    GirRecordingDriver *recording = (GirRecordingDriver *)user;
+    *buffer = (GirBuffer){.external = {.handle = recording->next_buffer++}, .size = info->size};
+    if (gir_recording_is_host_visible(info->location)) {
+        buffer->mapped = gir_recording_host_memory(recording, buffer->external.handle, info->size);
+    }
+
+    gir_recording_append(recording, "create_persistent_buffer info=");
+    gir_recording_buffer_info(recording, info);
+    gir_recording_append(
+        recording,
+        " out_handle=0x%llx\n",
+        GIR_RECORDING_ULL(buffer->external.handle)
+    );
+
+    return GIR_SUCCESS;
+}
+
+static void
+gir_recording_destroy_persistent_buffer(void *user, const GirBuffer *buffer) {
+    GirRecordingDriver *recording = (GirRecordingDriver *)user;
+    gir_recording_append(recording, "destroy_persistent_buffer buffer=");
+    gir_recording_buffer(recording, buffer);
+    gir_recording_append(recording, "\n");
+    gir_recording_defer(recording, false, buffer->external.handle);
+}
+
+static GirResult
+gir_recording_create_persistent_image(void *user, const GirImageInfo *info, GirImage *image) {
+    GirRecordingDriver *recording = (GirRecordingDriver *)user;
+    *image = (GirImage){
+        .external = {.handle = recording->next_image++, .view = recording->next_view++},
+        .extent = info->extent,
+        .format = info->format,
+        .samples = info->samples,
+        .image_type = info->image_type,
+        .view_type = info->view_type,
+        .usage = info->usage,
+        .level_count = info->mip_levels > 1 ? info->mip_levels : 1,
+        .layer_count = info->array_layers > 1 ? info->array_layers : 1,
+        .is_concurrent = info->is_concurrent,
+    };
+    gir_recording_append(recording, "create_persistent_image info=");
+    gir_recording_image_info(recording, info);
+    gir_recording_append(
+        recording,
+        " out_handle=0x%llx out_view=0x%llx\n",
+        GIR_RECORDING_ULL(image->external.handle),
+        GIR_RECORDING_ULL(image->external.view)
+    );
+
+    return GIR_SUCCESS;
+}
+
+static void
+gir_recording_destroy_persistent_image(void *user, const GirImage *image) {
+    GirRecordingDriver *recording = (GirRecordingDriver *)user;
+    gir_recording_append(recording, "destroy_persistent_image image=");
+    gir_recording_image(recording, image);
+    gir_recording_append(recording, "\n");
+    gir_recording_defer(recording, true, image->external.handle);
+}
+
 static GirResult
 gir_recording_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **frame) {
     GirRecordingDriver *recording = (GirRecordingDriver *)user;
@@ -859,8 +1073,10 @@ gir_recording_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **fram
 
     created->recording = recording;
     created->id = recording->next_frame++;
+    created->is_open = true;
     created->next = recording->frames;
     recording->frames = created;
+    recording->frames_open++;
     *frame = created;
     if (ring == GIR_NULLPTR) {
         gir_recording_append(
@@ -876,6 +1092,8 @@ gir_recording_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **fram
             GIR_RECORDING_ULL(created->id)
         );
     }
+
+    gir_recording_release(recording);
 
     return GIR_SUCCESS;
 }
@@ -905,6 +1123,8 @@ gir_recording_submit_frame(
     }
 
     gir_recording_append(recording, "\n");
+    gir_recording_close_frame(frame);
+    gir_recording_release(recording);
 
     return GIR_SUCCESS;
 }
@@ -912,6 +1132,7 @@ gir_recording_submit_frame(
 static void
 gir_recording_abort_frame(GirDriverFrame *frame) {
     gir_recording_append(frame->recording, "abort_frame frame=%llu\n", GIR_RECORDING_ULL(frame->id));
+    gir_recording_close_frame(frame);
 }
 
 static GirResult
@@ -939,6 +1160,12 @@ static GirResult
 gir_recording_create_buffer(GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer) {
     GirRecordingDriver *recording = frame->recording;
     buffer->external.handle = recording->next_buffer++;
+    buffer->mapped = GIR_NULLPTR;
+    if (gir_recording_is_host_visible(info->location)) {
+        const u64 size = buffer->offset + info->size;
+        buffer->mapped = gir_recording_host_memory(recording, buffer->external.handle, size);
+    }
+
     gir_recording_append(recording, "create_buffer frame=%llu info=", GIR_RECORDING_ULL(frame->id));
     gir_recording_buffer_info(recording, info);
     gir_recording_append(
@@ -1273,6 +1500,19 @@ gir_recording_buffer_address(GirDriverFrame *frame, const GirBuffer *buffer) {
     gir_recording_append(recording, " out_address=0x%llx\n", GIR_RECORDING_ULL(address));
 
     return address;
+}
+
+// the host memory of a host-visible buffer's handle, null if it has none
+static inline u8 *
+gir_recording_driver_mapped(const GirRecordingDriver *recording, u64 handle) {
+    for (GirRecordingMemory *memory = recording->memories; memory != GIR_NULLPTR;
+         memory = memory->next) {
+        if (memory->handle == handle) {
+            return memory->bytes;
+        }
+    }
+
+    return GIR_NULLPTR;
 }
 
 static void
@@ -1669,6 +1909,10 @@ gir_recording_driver_init(GirRecordingDriver *recording) {
         .abort_frame = gir_recording_abort_frame,
         .wait = gir_recording_wait,
         .last_sync_point = gir_recording_last_sync_point,
+        .create_persistent_buffer = gir_recording_create_persistent_buffer,
+        .destroy_persistent_buffer = gir_recording_destroy_persistent_buffer,
+        .create_persistent_image = gir_recording_create_persistent_image,
+        .destroy_persistent_image = gir_recording_destroy_persistent_image,
         .create_buffer = gir_recording_create_buffer,
         .create_image = gir_recording_create_image,
         .acquire_next_image = gir_recording_acquire_next_image,
@@ -1728,6 +1972,21 @@ gir_recording_driver_free(GirRecordingDriver *recording) {
         GirDriverFrame *next = frame->next;
         free(frame);
         frame = next;
+    }
+
+    GirRecordingMemory *memory = recording->memories;
+    while (memory != GIR_NULLPTR) {
+        GirRecordingMemory *next = memory->next;
+        free(memory->bytes);
+        free(memory);
+        memory = next;
+    }
+
+    GirRecordingGarbage *garbage = recording->garbage;
+    while (garbage != GIR_NULLPTR) {
+        GirRecordingGarbage *next = garbage->next;
+        free(garbage);
+        garbage = next;
     }
 
     free(recording->log);

@@ -1,6 +1,7 @@
 #include "base/gir_os.h"
 
 #define WIN32_LEAN_AND_MEAN
+#include <stdlib.h>
 #include <windows.h>
 
 static GirSystemInfo gir_system_info;
@@ -63,4 +64,77 @@ gir_time_ns(void) {
 
     // whole seconds apart from the rest, as ticks times 1e9 overflows within an hour of uptime
     return ticks / rate * 1000000000ull + ticks % rate * 1000000000ull / rate;
+}
+
+struct GirMutex {
+    SRWLOCK lock;
+};
+
+GirMutex *
+gir_mutex_new(void) {
+    GirMutex *mutex = (GirMutex *)malloc(sizeof(*mutex));
+    if (mutex) {
+        InitializeSRWLock(&mutex->lock);
+    }
+
+    return mutex;
+}
+
+void
+gir_mutex_free(GirMutex *mutex) {
+    free(mutex);
+}
+
+void
+gir_mutex_lock(GirMutex *mutex) {
+    AcquireSRWLockExclusive(&mutex->lock);
+}
+
+void
+gir_mutex_unlock(GirMutex *mutex) {
+    ReleaseSRWLockExclusive(&mutex->lock);
+}
+
+struct GirThread {
+    HANDLE handle;
+    GirThreadFunction function;
+    void *user;
+};
+
+static DWORD WINAPI
+gir_thread_main(LPVOID parameter) {
+    GirThread *thread = (GirThread *)parameter;
+    thread->function(thread->user);
+
+    return 0;
+}
+
+GirThread *
+gir_thread_start(GirThreadFunction function, void *user) {
+    GirThread *thread = (GirThread *)malloc(sizeof(*thread));
+    if (!thread) {
+        return GIR_NULLPTR;
+    }
+
+    thread->function = function;
+    thread->user = user;
+    thread->handle = CreateThread(GIR_NULLPTR, 0, gir_thread_main, thread, 0, GIR_NULLPTR);
+    if (!thread->handle) {
+        free(thread);
+
+        return GIR_NULLPTR;
+    }
+
+    return thread;
+}
+
+void
+gir_thread_join(GirThread *thread) {
+    if (!thread) {
+        return;
+    }
+
+    WaitForSingleObject(thread->handle, INFINITE);
+    CloseHandle(thread->handle);
+    free(thread);
 }

@@ -3,8 +3,10 @@
 
 #include "base/gir_arena.h"
 #include "base/gir_array.h"
+#include "base/gir_os.h"
 #include "base/gir_virtual_block.h"
 #include "gir/gir_vulkan.h"
+#include "ir/gir_reflection.h"
 
 #define GIR_VULKAN_QUEUES       3
 #define GIR_VULKAN_BLOCK_SIZE   GIR_MB(64)
@@ -29,6 +31,7 @@ struct GirVulkanFunctions {
     PFN_vkDestroyFence vkDestroyFence;
     PFN_vkWaitForFences vkWaitForFences;
     PFN_vkResetFences vkResetFences;
+    PFN_vkGetFenceStatus vkGetFenceStatus;
     PFN_vkCreateCommandPool vkCreateCommandPool;
     PFN_vkDestroyCommandPool vkDestroyCommandPool;
     PFN_vkResetCommandPool vkResetCommandPool;
@@ -108,6 +111,7 @@ struct GirVulkanFunctions {
     PFN_vkCmdEndRenderPass2 vkCmdEndRenderPass2;
     // GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE
     PFN_vkWaitSemaphores vkWaitSemaphores;
+    PFN_vkGetSemaphoreCounterValue vkGetSemaphoreCounterValue;
     // GIR_EXECUTION_MODEL_DYNAMIC_RENDERING
     PFN_vkCmdBeginRendering vkCmdBeginRendering;
     PFN_vkCmdEndRendering vkCmdEndRendering;
@@ -164,6 +168,19 @@ struct GirVulkanResource {
     // at the start of the buffer, null unless host visible
     u8 *mapped;
     GirVulkanResource *next_free;
+};
+
+// a device resource freed while frames may still use it
+typedef struct GirVulkanGarbage GirVulkanGarbage;
+struct GirVulkanGarbage {
+    GirVulkanResource *resource;
+    // frames numbered up to this were begun before the free
+    u64 begun;
+    // of those, the ones open at the free and not yet submitted or aborted
+    u32 open;
+    // per queue, the value whose completion the free waits for
+    u64 values[GIR_VULKAN_QUEUES];
+    GirVulkanGarbage *next;
 };
 
 typedef struct GirVulkanQueueState GirVulkanQueueState;
@@ -286,6 +303,8 @@ struct GirDriverFrame {
     // holds what outlives one use of the frame
     Arena *cache_arena;
     u64 index;
+    // its number among the frames of every ring, given when begun
+    u64 serial;
     // per queue, the value its last submit there reached, or without timelines its fence carries
     // left as is when the frame is reused
     u64 reached[GIR_VULKAN_QUEUES];
@@ -377,9 +396,8 @@ struct GirVulkanPipeline {
     GirShaderStage stages;
     u32 shaders_len;
     GirVulkanShader *shaders;
-    // with access filled in, never null so a pipeline with none still reads as known
-    u32 bindings_len;
-    GirDescriptorBinding *bindings;
+    // its bindings are never null, so a pipeline with none still reads as known
+    GirPipelineReflection reflection;
     GIR_BOOL has_bindless_set;
     u32 bindless_set;
     VkDescriptorSet bindless;
@@ -388,14 +406,6 @@ struct GirVulkanPipeline {
     VkDescriptorSetLayout *set_layouts;
     VkPipelineLayout layout;
     VkShaderStageFlags push_constant_stages;
-    u32 push_constant_size;
-    u32 vertex_bindings_len;
-    GirVertexBinding *vertex_bindings;
-    u32 vertex_attributes_len;
-    GirVertexAttribute *vertex_attributes;
-    u32 local_size[3];
-    u32 local_size_spec_mask;
-    u32 local_size_spec_ids[3];
     // ray tracing only
     u32 groups_len;
     GirShaderGroup *groups;
@@ -428,8 +438,21 @@ struct GirVulkanContext {
     u32 queues_len;
     // graphics, compute and transfer to an index into queues
     u32 domain_queues[GIR_VULKAN_QUEUES];
+    // guards the memory allocator, the garbage and the frame counts below
+    // as device hooks run on any thread while the render thread records and submits
+    GirMutex *mutex;
+    // holds blocks, resources and garbage, apart from arena which the render thread uses
+    Arena *memory_arena;
     GirVulkanBlock *blocks;
     GirVulkanResource *free_resources;
+    GirVulkanGarbage *garbage;
+    GirVulkanGarbage *free_garbage;
+    u32 garbage_len;
+    // frames begun over every ring, and those begun and not yet submitted or aborted
+    u64 frames_begun;
+    u32 frames_open;
+    // per queue, the last value a submitted frame reached
+    u64 submitted[GIR_VULKAN_QUEUES];
     u32 frames_in_flight;
     // the driver's own ring, also in rings
     GirDriverRing *ring;
@@ -451,6 +474,10 @@ GirResult gir_vulkan_allocate(
 );
 void gir_vulkan_free(GirVulkanContext *context, const GirVulkanMemory *memory);
 void gir_vulkan_free_blocks(GirVulkanContext *context);
+// the persistent buffer and image hooks
+void gir_vulkan_memory_ops(GirDriver *driver);
+// queues resource to be destroyed once nothing begun or submitted so far uses it
+void gir_vulkan_defer_destroy(GirVulkanContext *context, GirVulkanResource *resource);
 
 VkBufferUsageFlags gir_vulkan_buffer_usage(const GirVulkanContext *context, GirBufferUsage usage);
 VkImageUsageFlags gir_vulkan_image_usage(GirImageUsage usage);
@@ -565,6 +592,12 @@ GirResult gir_vulkan_create_image_resource(
     GirVulkanContext *context, const GirImageInfo *info, GirVulkanResource **resource
 );
 void gir_vulkan_destroy_resource(GirVulkanContext *context, GirVulkanResource *resource);
+
+// destroys the persistent frees that nothing open or in flight uses, without blocking
+// every one when is_idle, as the device is idle and no frame records
+void gir_vulkan_reap(GirVulkanContext *context, GIR_BOOL is_idle);
+// the persistent frees not destroyed yet, for tests
+u32 gir_vulkan_garbage_len(GirVulkanContext *context);
 
 // a ring of frames_in_flight frames, in the context's list until freed
 GirDriverRing *gir_vulkan_ring_new(GirVulkanContext *context);

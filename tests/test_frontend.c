@@ -1596,8 +1596,10 @@ check_dropped(void (*record)(GirModule *module), u32 errors, const char *absent)
     GirRecordingDriver recording;
     gir_recording_driver_init(&recording);
     recording.driver.pipelines = PIPELINES;
+    gir_recording_driver_enable_rings(&recording);
     GirContext *context = gir_context_new(&recording.driver);
-    GirModule *module = gir_begin(context);
+    GirModule *module = GIR_NULLPTR;
+    CHECK(gir_begin(context, &module) == GIR_SUCCESS);
     const GirResourceAccess before[] = {
         {import_buffer(module, 0x70, GIR_ACCESS_NONE), GIR_ACCESS_COMPUTE_WRITE},
     };
@@ -1878,9 +1880,11 @@ test_callbacks_find_handles(void) {
     GirRecordingDriver recording;
     gir_recording_driver_init(&recording);
     recording.driver.pipelines = PIPELINES;
+    gir_recording_driver_enable_rings(&recording);
     GirContext *context = gir_context_new(&recording.driver);
     for (u32 frame = 0; frame < 2; frame++) {
-        GirModule *module = gir_begin(context);
+        GirModule *module = GIR_NULLPTR;
+        CHECK(gir_begin(context, &module) == GIR_SUCCESS);
         Lookup lookup;
         record_lookup(module, &lookup);
         if (frame == 0) {

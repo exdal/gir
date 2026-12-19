@@ -6,9 +6,10 @@
 
 // gir_execute through ring, null for the driver's, and what the run allocates taken from scratch
 // which is popped back after
+// frame is one begun on ring already, or null to begin one, and it is submitted or aborted
 GirResult gir_execute_in(
     const GirProgram *program, const GirModule *module, const GirDriver *driver,
-    GirDriverRing *ring, Arena *scratch, GirSyncPoint *sync_point
+    GirDriverRing *ring, GirDriverFrame *frame, Arena *scratch, GirSyncPoint *sync_point
 );
 
 #endif

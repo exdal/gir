@@ -44,6 +44,7 @@ struct GirDescriptorBinding {
     GirDescriptorType type;
     u32 count;
     GIR_BOOL is_variable_count;
+    // ignored in a shader's reflection, where the shader's own stage is used
     GirShaderStage stages;
     GirDescriptorUsage usage;
     // derived from usage and stages when the pipeline is declared
@@ -57,6 +58,33 @@ struct GirPipelineBindings {
     GIR_BOOL (*bindless_set)(const void *user, GirPipelineId pipeline, u32 *set);
 };
 
+typedef struct GirVertexInput GirVertexInput;
+struct GirVertexInput {
+    u32 location;
+    GirFormat format;
+};
+
+// what one shader stage declares, as its compiler's reflection reports it
+typedef struct GirShaderReflection GirShaderReflection;
+struct GirShaderReflection {
+    // a binding's stages are ignored, the shader's own stage is used
+    // stages sharing one must agree on all but usage, where READ and READ_WRITE make READ_WRITE
+    u32 bindings_len;
+    const GirDescriptorBinding *bindings;
+    // the push constant block's byte range in this stage, size 0 without one
+    // the pipeline's push constants run to the furthest end of any stage's
+    u32 push_constant_offset;
+    u32 push_constant_size;
+    // vertex shaders only
+    u32 vertex_inputs_len;
+    const GirVertexInput *vertex_inputs;
+    // compute, task and mesh shaders only
+    // component i is local_size_spec_ids[i] instead when bit i of local_size_spec_mask is set
+    u32 local_size[3];
+    u32 local_size_spec_mask;
+    u32 local_size_spec_ids[3];
+};
+
 typedef struct GirShaderInfo GirShaderInfo;
 struct GirShaderInfo {
     GirShaderStage stage;
@@ -64,6 +92,7 @@ struct GirShaderInfo {
     usize code_size;
     // GIR_NULLPTR is "main"
     const char *entry_point;
+    GirShaderReflection reflection;
 };
 
 typedef struct GirVertexBinding GirVertexBinding;
@@ -108,24 +137,19 @@ struct GirShaderGroup {
 };
 
 // the stages decide the kind, and graphics state comes from the pass that binds it
+// the shaders' reflections are merged, and outside bindless each binding holds one descriptor
 typedef struct GirPipelineInfo GirPipelineInfo;
 struct GirPipelineInfo {
     const char *name;
     u32 shaders_len;
     const GirShaderInfo *shaders;
-    // the driver fills in access, and outside bindless each binding holds one descriptor
-    u32 bindings_len;
-    const GirDescriptorBinding *bindings;
-    u32 push_constant_size;
+    // empty takes the vertex shader's inputs, packed in location order into per-vertex binding 0
     u32 vertex_bindings_len;
     const GirVertexBinding *vertex_bindings;
     u32 vertex_attributes_len;
     const GirVertexAttribute *vertex_attributes;
-    // component i is local_size_spec_ids[i] instead when bit i of local_size_spec_mask is set
-    u32 local_size[3];
-    u32 local_size_spec_mask;
-    u32 local_size_spec_ids[3];
     // needs GIR_EXECUTION_MODEL_BINDLESS, and a module may not write these bindings
+    // the shaders' reflected bindings in this set are dropped
     GIR_BOOL has_bindless_set;
     u32 bindless_set;
     GirExternalDescriptorSet bindless;
@@ -339,11 +363,11 @@ typedef struct GirSpecValue GirSpecValue;
 struct GirSpecValue {
     GirSpecValueKind kind;
     union {
-        GIR_BOOL b;
-        u32 u32;
-        i32 i32;
-        f32 f32;
-        f64 f64;
+        GIR_BOOL as_bool;
+        u32 as_u32;
+        i32 as_i32;
+        f32 as_f32;
+        f64 as_f64;
     };
 };
 

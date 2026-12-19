@@ -129,10 +129,11 @@ gir_module_new_in(Arena *arena) {
 void
 gir_module_reset(GirModule *module) {
     Arena *arena = module->arena;
+    struct GirContext *context = module->context;
     // the module leads its arena, so everything past it is what was recorded
     arena_pop_to(arena, (u64)((const u8 *)(module + 1) - (const u8 *)arena));
     // every array and map, the pass state's included, pointed into what was just popped
-    *module = (GirModule){.arena = arena};
+    *module = (GirModule){.arena = arena, .context = context};
 }
 
 void

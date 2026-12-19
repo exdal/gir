@@ -807,8 +807,8 @@ test_specialization(void) {
     GirModule *module = gir_module_new();
     const GirValueId target = gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 64});
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
-    const GirSpecValue eight = {.kind = GIR_SPEC_VALUE_U32, .u32 = 8};
-    const GirSpecValue sixteen = {.kind = GIR_SPEC_VALUE_U32, .u32 = 16};
+    const GirSpecValue eight = {.kind = GIR_SPEC_VALUE_U32, .as_u32 = 8};
+    const GirSpecValue sixteen = {.kind = GIR_SPEC_VALUE_U32, .as_u32 = 16};
     GirValueId end;
     gir_ssa_begin_compute(module, attachments, 1);
     gir_specialize(module, 3, &eight);
@@ -823,8 +823,8 @@ test_specialization(void) {
     const GirDispatch *first = &nth(module, program, GIR_IR_DISPATCH, 0)->dispatch;
     const GirDispatch *second = &nth(module, program, GIR_IR_DISPATCH, 1)->dispatch;
     GirSpecValue value;
-    CHECK(gir_specialization_get(&first->specialization, 3, &value) && value.u32 == 8);
-    CHECK(gir_specialization_get(&second->specialization, 3, &value) && value.u32 == 16);
+    CHECK(gir_specialization_get(&first->specialization, 3, &value) && value.as_u32 == 8);
+    CHECK(gir_specialization_get(&second->specialization, 3, &value) && value.as_u32 == 16);
     CHECK(!gir_specialization_get(&second->specialization, 4, &value));
     CHECK(!gir_specialization_equal(&first->specialization, &second->specialization));
     gir_program_free(program);
@@ -1690,7 +1690,7 @@ test_trace_rays(void) {
     GirModule *module = gir_module_new();
     const GirValueId target = gir_ssa_transient_buffer(module, &(GirBufferInfo){.size = 64});
     const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COMPUTE_WRITE}};
-    const GirSpecValue eight = {.kind = GIR_SPEC_VALUE_U32, .u32 = 8};
+    const GirSpecValue eight = {.kind = GIR_SPEC_VALUE_U32, .as_u32 = 8};
     GirValueId end;
     gir_ssa_begin_compute(module, attachments, 1);
     gir_trace_rays(module, 1, 1, 1);
@@ -1719,7 +1719,7 @@ test_trace_rays(void) {
     CHECK(late->depth == 1);
     CHECK(late->push_constants.data.len == sizeof(u32));
     GirSpecValue value;
-    CHECK(gir_specialization_get(&late->specialization, 1, &value) && value.u32 == 8);
+    CHECK(gir_specialization_get(&late->specialization, 1, &value) && value.as_u32 == 8);
     CHECK(!gir_specialization_get(&early->specialization, 1, &value));
     gir_program_free(program);
     gir_module_free(module);

@@ -371,6 +371,8 @@ struct GirBuffer {
     GirExternalBuffer external;
     u64 offset;
     u64 size;
+    // the host's address of offset, null when not host visible or wrapped from outside
+    void *mapped;
 };
 
 typedef struct GirImage GirImage;

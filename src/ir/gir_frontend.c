@@ -26,7 +26,7 @@ gir_frontend_drop_pass(GirModule *module) {
 }
 
 // an error inside a pass drops the pass, outside one only the call
-static void
+void
 gir_frontend_error(GirModule *module, const char *format, ...) {
     va_list args;
     va_start(args, format);
@@ -200,6 +200,14 @@ gir_frontend_add_root(GirModule *module, GirValueId id, u32 flags) {
 
 GirValueId
 gir_transient_buffer(GirModule *module, const GirBufferInfo *info) {
+    const GIR_BOOL is_gpu_only = !info || info->location == GIR_MEMORY_LOCATION_UNKNOWN ||
+                                 info->location == GIR_MEMORY_LOCATION_GPU_ONLY;
+    if (module && !is_gpu_only) {
+        gir_frontend_error(module, "a transient buffer is GPU only, host memory is an allocator's");
+
+        return GIR_INVALID_VALUE;
+    }
+
     return gir_frontend_add_root(module, gir_ssa_transient_buffer(module, info), 0);
 }
 

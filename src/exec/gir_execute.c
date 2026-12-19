@@ -431,6 +431,8 @@ gir_exec_construct_buffer(GirExec *exec, GirValueId id, const GirConstructBuffer
         return result;
     }
 
+    // transients are GPU scratch, even where that memory is host visible
+    buffer.mapped = GIR_NULLPTR;
     *value = (GirRuntimeValue){.kind = GIR_RUNTIME_VALUE_BUFFER, .buffer = buffer};
 
     return GIR_SUCCESS;
@@ -2520,7 +2522,7 @@ gir_exec_finish(GirExec *exec) {
 GirResult
 gir_execute_in(
     const GirProgram *program, const GirModule *module, const GirDriver *driver,
-    GirDriverRing *ring, Arena *scratch, GirSyncPoint *sync_point
+    GirDriverRing *ring, GirDriverFrame *frame, Arena *scratch, GirSyncPoint *sync_point
 ) {
     GirSyncPoint submitted;
     if (!sync_point) {
@@ -2531,6 +2533,10 @@ gir_execute_in(
     // only the count is checked here, an equal shape is the caller's to make sure of
     if (!program || !module || !driver || !scratch ||
         module->instructions.len != program->module_len) {
+        if (frame && driver) {
+            driver->abort_frame(frame);
+        }
+
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
@@ -2539,11 +2545,16 @@ gir_execute_in(
         .arena = scratch,
         .program = program,
         .driver = driver,
+        .frame = frame,
     };
     exec.view = gir_program_view(program, module, exec.arena);
     exec.values = push_array(exec.arena, GirRuntimeValue, exec.view.len);
 
-    GirResult result = driver->begin_frame(driver->user, ring, &exec.frame);
+    GirResult result = GIR_SUCCESS;
+    if (!exec.frame) {
+        result = driver->begin_frame(driver->user, ring, &exec.frame);
+    }
+
     if (result != GIR_SUCCESS) {
         temp_end(temp);
 
@@ -2588,7 +2599,7 @@ gir_execute(
 
     Arena *scratch = ARENA_ALLOC();
     const GirResult result =
-        gir_execute_in(program, module, driver, GIR_NULLPTR, scratch, sync_point);
+        gir_execute_in(program, module, driver, GIR_NULLPTR, GIR_NULLPTR, scratch, sync_point);
     arena_release(scratch);
 
     return result;

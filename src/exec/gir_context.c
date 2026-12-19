@@ -8,6 +8,7 @@
 #include "compiler/gir_program.h"
 #include "compiler/gir_shape.h"
 #include "exec/gir_execute.h"
+#include "gir/gir_allocator.h"
 #include "ir/gir_ir.h"
 #include "ir/gir_module.h"
 
@@ -34,7 +35,11 @@ struct GirContext {
     Arena *scratch;
     GirPlan plans[GIR_PLAN_CACHE_SIZE];
     u32 plans_len;
+    // guards frame and is_recording, as frame allocations come from any thread
+    GirMutex *mutex;
     GIR_BOOL is_recording;
+    // claimed by gir_begin, then run by its submit or aborted
+    GirDriverFrame *frame;
     GirContextStats stats;
 };
 
@@ -50,23 +55,52 @@ gir_context_arena(void) {
 
 GirContext *
 gir_context_new(const GirDriver *driver) {
-    if (!driver) {
+    if (!driver || !driver->create_ring) {
+        return GIR_NULLPTR;
+    }
+
+    GirMutex *mutex = gir_mutex_new();
+    if (!mutex) {
         return GIR_NULLPTR;
     }
 
     Arena *scratch = gir_context_arena();
     GirContext *context = push_array(scratch, GirContext, 1);
     context->driver = driver;
-    if (driver->create_ring && driver->create_ring(driver->user, &context->ring) != GIR_SUCCESS) {
+    context->mutex = mutex;
+    if (driver->create_ring(driver->user, &context->ring) != GIR_SUCCESS) {
+        gir_mutex_free(mutex);
         arena_release(scratch);
 
         return GIR_NULLPTR;
     }
 
     context->module = gir_module_new_in(gir_context_arena());
+    context->module->context = context;
     context->scratch = scratch;
 
     return context;
+}
+
+// ends the frame's recording, so frame allocations fail from here on, and gives the frame
+static GirDriverFrame *
+gir_context_take_frame(GirContext *context) {
+    gir_mutex_lock(context->mutex);
+    GirDriverFrame *frame = context->is_recording ? context->frame : GIR_NULLPTR;
+    context->frame = GIR_NULLPTR;
+    context->is_recording = false;
+    gir_mutex_unlock(context->mutex);
+
+    return frame;
+}
+
+// a frame no submit took runs nothing, and its memory goes back with its slot
+static void
+gir_context_abort(GirContext *context) {
+    GirDriverFrame *frame = gir_context_take_frame(context);
+    if (frame) {
+        context->driver->abort_frame(frame);
+    }
 }
 
 void
@@ -75,26 +109,158 @@ gir_context_free(GirContext *context) {
         return;
     }
 
+    gir_context_abort(context);
     gir_context_flush(context);
     if (context->ring) {
         context->driver->destroy_ring(context->driver->user, context->ring);
     }
 
     gir_module_free(context->module);
+    gir_mutex_free(context->mutex);
     // the context lives in its scratch arena
     arena_release(context->scratch);
 }
 
-GirModule *
-gir_begin(GirContext *context) {
-    if (!context) {
-        return GIR_NULLPTR;
+GirResult
+gir_begin(GirContext *context, GirModule **module) {
+    if (module) {
+        *module = GIR_NULLPTR;
     }
 
-    gir_module_reset(context->module);
-    context->is_recording = true;
+    if (!context || !module) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
 
-    return context->module;
+    gir_context_abort(context);
+    gir_module_reset(context->module);
+    const GirDriver *driver = context->driver;
+    GirDriverFrame *frame = GIR_NULLPTR;
+    const GirResult result = driver->begin_frame(driver->user, context->ring, &frame);
+    if (result != GIR_SUCCESS) {
+        return result;
+    }
+
+    gir_mutex_lock(context->mutex);
+    context->frame = frame;
+    context->is_recording = true;
+    gir_mutex_unlock(context->mutex);
+    *module = context->module;
+
+    return GIR_SUCCESS;
+}
+
+GirAllocator
+gir_persistent_allocator(const GirDriver *driver) {
+    return (GirAllocator){.driver = driver};
+}
+
+GirAllocator
+gir_frame_allocator(GirContext *context) {
+    return (GirAllocator){.driver = context ? context->driver : GIR_NULLPTR, .context = context};
+}
+
+GirResult
+gir_allocate_buffer(const GirAllocator *allocator, const GirBufferInfo *info, GirBuffer *buffer) {
+    if (buffer) {
+        *buffer = (GirBuffer){0};
+    }
+
+    if (!allocator || !allocator->driver || !info || !buffer) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    const GirDriver *driver = allocator->driver;
+    GirContext *context = allocator->context;
+    if (!context) {
+        if (!driver->create_persistent_buffer) {
+            return GIR_ERROR_UNSUPPORTED;
+        }
+
+        return driver->create_persistent_buffer(driver->user, info, buffer);
+    }
+
+    // frames take one allocation at a time, from whichever thread
+    GirResult result = GIR_ERROR_INVALID_PROGRAM;
+    gir_mutex_lock(context->mutex);
+    if (context->is_recording) {
+        buffer->size = info->size;
+        result = driver->create_buffer(context->frame, info, buffer);
+    }
+
+    gir_mutex_unlock(context->mutex);
+
+    return result;
+}
+
+// what a frame's create_image leaves to the caller, as a persistent allocation fills it
+static GirImage
+gir_context_image_of(const GirImageInfo *info) {
+    return (GirImage){
+        .extent = info->extent,
+        .format = info->format,
+        .samples = info->samples,
+        .image_type = info->image_type,
+        .view_type = info->view_type,
+        .usage = info->usage,
+        .level_count = GIR_MAX(info->mip_levels, 1),
+        .layer_count = GIR_MAX(info->array_layers, 1),
+        .is_concurrent = info->is_concurrent,
+    };
+}
+
+GirResult
+gir_allocate_image(const GirAllocator *allocator, const GirImageInfo *info, GirImage *image) {
+    if (image) {
+        *image = (GirImage){0};
+    }
+
+    if (!allocator || !allocator->driver || !info || !image) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
+    const GirDriver *driver = allocator->driver;
+    GirContext *context = allocator->context;
+    if (!context) {
+        if (!driver->create_persistent_image) {
+            return GIR_ERROR_UNSUPPORTED;
+        }
+
+        return driver->create_persistent_image(driver->user, info, image);
+    }
+
+    GirResult result = GIR_ERROR_INVALID_PROGRAM;
+    gir_mutex_lock(context->mutex);
+    if (context->is_recording) {
+        *image = gir_context_image_of(info);
+        result = driver->create_image(context->frame, info, image);
+    }
+
+    gir_mutex_unlock(context->mutex);
+
+    return result;
+}
+
+void
+gir_free_buffer(const GirAllocator *allocator, const GirBuffer *buffer) {
+    // a frame's memory comes back with its slot
+    if (!allocator || !allocator->driver || allocator->context || !buffer) {
+        return;
+    }
+
+    if (allocator->driver->destroy_persistent_buffer) {
+        allocator->driver->destroy_persistent_buffer(allocator->driver->user, buffer);
+    }
+}
+
+void
+gir_free_image(const GirAllocator *allocator, const GirImage *image) {
+    if (!allocator || !allocator->driver || allocator->context || !image) {
+        return;
+    }
+
+    if (allocator->driver->destroy_persistent_image) {
+        allocator->driver->destroy_persistent_image(allocator->driver->user, image);
+    }
 }
 
 static void
@@ -231,11 +397,16 @@ gir_submit(GirContext *context, GirSyncPoint *sync_point) {
         *sync_point = (GirSyncPoint){0};
     }
 
-    if (!context || !context->is_recording) {
+    if (!context) {
         return GIR_ERROR_INVALID_PROGRAM;
     }
 
-    context->is_recording = false;
+    // the frame gir_begin claimed, which the plan runs on or which is aborted
+    GirDriverFrame *frame = gir_context_take_frame(context);
+    if (!frame) {
+        return GIR_ERROR_INVALID_PROGRAM;
+    }
+
     context->stats.frames++;
     GirModule *module = context->module;
     context->stats.record_errors += module->errors + gir_module_has_unended_pass(module);
@@ -262,6 +433,7 @@ gir_submit(GirContext *context, GirSyncPoint *sync_point) {
         context->stats.compile_ns += context->stats.last_compile_ns;
         if (!program) {
             context->stats.failures++;
+            driver->abort_frame(frame);
             temp_end(temp);
 
             return GIR_ERROR_INVALID_PROGRAM;
@@ -274,7 +446,7 @@ gir_submit(GirContext *context, GirSyncPoint *sync_point) {
     // callbacks use the program's copy of the reflection, as the driver's may predate the plan
     plan->program->pipelines = driver->pipelines;
     const GirResult result =
-        gir_execute_in(plan->program, module, driver, context->ring, scratch, sync_point);
+        gir_execute_in(plan->program, module, driver, context->ring, frame, scratch, sync_point);
     temp_end(temp);
 
     return result;

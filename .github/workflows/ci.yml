@@ -25,18 +25,20 @@ jobs:
       fail-fast: false
       matrix:
         build_type: [Debug, Release]
-        # id is the CMAKE_C_COMPILER_ID the job must end up with, so a compiler found on PATH
-        # instead of the one named fails the job
+        # id is the CMAKE_C_COMPILER_ID and CMAKE_CXX_COMPILER_ID the job must end up with, so a
+        # compiler found on PATH instead of the one named fails the job
         config:
           - name: linux gcc
             os: ubuntu-24.04
             cc: gcc
+            cxx: g++
             id: GNU
             generator: Ninja
             vulkan: true
           - name: linux clang
             os: ubuntu-24.04
             cc: clang
+            cxx: clang++
             id: Clang
             generator: Ninja
             vulkan: true
@@ -54,21 +56,25 @@ jobs:
           - name: windows clang
             os: windows-2025
             cc: clang
+            cxx: clang++
             id: Clang
             generator: Ninja
           - name: windows gcc
             os: windows-2025
             cc: gcc
+            cxx: g++
             id: GNU
             generator: Ninja
           - name: macos clang
             os: macos-15
             cc: clang
+            cxx: clang++
             id: AppleClang
             generator: Ninja
           - name: macos gcc
             os: macos-15
             cc: gcc-14
+            cxx: g++-14
             id: GNU
             generator: Ninja
 
@@ -86,6 +92,7 @@ jobs:
       - name: Configure
         env:
           CC: ${{ matrix.config.cc }}
+          CXX: ${{ matrix.config.cxx }}
         run: |
           args=(-S . -B build -G "${{ matrix.config.generator }}"
                 -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
@@ -106,6 +113,10 @@ jobs:
           version=$(sed -n 's/^set(CMAKE_C_COMPILER_VERSION "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCCompiler.cmake)
           echo "C compiler: $id $version"
           test "$id" = "${{ matrix.config.id }}"
+          cxx_id=$(sed -n 's/^set(CMAKE_CXX_COMPILER_ID "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCXXCompiler.cmake)
+          cxx_version=$(sed -n 's/^set(CMAKE_CXX_COMPILER_VERSION "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCXXCompiler.cmake)
+          echo "C++ compiler: $cxx_id $cxx_version"
+          test "$cxx_id" = "${{ matrix.config.id }}"
 
       # Ninja keeps going past a failed file, so one run shows every error
       - name: Build

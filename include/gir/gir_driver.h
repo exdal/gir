@@ -227,7 +227,14 @@ struct GirDriver {
     // the last point submitted on the queue that runs domain
     GirSyncPoint (*last_sync_point)(void *user, GirDomainFlag domain);
 
-    // lives until the frame's work completes on the device
+    // persistent and thread-safe, and destroy defers the free until the work submitted and the
+    // frames begun so far are done or aborted
+    GirResult (*create_persistent_buffer)(void *user, const GirBufferInfo *info, GirBuffer *buffer);
+    void (*destroy_persistent_buffer)(void *user, const GirBuffer *buffer);
+    GirResult (*create_persistent_image)(void *user, const GirImageInfo *info, GirImage *image);
+    void (*destroy_persistent_image)(void *user, const GirImage *image);
+
+    // lives until the frame's work completes on the device, and fills mapped as persistent ones do
     GirResult (*create_buffer)(GirDriverFrame *frame, const GirBufferInfo *info, GirBuffer *buffer);
     GirResult (*create_image)(GirDriverFrame *frame, const GirImageInfo *info, GirImage *image);
     GirResult (*acquire_next_image)(

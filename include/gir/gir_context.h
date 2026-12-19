@@ -26,14 +26,16 @@ struct GirContextStats {
     u32 cached;
 };
 
-// driver must outlive the context
+// driver must outlive the context, and have rings, or this returns null
 // a context has a ring of its own where the driver has rings, so it waits on its own frames only
 GirContext *gir_context_new(const GirDriver *driver);
 // with a ring of its own, waits for the context's frames to complete
 void gir_context_free(GirContext *context);
 
 // the context owns the module and reuses it, so ids and pointers from earlier frames are void
-GirModule *gir_begin(GirContext *context);
+// waits for the frame's ring slot, and a frame begun and not submitted is aborted by the next
+// gir_begin or gir_context_free
+GirResult gir_begin(GirContext *context, GirModule **module);
 // a failed compile runs nothing and returns GIR_ERROR_INVALID_PROGRAM
 // a failed execute keeps its plan
 // sync_point may be null, see gir_execute, and gir_wait takes it with the context's driver

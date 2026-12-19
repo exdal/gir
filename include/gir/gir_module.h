@@ -29,6 +29,7 @@ struct GirResourceAccess {
 GirModule *gir_module_new(void);
 void gir_module_free(GirModule *module);
 
+// graph-owned GPU scratch, which refuses host-visible locations as those come from an allocator
 GirValueId gir_transient_buffer(GirModule *module, const GirBufferInfo *info);
 GirValueId gir_transient_image(GirModule *module, const GirImageInfo *info);
 // a repeated import returns the same handle, and one that disagrees is an error

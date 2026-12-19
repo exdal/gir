@@ -1,6 +1,5 @@
 #include "base/gir_hash.h"
 #include "drivers/vulkan/gir_vulkan.h"
-#include "ir/gir_access.h"
 
 #include <string.h>
 
@@ -88,13 +87,13 @@ gir_vulkan_check_shaders(
     return GIR_SUCCESS;
 }
 
+// the merged bindings, where the bindless set's are already left out
 static GirResult
-gir_vulkan_check_bindings(const GirVulkanContext *context, const GirPipelineInfo *info) {
+gir_vulkan_check_bindings(
+    const GirVulkanContext *context, const GirPipelineInfo *info,
+    const GirPipelineReflection *reflection
+) {
     const u32 max_sets = context->limits.maxBoundDescriptorSets;
-    if (info->bindings_len != 0 && !info->bindings) {
-        return GIR_ERROR_INVALID_PIPELINE;
-    }
-
     if (info->has_bindless_set) {
         if ((context->execution_model & GIR_EXECUTION_MODEL_BINDLESS) == 0) {
             return GIR_ERROR_UNSUPPORTED;
@@ -105,27 +104,16 @@ gir_vulkan_check_bindings(const GirVulkanContext *context, const GirPipelineInfo
         }
     }
 
-    for (u32 i = 0; i < info->bindings_len; i++) {
-        const GirDescriptorBinding *binding = &info->bindings[i];
+    for (u32 i = 0; i < reflection->bindings_len; i++) {
+        const GirDescriptorBinding *binding = &reflection->bindings[i];
         if (binding->set >= max_sets ||
             gir_vulkan_descriptor_type(binding->type) == VK_DESCRIPTOR_TYPE_MAX_ENUM) {
             return GIR_ERROR_INVALID_PIPELINE;
         }
 
-        for (u32 j = 0; j < i; j++) {
-            const GirDescriptorBinding *other = &info->bindings[j];
-            if (other->set == binding->set && other->binding == binding->binding) {
-                return GIR_ERROR_INVALID_PIPELINE;
-            }
-        }
-
         if (binding->type == GIR_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE &&
             (context->features & GIR_VULKAN_FEATURE_ACCELERATION_STRUCTURE) == 0) {
             return GIR_ERROR_UNSUPPORTED;
-        }
-
-        if (info->has_bindless_set && binding->set == info->bindless_set) {
-            continue;
         }
 
         // the graph writes one descriptor per binding, so arrays only fit the user's bindless set
@@ -135,8 +123,8 @@ gir_vulkan_check_bindings(const GirVulkanContext *context, const GirPipelineInfo
         }
     }
 
-    if (info->push_constant_size % 4 != 0 ||
-        info->push_constant_size > context->limits.maxPushConstantsSize) {
+    if (reflection->push_constant_size % 4 != 0 ||
+        reflection->push_constant_size > context->limits.maxPushConstantsSize) {
         return GIR_ERROR_INVALID_PIPELINE;
     }
 
@@ -145,26 +133,21 @@ gir_vulkan_check_bindings(const GirVulkanContext *context, const GirPipelineInfo
 
 static GIR_BOOL
 gir_vulkan_check_vertex_input(
-    const GirVulkanContext *context, const GirPipelineInfo *info, GirShaderStage stages
+    const GirVulkanContext *context, const GirPipelineReflection *reflection, GirShaderStage stages
 ) {
-    if ((info->vertex_bindings_len != 0 && !info->vertex_bindings) ||
-        (info->vertex_attributes_len != 0 && !info->vertex_attributes)) {
-        return false;
-    }
-
     if ((stages & GIR_SHADER_STAGE_VERTEX) == 0) {
-        return info->vertex_bindings_len == 0 && info->vertex_attributes_len == 0;
+        return reflection->vertex_bindings_len == 0 && reflection->vertex_attributes_len == 0;
     }
 
-    for (u32 i = 0; i < info->vertex_attributes_len; i++) {
-        const GirVertexAttribute *attribute = &info->vertex_attributes[i];
+    for (u32 i = 0; i < reflection->vertex_attributes_len; i++) {
+        const GirVertexAttribute *attribute = &reflection->vertex_attributes[i];
         if (gir_vulkan_format(context, attribute->format) == VK_FORMAT_UNDEFINED) {
             return false;
         }
 
         GIR_BOOL is_bound = false;
-        for (u32 j = 0; j < info->vertex_bindings_len; j++) {
-            is_bound |= info->vertex_bindings[j].binding == attribute->binding;
+        for (u32 j = 0; j < reflection->vertex_bindings_len; j++) {
+            is_bound |= reflection->vertex_bindings[j].binding == attribute->binding;
         }
 
         if (!is_bound) {
@@ -243,26 +226,22 @@ gir_vulkan_check_groups(const GirVulkanContext *context, const GirPipelineInfo *
                : GIR_ERROR_UNSUPPORTED;
 }
 
+// what the shaders' merged reflection asks of this device
 static GirResult
 gir_vulkan_check_pipeline(
-    const GirVulkanContext *context, const GirPipelineInfo *info, GirShaderStage *stages,
-    VkPipelineBindPoint *bind_point
+    const GirVulkanContext *context, const GirPipelineInfo *info, const GirVulkanPipeline *pipeline
 ) {
-    GirResult result = gir_vulkan_check_shaders(context, info, stages, bind_point);
+    const GirPipelineReflection *reflection = &pipeline->reflection;
+    const GirResult result = gir_vulkan_check_bindings(context, info, reflection);
     if (result != GIR_SUCCESS) {
         return result;
     }
 
-    result = gir_vulkan_check_bindings(context, info);
-    if (result != GIR_SUCCESS) {
-        return result;
-    }
-
-    if (!gir_vulkan_check_vertex_input(context, info, *stages)) {
+    if (!gir_vulkan_check_vertex_input(context, reflection, pipeline->stages)) {
         return GIR_ERROR_INVALID_PIPELINE;
     }
 
-    if (*bind_point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR) {
+    if (pipeline->bind_point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR) {
         return gir_vulkan_check_groups(context, info);
     }
 
@@ -270,15 +249,15 @@ gir_vulkan_check_pipeline(
         return GIR_ERROR_INVALID_PIPELINE;
     }
 
-    if (*bind_point != VK_PIPELINE_BIND_POINT_COMPUTE) {
+    if (pipeline->bind_point != VK_PIPELINE_BIND_POINT_COMPUTE) {
         return GIR_SUCCESS;
     }
 
-    const GIR_BOOL is_sized =
-        info->local_size[0] != 0 && info->local_size[1] != 0 && info->local_size[2] != 0;
+    const u32 *size = reflection->local_size;
+    const GIR_BOOL is_sized = size[0] != 0 && size[1] != 0 && size[2] != 0;
 
-    return is_sized && (info->local_size_spec_mask & ~7u) == 0 ? GIR_SUCCESS
-                                                               : GIR_ERROR_INVALID_PIPELINE;
+    return is_sized && (reflection->local_size_spec_mask & ~7u) == 0 ? GIR_SUCCESS
+                                                                     : GIR_ERROR_INVALID_PIPELINE;
 }
 
 static const char *
@@ -365,8 +344,8 @@ gir_vulkan_build_set_layout(
     VkDescriptorSetLayoutBinding *scratch
 ) {
     u32 len = 0;
-    for (u32 i = 0; i < pipeline->bindings_len; i++) {
-        const GirDescriptorBinding *binding = &pipeline->bindings[i];
+    for (u32 i = 0; i < pipeline->reflection.bindings_len; i++) {
+        const GirDescriptorBinding *binding = &pipeline->reflection.bindings[i];
         if (binding->set != set) {
             continue;
         }
@@ -398,18 +377,10 @@ gir_vulkan_build_layout(
     GirVulkanContext *context, const GirPipelineInfo *info, GirVulkanPipeline *pipeline
 ) {
     Arena *arena = pipeline->arena;
+    const GirPipelineReflection *reflection = &pipeline->reflection;
     u32 sets_len = pipeline->has_bindless_set ? pipeline->bindless_set + 1 : 0;
-    pipeline->bindings_len = info->bindings_len;
-    pipeline->bindings = push_array(arena, GirDescriptorBinding, GIR_MAX(info->bindings_len, 1));
-    for (u32 i = 0; i < info->bindings_len; i++) {
-        GirDescriptorBinding *binding = &pipeline->bindings[i];
-        *binding = info->bindings[i];
-        if (binding->stages == GIR_SHADER_STAGE_NONE) {
-            binding->stages = pipeline->stages;
-        }
-
-        binding->access = gir_descriptor_access(binding->usage, binding->stages);
-        sets_len = GIR_MAX(sets_len, binding->set + 1);
+    for (u32 i = 0; i < reflection->bindings_len; i++) {
+        sets_len = GIR_MAX(sets_len, reflection->bindings[i].set + 1);
     }
 
     // every set below the highest needs a layout, so the ones nothing uses are empty
@@ -417,7 +388,7 @@ gir_vulkan_build_layout(
     pipeline->set_layouts = push_array(arena, VkDescriptorSetLayout, GIR_MAX(sets_len, 1));
     Temp scratch = temp_begin(arena);
     VkDescriptorSetLayoutBinding *set_bindings =
-        push_array(arena, VkDescriptorSetLayoutBinding, GIR_MAX(info->bindings_len, 1));
+        push_array(arena, VkDescriptorSetLayoutBinding, GIR_MAX(reflection->bindings_len, 1));
     for (u32 set = 0; set < sets_len; set++) {
         if (pipeline->has_bindless_set && set == pipeline->bindless_set) {
             pipeline->set_layouts[set] = (VkDescriptorSetLayout)(uintptr_t)info->bindless.layout;
@@ -433,17 +404,17 @@ gir_vulkan_build_layout(
     }
 
     temp_end(scratch);
-    pipeline->push_constant_size = info->push_constant_size;
+    // one range over every stage, as far as the furthest stage's block reaches
     pipeline->push_constant_stages = gir_vulkan_shader_stages(pipeline->stages);
     const VkPushConstantRange range = {
         .stageFlags = pipeline->push_constant_stages,
-        .size = info->push_constant_size,
+        .size = reflection->push_constant_size,
     };
     const VkPipelineLayoutCreateInfo create = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = sets_len,
         .pSetLayouts = pipeline->set_layouts,
-        .pushConstantRangeCount = info->push_constant_size != 0 ? 1 : 0,
+        .pushConstantRangeCount = reflection->push_constant_size != 0 ? 1 : 0,
         .pPushConstantRanges = &range,
     };
     const VkResult result =
@@ -463,32 +434,11 @@ gir_vulkan_build_layout(
 }
 
 static void
-gir_vulkan_copy_inputs(const GirPipelineInfo *info, GirVulkanPipeline *pipeline) {
-    pipeline->vertex_bindings_len = info->vertex_bindings_len;
-    pipeline->vertex_bindings = gir_array_clone(
-        pipeline->arena,
-        info->vertex_bindings,
-        info->vertex_bindings_len,
-        sizeof(*info->vertex_bindings)
-    );
-    pipeline->vertex_attributes_len = info->vertex_attributes_len;
-    pipeline->vertex_attributes = gir_array_clone(
-        pipeline->arena,
-        info->vertex_attributes,
-        info->vertex_attributes_len,
-        sizeof(*info->vertex_attributes)
-    );
-    memcpy(pipeline->local_size, info->local_size, sizeof(pipeline->local_size));
-    pipeline->local_size_spec_mask = info->local_size_spec_mask;
+gir_vulkan_copy_groups(const GirPipelineInfo *info, GirVulkanPipeline *pipeline) {
     pipeline->groups_len = info->groups_len;
     pipeline->groups =
         gir_array_clone(pipeline->arena, info->groups, info->groups_len, sizeof(*info->groups));
     pipeline->max_recursion_depth = GIR_MAX(info->max_recursion_depth, 1);
-    memcpy(
-        pipeline->local_size_spec_ids,
-        info->local_size_spec_ids,
-        sizeof(pipeline->local_size_spec_ids)
-    );
 }
 
 static GirPipelineId
@@ -512,11 +462,12 @@ gir_vulkan_create_pipeline(void *user, const GirPipelineInfo *info, GirPipelineI
     *id = GIR_INVALID_PIPELINE;
     GirShaderStage stages;
     VkPipelineBindPoint bind_point;
-    GirResult result = gir_vulkan_check_pipeline(context, info, &stages, &bind_point);
+    GirResult result = gir_vulkan_check_shaders(context, info, &stages, &bind_point);
     if (result != GIR_SUCCESS) {
         return result;
     }
 
+    // the merged reflection lives in the pipeline's arena, released with it on failure
     GirVulkanPipeline pipeline = {
         .arena = arena_alloc(&(ArenaInfo){
             .reserve_size = GIR_VULKAN_PIPELINE_ARENA,
@@ -531,7 +482,15 @@ gir_vulkan_create_pipeline(void *user, const GirPipelineInfo *info, GirPipelineI
         .bindless_set = info->bindless_set,
         .bindless = (VkDescriptorSet)(uintptr_t)info->bindless.handle,
     };
-    result = gir_vulkan_build_shaders(context, info, &pipeline);
+    result = gir_merge_reflection(pipeline.arena, info, &pipeline.reflection);
+    if (result == GIR_SUCCESS) {
+        result = gir_vulkan_check_pipeline(context, info, &pipeline);
+    }
+
+    if (result == GIR_SUCCESS) {
+        result = gir_vulkan_build_shaders(context, info, &pipeline);
+    }
+
     if (result == GIR_SUCCESS) {
         result = gir_vulkan_build_layout(context, info, &pipeline);
     }
@@ -542,7 +501,7 @@ gir_vulkan_create_pipeline(void *user, const GirPipelineInfo *info, GirPipelineI
         return result;
     }
 
-    gir_vulkan_copy_inputs(info, &pipeline);
+    gir_vulkan_copy_groups(info, &pipeline);
     *id = gir_vulkan_store_pipeline(context, &pipeline);
 
     return GIR_SUCCESS;
@@ -620,16 +579,16 @@ gir_vulkan_put_specialization(
         gir_vulkan_put_u32(arena, bytes, specialization[i].id);
         gir_vulkan_put_u32(arena, bytes, value->kind);
         switch (value->kind) {
-        case GIR_SPEC_VALUE_BOOL: gir_vulkan_put_u32(arena, bytes, value->b ? 1 : 0); break;
-        case GIR_SPEC_VALUE_U32: gir_vulkan_put_u32(arena, bytes, value->u32); break;
+        case GIR_SPEC_VALUE_BOOL: gir_vulkan_put_u32(arena, bytes, value->as_bool ? 1 : 0); break;
+        case GIR_SPEC_VALUE_U32: gir_vulkan_put_u32(arena, bytes, value->as_u32); break;
         case GIR_SPEC_VALUE_I32:
-            gir_vulkan_put(arena, bytes, &value->i32, sizeof(value->i32));
+            gir_vulkan_put(arena, bytes, &value->as_i32, sizeof(value->as_i32));
             break;
         case GIR_SPEC_VALUE_F32:
-            gir_vulkan_put(arena, bytes, &value->f32, sizeof(value->f32));
+            gir_vulkan_put(arena, bytes, &value->as_f32, sizeof(value->as_f32));
             break;
         case GIR_SPEC_VALUE_F64:
-            gir_vulkan_put(arena, bytes, &value->f64, sizeof(value->f64));
+            gir_vulkan_put(arena, bytes, &value->as_f64, sizeof(value->as_f64));
             break;
         }
     }
@@ -791,13 +750,13 @@ gir_vulkan_spec_info(Arena *arena, const GirSpecEntry *specialization, u32 speci
         };
         switch (value->kind) {
         case GIR_SPEC_VALUE_BOOL: {
-            const VkBool32 flag = value->b ? VK_TRUE : VK_FALSE;
+            const VkBool32 flag = value->as_bool ? VK_TRUE : VK_FALSE;
             memcpy(data + size, &flag, sizeof(flag));
         } break;
-        case GIR_SPEC_VALUE_U32: memcpy(data + size, &value->u32, sizeof(value->u32)); break;
-        case GIR_SPEC_VALUE_I32: memcpy(data + size, &value->i32, sizeof(value->i32)); break;
-        case GIR_SPEC_VALUE_F32: memcpy(data + size, &value->f32, sizeof(value->f32)); break;
-        case GIR_SPEC_VALUE_F64: memcpy(data + size, &value->f64, sizeof(value->f64)); break;
+        case GIR_SPEC_VALUE_U32: memcpy(data + size, &value->as_u32, sizeof(value->as_u32)); break;
+        case GIR_SPEC_VALUE_I32: memcpy(data + size, &value->as_i32, sizeof(value->as_i32)); break;
+        case GIR_SPEC_VALUE_F32: memcpy(data + size, &value->as_f32, sizeof(value->as_f32)); break;
+        case GIR_SPEC_VALUE_F64: memcpy(data + size, &value->as_f64, sizeof(value->as_f64)); break;
         }
 
         size += value_size;
@@ -1075,10 +1034,10 @@ gir_vulkan_vertex_input(Arena *arena, GirVulkanContext *context, const GirVulkan
     VkVertexInputBindingDescription *bindings = push_array(
         arena,
         VkVertexInputBindingDescription,
-        GIR_MAX(pipeline->vertex_bindings_len, 1)
+        GIR_MAX(pipeline->reflection.vertex_bindings_len, 1)
     );
-    for (u32 i = 0; i < pipeline->vertex_bindings_len; i++) {
-        const GirVertexBinding *binding = &pipeline->vertex_bindings[i];
+    for (u32 i = 0; i < pipeline->reflection.vertex_bindings_len; i++) {
+        const GirVertexBinding *binding = &pipeline->reflection.vertex_bindings[i];
         bindings[i] = (VkVertexInputBindingDescription){
             .binding = binding->binding,
             .stride = binding->stride,
@@ -1090,10 +1049,10 @@ gir_vulkan_vertex_input(Arena *arena, GirVulkanContext *context, const GirVulkan
     VkVertexInputAttributeDescription *attributes = push_array(
         arena,
         VkVertexInputAttributeDescription,
-        GIR_MAX(pipeline->vertex_attributes_len, 1)
+        GIR_MAX(pipeline->reflection.vertex_attributes_len, 1)
     );
-    for (u32 i = 0; i < pipeline->vertex_attributes_len; i++) {
-        const GirVertexAttribute *attribute = &pipeline->vertex_attributes[i];
+    for (u32 i = 0; i < pipeline->reflection.vertex_attributes_len; i++) {
+        const GirVertexAttribute *attribute = &pipeline->reflection.vertex_attributes[i];
         attributes[i] = (VkVertexInputAttributeDescription){
             .location = attribute->location,
             .binding = attribute->binding,
@@ -1104,9 +1063,9 @@ gir_vulkan_vertex_input(Arena *arena, GirVulkanContext *context, const GirVulkan
 
     return (VkPipelineVertexInputStateCreateInfo){
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = pipeline->vertex_bindings_len,
+        .vertexBindingDescriptionCount = pipeline->reflection.vertex_bindings_len,
         .pVertexBindingDescriptions = bindings,
-        .vertexAttributeDescriptionCount = pipeline->vertex_attributes_len,
+        .vertexAttributeDescriptionCount = pipeline->reflection.vertex_attributes_len,
         .pVertexAttributeDescriptions = attributes,
     };
 }
@@ -1451,7 +1410,7 @@ gir_vulkan_cmd_push_constants(
 ) {
     GirVulkanContext *context = frame->context;
     const GirVulkanPipeline *pipeline = gir_vulkan_pipeline(context, id);
-    if (!pipeline || (u64)offset + size > pipeline->push_constant_size) {
+    if (!pipeline || (u64)offset + size > pipeline->reflection.push_constant_size) {
         gir_vulkan_fail(frame, GIR_ERROR_INVALID_PIPELINE);
 
         return;
@@ -1480,23 +1439,23 @@ gir_vulkan_local_size(
     }
 
     for (u32 axis = 0; axis < 3; axis++) {
-        size[axis] = pipeline->local_size[axis];
-        if ((pipeline->local_size_spec_mask & (1u << axis)) == 0) {
+        size[axis] = pipeline->reflection.local_size[axis];
+        if ((pipeline->reflection.local_size_spec_mask & (1u << axis)) == 0) {
             continue;
         }
 
         for (u32 i = 0; i < specialization_len; i++) {
             const GirSpecEntry *entry = &specialization[i];
-            if (entry->id != pipeline->local_size_spec_ids[axis]) {
+            if (entry->id != pipeline->reflection.local_size_spec_ids[axis]) {
                 continue;
             }
 
             if (entry->value.kind == GIR_SPEC_VALUE_U32) {
-                size[axis] = entry->value.u32;
+                size[axis] = entry->value.as_u32;
             }
 
-            if (entry->value.kind == GIR_SPEC_VALUE_I32 && entry->value.i32 > 0) {
-                size[axis] = (u32)entry->value.i32;
+            if (entry->value.kind == GIR_SPEC_VALUE_I32 && entry->value.as_i32 > 0) {
+                size[axis] = (u32)entry->value.as_i32;
             }
         }
     }
@@ -1509,9 +1468,9 @@ gir_vulkan_reflect_bindings(const void *user, GirPipelineId id, u32 *len) {
         return GIR_NULLPTR;
     }
 
-    *len = pipeline->bindings_len;
+    *len = pipeline->reflection.bindings_len;
 
-    return pipeline->bindings;
+    return pipeline->reflection.bindings;
 }
 
 static GIR_BOOL

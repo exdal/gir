@@ -312,6 +312,199 @@ gir_vulkan_wait_reached(GirDriverFrame *frame) {
     return gir_vulkan_wait_result(context->fn.vkWaitSemaphores(context->device, &info, UINT64_MAX));
 }
 
+void
+gir_vulkan_defer_destroy(GirVulkanContext *context, GirVulkanResource *resource) {
+    gir_mutex_lock(context->mutex);
+    GirVulkanGarbage *garbage = context->free_garbage;
+    if (garbage) {
+        context->free_garbage = garbage->next;
+    } else {
+        garbage = push_array_no_zero(context->memory_arena, GirVulkanGarbage, 1);
+    }
+
+    *garbage = (GirVulkanGarbage){
+        .resource = resource,
+        .begun = context->frames_begun,
+        .open = context->frames_open,
+        .next = context->garbage,
+    };
+    memcpy(garbage->values, context->submitted, sizeof(garbage->values));
+    context->garbage = garbage;
+    context->garbage_len++;
+    gir_mutex_unlock(context->mutex);
+}
+
+// a submitted or aborted frame, whose submits the frees made while it was open wait for
+static void
+gir_vulkan_close_frame(GirDriverFrame *frame) {
+    if (frame->serial == 0) {
+        return;
+    }
+
+    GirVulkanContext *context = frame->context;
+    gir_mutex_lock(context->mutex);
+    for (u32 i = 0; i < context->queues_len; i++) {
+        context->submitted[i] = context->queues[i].value;
+    }
+
+    for (GirVulkanGarbage *garbage = context->garbage; garbage; garbage = garbage->next) {
+        if (frame->serial > garbage->begun) {
+            continue;
+        }
+
+        garbage->open--;
+        for (u32 i = 0; i < context->queues_len; i++) {
+            garbage->values[i] = GIR_MAX(garbage->values[i], context->submitted[i]);
+        }
+    }
+
+    context->frames_open--;
+    gir_mutex_unlock(context->mutex);
+    frame->serial = 0;
+}
+
+// per queue, the last value known complete, found without blocking
+static void
+gir_vulkan_completed(const GirVulkanContext *context, u64 completed[GIR_VULKAN_QUEUES]) {
+    const VkDevice device = context->device;
+    if (context->features & GIR_VULKAN_FEATURE_TIMELINE_SEMAPHORE) {
+        for (u32 i = 0; i < context->queues_len; i++) {
+            uint64_t value = 0;
+            const VkSemaphore timeline = context->queues[i].timeline;
+            if (context->fn.vkGetSemaphoreCounterValue(device, timeline, &value) != VK_SUCCESS) {
+                value = 0;
+            }
+
+            completed[i] = value;
+        }
+
+        return;
+    }
+
+    // without timelines a value is done unless a fence carrying it or one before it is unsignaled
+    for (u32 i = 0; i < context->queues_len; i++) {
+        completed[i] = context->queues[i].value;
+    }
+
+    for (const GirDriverRing *ring = context->rings; ring; ring = ring->next) {
+        for (u32 f = 0; f < ring->frames_len; f++) {
+            const GirDriverFrame *frame = &ring->frames[f];
+            for (u32 i = 0; i < context->queues_len; i++) {
+                const GIR_BOOL is_pending =
+                    frame->is_fenced[i] && frame->reached[i] <= completed[i] &&
+                    context->fn.vkGetFenceStatus(device, frame->fences[i]) != VK_SUCCESS;
+                if (is_pending) {
+                    completed[i] = frame->reached[i] - 1;
+                }
+            }
+        }
+    }
+}
+
+static void
+gir_vulkan_drop_framebuffers(GirDriverFrame *frame, VkImageView view) {
+    GirVulkanContext *context = frame->context;
+    u32 kept = 0;
+    for (u32 i = 0; i < frame->framebuffers.len; i++) {
+        const GirVulkanFramebuffer *framebuffer = &frame->framebuffers.data[i];
+        GIR_BOOL is_holding = false;
+        for (u32 j = 0; j < framebuffer->views_len; j++) {
+            is_holding |= framebuffer->views[j] == view;
+        }
+
+        if (is_holding) {
+            context->fn.vkDestroyFramebuffer(context->device, framebuffer->framebuffer, GIR_NULLPTR);
+        } else {
+            frame->framebuffers.data[kept++] = *framebuffer;
+        }
+    }
+
+    frame->framebuffers.len = kept;
+}
+
+// the frames' views of a freed image go with it, and the framebuffers holding them
+// those frames are done, as the free waited for every frame that could use the image
+static void
+gir_vulkan_drop_views(GirVulkanContext *context, VkImage image) {
+    for (GirDriverRing *ring = context->rings; ring; ring = ring->next) {
+        for (u32 f = 0; f < ring->frames_len; f++) {
+            GirDriverFrame *frame = &ring->frames[f];
+            u32 kept = 0;
+            for (u32 i = 0; i < frame->views.len; i++) {
+                const GirVulkanView view = frame->views.data[i];
+                if (view.image == image) {
+                    gir_vulkan_drop_framebuffers(frame, view.view);
+                    context->fn.vkDestroyImageView(context->device, view.view, GIR_NULLPTR);
+                } else {
+                    frame->views.data[kept++] = view;
+                }
+            }
+
+            frame->views.len = kept;
+        }
+    }
+}
+
+void
+gir_vulkan_reap(GirVulkanContext *context, GIR_BOOL is_idle) {
+    u64 completed[GIR_VULKAN_QUEUES] = {0};
+    if (!is_idle) {
+        gir_vulkan_completed(context, completed);
+    }
+
+    GirVulkanGarbage *done = GIR_NULLPTR;
+    gir_mutex_lock(context->mutex);
+    GirVulkanGarbage **link = &context->garbage;
+    while (*link) {
+        GirVulkanGarbage *garbage = *link;
+        GIR_BOOL is_done = garbage->open == 0;
+        for (u32 i = 0; i < context->queues_len; i++) {
+            is_done = is_done && garbage->values[i] <= completed[i];
+        }
+
+        if (!is_done && !is_idle) {
+            link = &garbage->next;
+            continue;
+        }
+
+        *link = garbage->next;
+        garbage->next = done;
+        done = garbage;
+        context->garbage_len--;
+    }
+
+    gir_mutex_unlock(context->mutex);
+    if (!done) {
+        return;
+    }
+
+    // destroyed outside the lock, which freeing the memory takes again
+    GirVulkanGarbage *last = done;
+    for (GirVulkanGarbage *garbage = done; garbage; garbage = garbage->next) {
+        GirVulkanResource *resource = garbage->resource;
+        if (resource->image) {
+            gir_vulkan_drop_views(context, resource->image);
+        }
+
+        gir_vulkan_destroy_resource(context, resource);
+        last = garbage;
+    }
+
+    gir_mutex_lock(context->mutex);
+    last->next = context->free_garbage;
+    context->free_garbage = done;
+    gir_mutex_unlock(context->mutex);
+}
+
+u32
+gir_vulkan_garbage_len(GirVulkanContext *context) {
+    gir_mutex_lock(context->mutex);
+    const u32 len = context->garbage_len;
+    gir_mutex_unlock(context->mutex);
+
+    return len;
+}
+
 GirDriverRing *
 gir_vulkan_ring_new(GirVulkanContext *context) {
     Arena *arena = ARENA_ALLOC();
@@ -334,6 +527,7 @@ void
 gir_vulkan_ring_free(GirDriverRing *ring) {
     GirVulkanContext *context = ring->context;
     for (u32 i = 0; i < ring->frames_len; i++) {
+        gir_vulkan_close_frame(&ring->frames[i]);
         // nothing is destroyed while the device may still use it
         if (gir_vulkan_wait_reached(&ring->frames[i]) != GIR_SUCCESS) {
             context->fn.vkDeviceWaitIdle(context->device);
@@ -435,6 +629,8 @@ gir_vulkan_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **out) {
         return waited;
     }
 
+    // a slot begun again without a submit was aborted
+    gir_vulkan_close_frame(frame);
     frame->index = ring->counter++;
     gir_vulkan_destroy_frame_resources(frame, false);
     for (u32 i = 0; i < frame->pools_len; i++) {
@@ -455,6 +651,11 @@ gir_vulkan_begin_frame(void *user, GirDriverRing *ring, GirDriverFrame **out) {
     frame->present_result = GIR_SUCCESS;
     frame->result = GIR_SUCCESS;
     frame->is_recording = true;
+    gir_mutex_lock(context->mutex);
+    frame->serial = ++context->frames_begun;
+    context->frames_open++;
+    gir_mutex_unlock(context->mutex);
+    gir_vulkan_reap(context, false);
     *out = frame;
 
     return GIR_SUCCESS;
@@ -528,6 +729,7 @@ gir_vulkan_create_transient_buffer(
             }
 
             segment->last_use = frame->index;
+            u8 *mapped = segment->resource->mapped;
             *buffer = (GirBuffer){
                 .external =
                     {
@@ -536,6 +738,7 @@ gir_vulkan_create_transient_buffer(
                     },
                 .offset = offset,
                 .size = info->size,
+                .mapped = mapped ? mapped + offset : GIR_NULLPTR,
             };
 
             return GIR_SUCCESS;
@@ -1953,7 +2156,7 @@ gir_vulkan_check_waits(const GirVulkanContext *context, const GirSyncPoint *wait
 
 // without timelines every frame hands off to every queue, so the waits are met already
 static GirResult
-gir_vulkan_submit_frame(
+gir_vulkan_submit_work(
     GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, const GirSyncPoint *waits,
     u32 waits_len, GirSyncPoint *sync_point
 ) {
@@ -2005,10 +2208,24 @@ gir_vulkan_submit_frame(
     return frame->is_suboptimal ? GIR_SUBOPTIMAL : GIR_SUCCESS;
 }
 
+static GirResult
+gir_vulkan_submit_frame(
+    GirDriverFrame *frame, const GirSubmit *submits, u32 submits_len, const GirSyncPoint *waits,
+    u32 waits_len, GirSyncPoint *sync_point
+) {
+    const GirResult result =
+        gir_vulkan_submit_work(frame, submits, submits_len, waits, waits_len, sync_point);
+    gir_vulkan_close_frame(frame);
+    gir_vulkan_reap(frame->context, false);
+
+    return result;
+}
+
 static void
 gir_vulkan_abort_frame(GirDriverFrame *frame) {
     frame->is_recording = false;
     gir_vulkan_present_unpresented(frame);
+    gir_vulkan_close_frame(frame);
 }
 
 static void

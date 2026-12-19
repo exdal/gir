@@ -2,6 +2,8 @@
 
 #include <sys/mman.h>
 
+#include <pthread.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -63,4 +65,80 @@ gir_time_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &now);
 
     return (u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec;
+}
+
+struct GirMutex {
+    pthread_mutex_t lock;
+};
+
+GirMutex *
+gir_mutex_new(void) {
+    GirMutex *mutex = (GirMutex *)malloc(sizeof(*mutex));
+    if (mutex && pthread_mutex_init(&mutex->lock, GIR_NULLPTR) != 0) {
+        free(mutex);
+
+        return GIR_NULLPTR;
+    }
+
+    return mutex;
+}
+
+void
+gir_mutex_free(GirMutex *mutex) {
+    if (mutex) {
+        pthread_mutex_destroy(&mutex->lock);
+        free(mutex);
+    }
+}
+
+void
+gir_mutex_lock(GirMutex *mutex) {
+    pthread_mutex_lock(&mutex->lock);
+}
+
+void
+gir_mutex_unlock(GirMutex *mutex) {
+    pthread_mutex_unlock(&mutex->lock);
+}
+
+struct GirThread {
+    pthread_t handle;
+    GirThreadFunction function;
+    void *user;
+};
+
+static void *
+gir_thread_main(void *parameter) {
+    GirThread *thread = (GirThread *)parameter;
+    thread->function(thread->user);
+
+    return GIR_NULLPTR;
+}
+
+GirThread *
+gir_thread_start(GirThreadFunction function, void *user) {
+    GirThread *thread = (GirThread *)malloc(sizeof(*thread));
+    if (!thread) {
+        return GIR_NULLPTR;
+    }
+
+    thread->function = function;
+    thread->user = user;
+    if (pthread_create(&thread->handle, GIR_NULLPTR, gir_thread_main, thread) != 0) {
+        free(thread);
+
+        return GIR_NULLPTR;
+    }
+
+    return thread;
+}
+
+void
+gir_thread_join(GirThread *thread) {
+    if (!thread) {
+        return;
+    }
+
+    pthread_join(thread->handle, GIR_NULLPTR);
+    free(thread);
 }

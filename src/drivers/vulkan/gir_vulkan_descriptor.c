@@ -229,8 +229,8 @@ gir_vulkan_write_descriptor(
 
 static const GirDescriptorBinding *
 gir_vulkan_find_binding(const GirVulkanPipeline *pipeline, u32 set, u32 binding) {
-    for (u32 i = 0; i < pipeline->bindings_len; i++) {
-        const GirDescriptorBinding *found = &pipeline->bindings[i];
+    for (u32 i = 0; i < pipeline->reflection.bindings_len; i++) {
+        const GirDescriptorBinding *found = &pipeline->reflection.bindings[i];
         if (found->set == set && found->binding == binding) {
             return found;
         }
@@ -241,8 +241,8 @@ gir_vulkan_find_binding(const GirVulkanPipeline *pipeline, u32 set, u32 binding)
 
 static GIR_BOOL
 gir_vulkan_set_is_read(const GirVulkanPipeline *pipeline, u32 set) {
-    for (u32 i = 0; i < pipeline->bindings_len; i++) {
-        if (pipeline->bindings[i].set == set) {
+    for (u32 i = 0; i < pipeline->reflection.bindings_len; i++) {
+        if (pipeline->reflection.bindings[i].set == set) {
             return true;
         }
     }

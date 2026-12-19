@@ -233,6 +233,62 @@ gir_format_aspect(GirFormat format) {
     }
 }
 
+u32
+gir_format_size(GirFormat format) {
+    switch (format) {
+    case GIR_FORMAT_R8_UNORM:
+    case GIR_FORMAT_R8_SNORM:
+    case GIR_FORMAT_R8_UINT:
+    case GIR_FORMAT_R8_SINT:
+    case GIR_FORMAT_S8_UINT: return 1;
+    case GIR_FORMAT_RG8_UNORM:
+    case GIR_FORMAT_RG8_SNORM:
+    case GIR_FORMAT_RG8_UINT:
+    case GIR_FORMAT_RG8_SINT:
+    case GIR_FORMAT_R16_UNORM:
+    case GIR_FORMAT_R16_SNORM:
+    case GIR_FORMAT_R16_UINT:
+    case GIR_FORMAT_R16_SINT:
+    case GIR_FORMAT_R16_FLOAT:
+    case GIR_FORMAT_D16_UNORM: return 2;
+    case GIR_FORMAT_RGBA8_UNORM:
+    case GIR_FORMAT_RGBA8_SRGB:
+    case GIR_FORMAT_RGBA8_SNORM:
+    case GIR_FORMAT_RGBA8_UINT:
+    case GIR_FORMAT_RGBA8_SINT:
+    case GIR_FORMAT_BGRA8_UNORM:
+    case GIR_FORMAT_BGRA8_SRGB:
+    case GIR_FORMAT_RGB10A2_UNORM:
+    case GIR_FORMAT_RGB10A2_UINT:
+    case GIR_FORMAT_RG11B10_UFLOAT:
+    case GIR_FORMAT_RGB9E5_UFLOAT:
+    case GIR_FORMAT_RG16_UNORM:
+    case GIR_FORMAT_RG16_SNORM:
+    case GIR_FORMAT_RG16_UINT:
+    case GIR_FORMAT_RG16_SINT:
+    case GIR_FORMAT_RG16_FLOAT:
+    case GIR_FORMAT_R32_UINT:
+    case GIR_FORMAT_R32_SINT:
+    case GIR_FORMAT_R32_FLOAT:
+    case GIR_FORMAT_D32_FLOAT: return 4;
+    case GIR_FORMAT_RGBA16_UNORM:
+    case GIR_FORMAT_RGBA16_SNORM:
+    case GIR_FORMAT_RGBA16_UINT:
+    case GIR_FORMAT_RGBA16_SINT:
+    case GIR_FORMAT_RGBA16_FLOAT:
+    case GIR_FORMAT_RG32_UINT:
+    case GIR_FORMAT_RG32_SINT:
+    case GIR_FORMAT_RG32_FLOAT: return 8;
+    case GIR_FORMAT_RGB32_UINT:
+    case GIR_FORMAT_RGB32_SINT:
+    case GIR_FORMAT_RGB32_FLOAT: return 12;
+    case GIR_FORMAT_RGBA32_UINT:
+    case GIR_FORMAT_RGBA32_SINT:
+    case GIR_FORMAT_RGBA32_FLOAT: return 16;
+    default: return 0;
+    }
+}
+
 GIR_BOOL
 gir_barrier_is_memory(const GirBarrier *barrier) {
     return barrier->resource == GIR_INVALID_VALUE;

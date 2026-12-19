@@ -103,7 +103,7 @@ gir_vulkan_new_block(
         }
     }
 
-    GirVulkanBlock *block = push_array(context->arena, GirVulkanBlock, 1);
+    GirVulkanBlock *block = push_array(context->memory_arena, GirVulkanBlock, 1);
     *block = (GirVulkanBlock){
         .memory = memory,
         .virtual_block =
@@ -159,8 +159,9 @@ gir_vulkan_suballocate(
     return true;
 }
 
-GirResult
-gir_vulkan_allocate(
+// with the context's mutex held
+static GirResult
+gir_vulkan_allocate_locked(
     GirVulkanContext *context, const VkMemoryRequirements *requirements, GirMemoryLocation location,
     GIR_BOOL is_image, GirVulkanMemory *memory
 ) {
@@ -210,6 +211,19 @@ gir_vulkan_allocate(
     return result;
 }
 
+GirResult
+gir_vulkan_allocate(
+    GirVulkanContext *context, const VkMemoryRequirements *requirements, GirMemoryLocation location,
+    GIR_BOOL is_image, GirVulkanMemory *memory
+) {
+    gir_mutex_lock(context->mutex);
+    const GirResult result =
+        gir_vulkan_allocate_locked(context, requirements, location, is_image, memory);
+    gir_mutex_unlock(context->mutex);
+
+    return result;
+}
+
 void
 gir_vulkan_free(GirVulkanContext *context, const GirVulkanMemory *memory) {
     GirVulkanBlock *block = memory->block;
@@ -217,13 +231,14 @@ gir_vulkan_free(GirVulkanContext *context, const GirVulkanMemory *memory) {
         return;
     }
 
-    if (!block->virtual_block) {
+    gir_mutex_lock(context->mutex);
+    if (block->virtual_block) {
+        gir_virtual_free(block->virtual_block, memory->allocation);
+    } else {
         gir_vulkan_drop_block(context, block);
-
-        return;
     }
 
-    gir_virtual_free(block->virtual_block, memory->allocation);
+    gir_mutex_unlock(context->mutex);
 }
 
 void
@@ -235,13 +250,15 @@ gir_vulkan_free_blocks(GirVulkanContext *context) {
 
 GirVulkanResource *
 gir_vulkan_new_resource(GirVulkanContext *context) {
+    gir_mutex_lock(context->mutex);
     GirVulkanResource *resource = context->free_resources;
     if (resource) {
         context->free_resources = resource->next_free;
     } else {
-        resource = push_array_no_zero(context->arena, GirVulkanResource, 1);
+        resource = push_array_no_zero(context->memory_arena, GirVulkanResource, 1);
     }
 
+    gir_mutex_unlock(context->mutex);
     *resource = (GirVulkanResource){0};
 
     return resource;
@@ -249,8 +266,10 @@ gir_vulkan_new_resource(GirVulkanContext *context) {
 
 void
 gir_vulkan_release_resource(GirVulkanContext *context, GirVulkanResource *resource) {
+    gir_mutex_lock(context->mutex);
     resource->next_free = context->free_resources;
     context->free_resources = resource;
+    gir_mutex_unlock(context->mutex);
 }
 
 void
@@ -360,7 +379,9 @@ gir_vulkan_create_image_resource(
     flags |=
         (info->flags & GIR_IMAGE_2D_ARRAY_COMPATIBLE) ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0;
 
-    Temp scratch = temp_begin(context->arena);
+    // the memory arena takes the formats, as device hooks run on any thread
+    gir_mutex_lock(context->mutex);
+    Temp scratch = temp_begin(context->memory_arena);
     VkFormat *view_formats = push_array(scratch.arena, VkFormat, info->view_formats_len + 1);
     for (u32 i = 0; i < info->view_formats_len; i++) {
         view_formats[i] = gir_vulkan_format(context, info->view_formats[i]);
@@ -399,6 +420,7 @@ gir_vulkan_create_image_resource(
     const VkResult created =
         context->fn.vkCreateImage(context->device, &create_info, GIR_NULLPTR, &image);
     temp_end(scratch);
+    gir_mutex_unlock(context->mutex);
     if (created != VK_SUCCESS) {
         return gir_vulkan_result(created);
     }
@@ -445,8 +467,9 @@ gir_vulkan_destroy_resource(GirVulkanContext *context, GirVulkanResource *resour
     gir_vulkan_release_resource(context, resource);
 }
 
-GirResult
-gir_vulkan_create_buffer(GirVulkanContext *context, const GirBufferInfo *info, GirBuffer *buffer) {
+static GirResult
+gir_vulkan_create_persistent_buffer(void *user, const GirBufferInfo *info, GirBuffer *buffer) {
+    GirVulkanContext *context = user;
     GirVulkanResource *resource = GIR_NULLPTR;
     const GirResult result = gir_vulkan_create_buffer_resource(
         context,
@@ -467,16 +490,18 @@ gir_vulkan_create_buffer(GirVulkanContext *context, const GirBufferInfo *info, G
                 .driver_data = (u64)(uintptr_t)resource,
             },
         .size = info->size,
+        .mapped = resource->mapped,
     };
 
     return GIR_SUCCESS;
 }
 
-void
-gir_vulkan_destroy_buffer(GirVulkanContext *context, const GirBuffer *buffer) {
+// a wrapped buffer has no resource and belongs to whoever made it
+static void
+gir_vulkan_destroy_persistent_buffer(void *user, const GirBuffer *buffer) {
     GirVulkanResource *resource = (GirVulkanResource *)(uintptr_t)buffer->external.driver_data;
     if (resource) {
-        gir_vulkan_destroy_resource(context, resource);
+        gir_vulkan_defer_destroy(user, resource);
     }
 }
 
@@ -496,10 +521,10 @@ gir_vulkan_image_of(VkImage handle, const GirImageInfo *info) {
     };
 }
 
-GirResult
-gir_vulkan_create_image(GirVulkanContext *context, const GirImageInfo *info, GirImage *image) {
+static GirResult
+gir_vulkan_create_persistent_image(void *user, const GirImageInfo *info, GirImage *image) {
     GirVulkanResource *resource;
-    const GirResult result = gir_vulkan_create_image_resource(context, info, &resource);
+    const GirResult result = gir_vulkan_create_image_resource(user, info, &resource);
     if (result != GIR_SUCCESS) {
         return result;
     }
@@ -510,23 +535,20 @@ gir_vulkan_create_image(GirVulkanContext *context, const GirImageInfo *info, Gir
     return GIR_SUCCESS;
 }
 
-void
-gir_vulkan_destroy_image(GirVulkanContext *context, const GirImage *image) {
+static void
+gir_vulkan_destroy_persistent_image(void *user, const GirImage *image) {
     GirVulkanResource *resource = (GirVulkanResource *)(uintptr_t)image->external.driver_data;
     if (resource) {
-        gir_vulkan_destroy_resource(context, resource);
+        gir_vulkan_defer_destroy(user, resource);
     }
 }
 
-void *
-gir_vulkan_buffer_mapped(const GirBuffer *buffer) {
-    const GirVulkanResource *resource =
-        (const GirVulkanResource *)(uintptr_t)buffer->external.driver_data;
-    if (!resource || !resource->mapped) {
-        return GIR_NULLPTR;
-    }
-
-    return resource->mapped + buffer->offset;
+void
+gir_vulkan_memory_ops(GirDriver *driver) {
+    driver->create_persistent_buffer = gir_vulkan_create_persistent_buffer;
+    driver->destroy_persistent_buffer = gir_vulkan_destroy_persistent_buffer;
+    driver->create_persistent_image = gir_vulkan_create_persistent_image;
+    driver->destroy_persistent_image = gir_vulkan_destroy_persistent_image;
 }
 
 GirBuffer

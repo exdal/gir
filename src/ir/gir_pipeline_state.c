@@ -199,18 +199,18 @@ gir_push_constants_clone(Arena *arena, const GirPushConstants *push_constants) {
 static u64
 gir_spec_value_bits(const GirSpecValue *value) {
     switch (value->kind) {
-    case GIR_SPEC_VALUE_BOOL: return value->b ? 1 : 0;
-    case GIR_SPEC_VALUE_U32: return value->u32;
-    case GIR_SPEC_VALUE_I32: return (u32)value->i32;
+    case GIR_SPEC_VALUE_BOOL: return value->as_bool ? 1 : 0;
+    case GIR_SPEC_VALUE_U32: return value->as_u32;
+    case GIR_SPEC_VALUE_I32: return (u32)value->as_i32;
     case GIR_SPEC_VALUE_F32: {
         u32 bits;
-        memcpy(&bits, &value->f32, sizeof(bits));
+        memcpy(&bits, &value->as_f32, sizeof(bits));
 
         return bits;
     }
     case GIR_SPEC_VALUE_F64: {
         u64 bits;
-        memcpy(&bits, &value->f64, sizeof(bits));
+        memcpy(&bits, &value->as_f64, sizeof(bits));
 
         return bits;
     }

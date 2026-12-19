@@ -8,7 +8,10 @@
 #define GIR_TEST_HAS_WINDOW 1
 #endif
 
+#include "base/gir_os.h"
 #include "compiler/gir_program.h"
+#include "drivers/vulkan/gir_vulkan.h"
+#include "gir/gir_allocator.h"
 #include "gir/gir_context.h"
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
@@ -691,13 +694,52 @@ run_module(
     return idle == GIR_SUCCESS;
 }
 
+// the driver struct only needs to outlive the call
+static GirResult
+create_persistent_buffer(GirVulkanContext *context, const GirBufferInfo *info, GirBuffer *buffer) {
+    const GirDriver driver = gir_vulkan_driver(context);
+    const GirAllocator persistent = gir_persistent_allocator(&driver);
+
+    return gir_allocate_buffer(&persistent, info, buffer);
+}
+
+static void
+destroy_persistent_buffer(GirVulkanContext *context, const GirBuffer *buffer) {
+    const GirDriver driver = gir_vulkan_driver(context);
+    const GirAllocator persistent = gir_persistent_allocator(&driver);
+    gir_free_buffer(&persistent, buffer);
+}
+
+static GirResult
+create_persistent_image(GirVulkanContext *context, const GirImageInfo *info, GirImage *image) {
+    const GirDriver driver = gir_vulkan_driver(context);
+    const GirAllocator persistent = gir_persistent_allocator(&driver);
+
+    return gir_allocate_image(&persistent, info, image);
+}
+
+static void
+destroy_persistent_image(GirVulkanContext *context, const GirImage *image) {
+    const GirDriver driver = gir_vulkan_driver(context);
+    const GirAllocator persistent = gir_persistent_allocator(&driver);
+    gir_free_image(&persistent, image);
+}
+
+static GirModule *
+begin_module(GirContext *context) {
+    GirModule *module = GIR_NULLPTR;
+    CHECK(gir_begin(context, &module) == GIR_SUCCESS);
+
+    return module;
+}
+
 static GIR_BOOL
 make_buffer(
     GirVulkanContext *context, u64 size, GirBufferUsage usage, GirMemoryLocation location,
     GirBuffer *buffer
 ) {
     const GirBufferInfo info = {.size = size, .usage = usage, .location = location};
-    const GirResult result = gir_vulkan_create_buffer(context, &info, buffer);
+    const GirResult result = create_persistent_buffer(context, &info, buffer);
     CHECK(result == GIR_SUCCESS);
     if (result != GIR_SUCCESS) {
         *buffer = (GirBuffer){0};
@@ -705,9 +747,9 @@ make_buffer(
         return false;
     }
 
-    CHECK(gir_vulkan_buffer_mapped(buffer) != GIR_NULLPTR);
+    CHECK(buffer->mapped != GIR_NULLPTR);
 
-    return gir_vulkan_buffer_mapped(buffer) != GIR_NULLPTR;
+    return buffer->mapped != GIR_NULLPTR;
 }
 
 static GIR_BOOL
@@ -724,7 +766,7 @@ make_u32_buffer(
         return false;
     }
 
-    *data = gir_vulkan_buffer_mapped(buffer);
+    *data = buffer->mapped;
 
     return true;
 }
@@ -776,15 +818,17 @@ compute_load(
         .stage = GIR_SHADER_STAGE_COMPUTE,
         .code = compute->blob.code,
         .code_size = compute->blob.size,
+        .reflection = {
+            .bindings_len = bindings_len,
+            .bindings = bindings,
+            .push_constant_size = push_constant_size,
+            .local_size = {local_size[0], local_size[1], local_size[2]},
+        },
     };
     compute->info = (GirPipelineInfo){
         .name = shader,
         .shaders_len = 1,
         .shaders = &compute->shader,
-        .bindings_len = bindings_len,
-        .bindings = bindings,
-        .push_constant_size = push_constant_size,
-        .local_size = {local_size[0], local_size[1], local_size[2]},
     };
 }
 
@@ -801,7 +845,6 @@ binding(u32 set, u32 index, GirDescriptorType type, GirDescriptorUsage usage) {
         .binding = index,
         .type = type,
         .count = 1,
-        .stages = GIR_SHADER_STAGE_COMPUTE,
         .usage = usage,
     };
 }
@@ -879,8 +922,10 @@ test_pipeline_registry(const Env *env) {
     CHECK(!driver.pipelines.bindless_set(driver.pipelines.user, id, &set));
 
     // a workgroup size of 0
+    GirShaderInfo shader = compute.shader;
+    shader.reflection.local_size[1] = 0;
     GirPipelineInfo info = compute.info;
-    info.local_size[1] = 0;
+    info.shaders = &shader;
     GirPipelineId rejected = GIR_INVALID_PIPELINE;
     CHECK(driver.create_pipeline(driver.user, &info, &rejected) == GIR_ERROR_INVALID_PIPELINE);
 
@@ -906,8 +951,10 @@ test_pipeline_registry(const Env *env) {
     // an array of descriptors outside a bindless set
     GirDescriptorBinding array = bindings[0];
     array.count = 4;
+    shader = compute.shader;
+    shader.reflection.bindings = &array;
     info = compute.info;
-    info.bindings = &array;
+    info.shaders = &shader;
     CHECK(driver.create_pipeline(driver.user, &info, &rejected) == GIR_ERROR_UNSUPPORTED);
 
     // destroying frees the id for the next pipeline
@@ -970,8 +1017,8 @@ run_add(const Env *env, DispatchKind kind, const char *name) {
         LOCAL_64
     );
     if (is_specialized) {
-        compute.info.local_size_spec_mask = 1;
-        compute.info.local_size_spec_ids[0] = 0;
+        compute.shader.reflection.local_size_spec_mask = 1;
+        compute.shader.reflection.local_size_spec_ids[0] = 0;
     }
 
     GirPipelineId pipeline = GIR_INVALID_PIPELINE;
@@ -1018,7 +1065,7 @@ run_add(const Env *env, DispatchKind kind, const char *name) {
         gir_ssa_bind_buffer(module, 0, 0, value);
         gir_push_constant_bytes(module, 0, sizeof(push), &push);
         if (is_specialized) {
-            const GirSpecValue size = {.kind = GIR_SPEC_VALUE_U32, .u32 = 128};
+            const GirSpecValue size = {.kind = GIR_SPEC_VALUE_U32, .as_u32 = 128};
             gir_specialize(module, 0, &size);
         }
 
@@ -1040,11 +1087,11 @@ run_add(const Env *env, DispatchKind kind, const char *name) {
     }
 
     if (groups) {
-        gir_vulkan_destroy_buffer(context, &indirect);
+        destroy_persistent_buffer(context, &indirect);
     }
 
     if (values) {
-        gir_vulkan_destroy_buffer(context, &buffer);
+        destroy_persistent_buffer(context, &buffer);
     }
 
     if (pipeline != GIR_INVALID_PIPELINE) {
@@ -1109,7 +1156,7 @@ test_storage_image(const Env *env) {
                                                 GIR_MEMORY_LOCATION_GPU_TO_CPU,
                                                 &buffer
                                             )) {
-        u8 *pixels = gir_vulkan_buffer_mapped(&buffer);
+        u8 *pixels = buffer.mapped;
         memset(pixels, 0xCD, bytes);
 
         GirModule *module = gir_module_new();
@@ -1151,7 +1198,7 @@ test_storage_image(const Env *env) {
         }
 
         gir_module_free(module);
-        gir_vulkan_destroy_buffer(context, &buffer);
+        destroy_persistent_buffer(context, &buffer);
     }
 
     if (pipeline != GIR_INVALID_PIPELINE) {
@@ -1326,11 +1373,11 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
     compute_free(&compute);
     user_set_free(env, &user);
     if (has_dst) {
-        gir_vulkan_destroy_buffer(context, &dst);
+        destroy_persistent_buffer(context, &dst);
     }
 
     if (has_src) {
-        gir_vulkan_destroy_buffer(context, &src);
+        destroy_persistent_buffer(context, &src);
     }
 }
 
@@ -1391,11 +1438,11 @@ bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver
     compute_free(&compute);
     user_set_free(env, &user);
     if (has_dst) {
-        gir_vulkan_destroy_buffer(context, &buffers[1]);
+        destroy_persistent_buffer(context, &buffers[1]);
     }
 
     if (has_src) {
-        gir_vulkan_destroy_buffer(context, &buffers[0]);
+        destroy_persistent_buffer(context, &buffers[0]);
     }
 }
 
@@ -1482,6 +1529,18 @@ make_push(const f32 color[4], f32 offset_x, f32 offset_y) {
     };
 }
 
+// a graphics test shader and the interface its reflection reports
+typedef struct GfxShader GfxShader;
+struct GfxShader {
+    const char *name;
+    const GirDescriptorBinding *bindings;
+    u32 bindings_len;
+    u32 push_constant_size;
+};
+
+static const GfxShader TRI_VERT = {.name = "tri.vert", .push_constant_size = sizeof(Push)};
+static const GfxShader COLOR_FRAG = {.name = "color.frag", .push_constant_size = sizeof(Push)};
+
 typedef struct Gfx Gfx;
 struct Gfx {
     GirVulkanContext *context;
@@ -1496,7 +1555,7 @@ struct Gfx {
 static void
 gfx_free(Gfx *gfx) {
     if (gfx->pixels) {
-        gir_vulkan_destroy_buffer(gfx->context, &gfx->readback);
+        destroy_persistent_buffer(gfx->context, &gfx->readback);
     }
 
     if (gfx->context && gfx->pipeline != GIR_INVALID_PIPELINE) {
@@ -1512,11 +1571,25 @@ gfx_free(Gfx *gfx) {
     *gfx = (Gfx){0};
 }
 
-// a pipeline of tri.vert and the given fragment shader, one vec3 position per vertex
+static GirShaderInfo
+gfx_shader(GirShaderStage stage, const Blob *blob, const GfxShader *shader) {
+    return (GirShaderInfo){
+        .stage = stage,
+        .code = blob->code,
+        .code_size = blob->size,
+        .reflection = {
+            .bindings_len = shader->bindings_len,
+            .bindings = shader->bindings,
+            .push_constant_size = shader->push_constant_size,
+        },
+    };
+}
+
+// a pipeline of the two shaders, one vec3 position per vertex laid out from the vertex inputs
 static GIR_BOOL
 gfx_new(
-    Gfx *gfx, const Env *env, GirExecutionModel model, const char *fragment,
-    const GirDescriptorBinding *bindings, u32 bindings_len
+    Gfx *gfx, const Env *env, GirExecutionModel model, const GfxShader *vertex,
+    const GfxShader *fragment
 ) {
     *gfx = (Gfx){.pipeline = GIR_INVALID_PIPELINE};
     gfx->context = new_context(env, model);
@@ -1525,34 +1598,24 @@ gfx_new(
     }
 
     gfx->driver = gir_vulkan_driver(gfx->context);
-    gfx->vertex = load_shader("tri.vert");
-    gfx->fragment = load_shader(fragment);
-    const GirShaderInfo shaders[] = {
-        {.stage = GIR_SHADER_STAGE_VERTEX, .code = gfx->vertex.code, .code_size = gfx->vertex.size},
-        {.stage = GIR_SHADER_STAGE_FRAGMENT,
-         .code = gfx->fragment.code,
-         .code_size = gfx->fragment.size},
+    gfx->vertex = load_shader(vertex->name);
+    gfx->fragment = load_shader(fragment->name);
+    const GirVertexInput inputs[] = {{.location = 0, .format = GIR_FORMAT_RGB32_FLOAT}};
+    GirShaderInfo shaders[] = {
+        gfx_shader(GIR_SHADER_STAGE_VERTEX, &gfx->vertex, vertex),
+        gfx_shader(GIR_SHADER_STAGE_FRAGMENT, &gfx->fragment, fragment),
     };
-    const GirVertexBinding vertex_bindings[] = {{.binding = 0, .stride = 3 * sizeof(f32)}};
-    const GirVertexAttribute vertex_attributes[] = {
-        {.location = 0, .binding = 0, .format = GIR_FORMAT_RGB32_FLOAT, .offset = 0},
-    };
+    shaders[0].reflection.vertex_inputs_len = ARRAY_LEN(inputs);
+    shaders[0].reflection.vertex_inputs = inputs;
     const GirPipelineInfo info = {
-        .name = fragment,
-        .shaders_len = 2,
+        .name = fragment->name,
+        .shaders_len = ARRAY_LEN(shaders),
         .shaders = shaders,
-        .bindings_len = bindings_len,
-        .bindings = bindings,
-        .push_constant_size = sizeof(Push),
-        .vertex_bindings_len = 1,
-        .vertex_bindings = vertex_bindings,
-        .vertex_attributes_len = 1,
-        .vertex_attributes = vertex_attributes,
     };
     const GirResult result = gfx->driver.create_pipeline(gfx->driver.user, &info, &gfx->pipeline);
     CHECK(result == GIR_SUCCESS);
     if (result != GIR_SUCCESS) {
-        fprintf(stderr, "%s: create_pipeline failed: GirResult %d\n", fragment, (int)result);
+        fprintf(stderr, "%s: create_pipeline failed: GirResult %d\n", fragment->name, (int)result);
         gfx->pipeline = GIR_INVALID_PIPELINE;
 
         return false;
@@ -1568,7 +1631,7 @@ gfx_new(
         return false;
     }
 
-    gfx->pixels = gir_vulkan_buffer_mapped(&gfx->readback);
+    gfx->pixels = gfx->readback.mapped;
 
     return true;
 }
@@ -1597,7 +1660,7 @@ upload(
         return false;
     }
 
-    u8 *mapped = gir_vulkan_buffer_mapped(whole);
+    u8 *mapped = whole->mapped;
     memset(mapped, 0xFF, lead);
     memcpy(mapped + lead, data, size);
     *view = *whole;
@@ -1610,7 +1673,7 @@ upload(
 static void
 free_upload(GirVulkanContext *context, const GirBuffer *buffer) {
     if (buffer->size) {
-        gir_vulkan_destroy_buffer(context, buffer);
+        destroy_persistent_buffer(context, buffer);
     }
 }
 
@@ -1709,15 +1772,15 @@ case_triangle(
     Gfx gfx;
     GirBuffer whole = {0};
     GirBuffer view = {0};
-    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) && upload(
-                                                                       gfx.context,
-                                                                       GIR_BUFFER_USAGE_VERTEX,
-                                                                       TRIANGLE,
-                                                                       sizeof(TRIANGLE),
-                                                                       lead,
-                                                                       &whole,
-                                                                       &view
-                                                                   )) {
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &COLOR_FRAG) && upload(
+                                                                 gfx.context,
+                                                                 GIR_BUFFER_USAGE_VERTEX,
+                                                                 TRIANGLE,
+                                                                 sizeof(TRIANGLE),
+                                                                 lead,
+                                                                 &whole,
+                                                                 &view
+                                                             )) {
         GirModule *module = gir_module_new();
         const GirValueId vertices = gir_ssa_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(&gfx, module, cleared_color(module, color_target(module)), front_face);
@@ -1733,6 +1796,147 @@ case_triangle(
 
         gir_module_free(module);
         free_upload(gfx.context, &whole);
+    }
+
+    gfx_free(&gfx);
+}
+
+#define MAPPED_FRAMES 6u
+
+// a frame's vertices, the triangle as drawn or wound the other way so culling drops it
+static GIR_BOOL
+mapped_is_visible(u32 frame) {
+    return frame % 3 != 1;
+}
+
+// frames drawing vertices from mapped transient buffers, submitted back to back on the ring
+// a slot recycled before its frame ran would show another frame's winding
+static void
+case_mapped_vertices(const Env *env, GirExecutionModel model, const char *label) {
+    char what[160];
+    snprintf(what, sizeof(what), "%s: mapped vertices", label);
+    snprintf(current_env, sizeof(current_env), "%s", what);
+    Gfx gfx;
+    GirBuffer readbacks[MAPPED_FRAMES];
+    memset(readbacks, 0, sizeof(readbacks));
+    u32 readbacks_len = 0;
+    GirContext *context = GIR_NULLPTR;
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &COLOR_FRAG)) {
+        context = gir_context_new(&gfx.driver);
+        CHECK(context != GIR_NULLPTR);
+    }
+
+    while (context && readbacks_len < MAPPED_FRAMES &&
+           make_buffer(
+               gfx.context,
+               TARGET_SIZE * TARGET_SIZE * 4,
+               GIR_BUFFER_USAGE_TRANSFER_DST,
+               GIR_MEMORY_LOCATION_GPU_TO_CPU,
+               &readbacks[readbacks_len]
+           )) {
+        memset(readbacks[readbacks_len].mapped, 0xCD, TARGET_SIZE * TARGET_SIZE * 4);
+        readbacks_len++;
+    }
+
+    const GirImageInfo target_info = {
+        .extent = {TARGET_SIZE, TARGET_SIZE, 1},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .usage = GIR_IMAGE_USAGE_COLOR_ATTACHMENT | GIR_IMAGE_USAGE_TRANSFER_SRC,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .mip_levels = 1,
+        .array_layers = 1,
+        .samples = GIR_SAMPLES_1,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+    };
+    const GirClearValue clear = {.color_f32 = {0, 0, 1, 1}};
+    const Push constants = make_push(RED_F, 0, 0);
+    GIR_BOOL is_submitted = readbacks_len == MAPPED_FRAMES;
+    for (u32 i = 0; is_submitted && i < MAPPED_FRAMES; i++) {
+        GirModule *module = GIR_NULLPTR;
+        const GirResult begun = gir_begin(context, &module);
+        CHECK(begun == GIR_SUCCESS);
+        if (begun != GIR_SUCCESS) {
+            is_submitted = false;
+            break;
+        }
+
+        const GirAllocator frame = gir_frame_allocator(context);
+        // a pad of another size each frame moves the vertices within the frame's memory
+        const GirBufferInfo pad_info = {
+            .size = 300 * (i + 1),
+            .usage = GIR_BUFFER_USAGE_STORAGE,
+            .location = GIR_MEMORY_LOCATION_CPU_TO_GPU,
+        };
+        GirBuffer pad;
+        CHECK(gir_allocate_buffer(&frame, &pad_info, &pad) == GIR_SUCCESS);
+        const GirBufferInfo info = {
+            .size = sizeof(TRIANGLE),
+            .usage = GIR_BUFFER_USAGE_VERTEX,
+            .location = GIR_MEMORY_LOCATION_CPU_TO_GPU,
+        };
+        GirBuffer vertex_buffer;
+        const GirResult mapping = gir_allocate_buffer(&frame, &info, &vertex_buffer);
+        CHECK(mapping == GIR_SUCCESS);
+        if (mapping != GIR_SUCCESS) {
+            is_submitted = false;
+            break;
+        }
+
+        void *mapped = vertex_buffer.mapped;
+        const GirValueId vertices =
+            gir_import_buffer(module, &vertex_buffer, GIR_ACCESS_HOST_WRITE);
+
+        f32 triangle[9];
+        memcpy(triangle, TRIANGLE, sizeof(triangle));
+        if (!mapped_is_visible(i)) {
+            // swaps the last two corners
+            memcpy(&triangle[3], &TRIANGLE[6], 3 * sizeof(f32));
+            memcpy(&triangle[6], &TRIANGLE[3], 3 * sizeof(f32));
+        }
+
+        memcpy(mapped, triangle, sizeof(triangle));
+        const GirValueId target = gir_transient_image(module, &target_info);
+        gir_clear(module, target, &clear);
+        const GirResourceAccess attachments[] = {
+            {target, GIR_ACCESS_COLOR_RW},
+            {vertices, GIR_ACCESS_ATTRIBUTE_READ},
+        };
+        gir_begin_rendering(module, attachments, 2);
+        gir_bind_graphics_pipeline(module, gfx.pipeline);
+        set_cull_back(module, GIR_FRONT_FACE_CLOCKWISE);
+        gir_bind_vertex_buffer(module, 0, vertices, 0);
+        push(module, &constants);
+        gir_draw(module, 3, 1);
+        gir_end_rendering(module);
+        const GirValueId pixels = gir_import_buffer(module, &readbacks[i], GIR_ACCESS_NONE);
+        gir_copy_image_to_buffer(module, target, pixels);
+        gir_export_to(module, pixels, GIR_ACCESS_HOST_READ, GIR_DOMAIN_HOST);
+        const GirResult result = gir_submit(context, GIR_NULLPTR);
+        CHECK(result == GIR_SUCCESS);
+        is_submitted = result == GIR_SUCCESS;
+    }
+
+    if (context) {
+        CHECK(gir_vulkan_wait_idle(gfx.context) == GIR_SUCCESS);
+    }
+
+    if (is_submitted) {
+        for (u32 i = 0; i < MAPPED_FRAMES; i++) {
+            char frame_what[192];
+            snprintf(frame_what, sizeof(frame_what), "%s, frame %u", what, i);
+            const u8 *pixels = readbacks[i].mapped;
+            triangle_pixels(pixels, mapped_is_visible(i) ? RED : CLEAR_COLOR, frame_what);
+        }
+
+        const GirContextStats stats = gir_context_stats(context);
+        CHECK(stats.misses == 1 && stats.hits == MAPPED_FRAMES - 1);
+        CHECK(stats.record_errors == 0);
+    }
+
+    gir_context_free(context);
+    for (u32 i = 0; i < readbacks_len; i++) {
+        destroy_persistent_buffer(gfx.context, &readbacks[i]);
     }
 
     gfx_free(&gfx);
@@ -1771,7 +1975,7 @@ case_indexed(const Env *env, GirExecutionModel model, const char *label) {
     GirBuffer vertices_view = {0};
     GirBuffer indices_whole = {0};
     GirBuffer indices_view = {0};
-    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) &&
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &COLOR_FRAG) &&
         upload(
             gfx.context,
             GIR_BUFFER_USAGE_VERTEX,
@@ -1850,7 +2054,7 @@ case_indirect(const Env *env, GirExecutionModel model, const char *label) {
     GirBuffer vertices_view = {0};
     GirBuffer commands_whole = {0};
     GirBuffer commands_view = {0};
-    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) &&
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &COLOR_FRAG) &&
         upload(
             gfx.context,
             GIR_BUFFER_USAGE_VERTEX,
@@ -1948,15 +2152,15 @@ case_depth(
     Gfx gfx;
     GirBuffer whole = {0};
     GirBuffer view = {0};
-    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) && upload(
-                                                                       gfx.context,
-                                                                       GIR_BUFFER_USAGE_VERTEX,
-                                                                       vertices_data,
-                                                                       sizeof(vertices_data),
-                                                                       0,
-                                                                       &whole,
-                                                                       &view
-                                                                   )) {
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &COLOR_FRAG) && upload(
+                                                                 gfx.context,
+                                                                 GIR_BUFFER_USAGE_VERTEX,
+                                                                 vertices_data,
+                                                                 sizeof(vertices_data),
+                                                                 0,
+                                                                 &whole,
+                                                                 &view
+                                                             )) {
         GirModule *module = gir_module_new();
         const GirValueId vertices = gir_ssa_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
         // a clear of an image with a stencil aspect never folds into a load op, so it is a transfer
@@ -2040,7 +2244,7 @@ case_load_across_passes(const Env *env, GirExecutionModel model, const char *lab
     GirBuffer a_view = {0};
     GirBuffer b_whole = {0};
     GirBuffer b_view = {0};
-    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) &&
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &COLOR_FRAG) &&
         upload(
             gfx.context,
             GIR_BUFFER_USAGE_VERTEX,
@@ -2103,25 +2307,31 @@ case_load_across_passes(const Env *env, GirExecutionModel model, const char *lab
     gfx_free(&gfx);
 }
 
+// set 0 binding 0 of uniform.vert and uniform.frag
+static const GirDescriptorBinding UNIFORM_BINDING = {
+    .set = 0,
+    .binding = 0,
+    .type = GIR_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+    .count = 1,
+    .usage = GIR_DESCRIPTOR_USAGE_UNIFORM,
+};
+
 // the fragment shader reads its color from a uniform buffer set with gir_ssa_bind_buffer
 static void
 case_uniform_descriptor(const Env *env, GirExecutionModel model, const char *label) {
     char what[128];
     snprintf(what, sizeof(what), "%s: uniform buffer in a graphics pass", label);
-    const GirDescriptorBinding bindings[] = {{
-        .set = 0,
-        .binding = 0,
-        .type = GIR_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        .count = 1,
-        .stages = GIR_SHADER_STAGE_FRAGMENT,
-        .usage = GIR_DESCRIPTOR_USAGE_UNIFORM,
-    }};
+    const GfxShader fragment = {
+        .name = "uniform.frag",
+        .bindings = &UNIFORM_BINDING,
+        .bindings_len = 1,
+    };
     Gfx gfx;
     GirBuffer vertices_whole = {0};
     GirBuffer vertices_view = {0};
     GirBuffer uniform_whole = {0};
     GirBuffer uniform_view = {0};
-    if (gfx_new(&gfx, env, model, "uniform.frag", bindings, 1) &&
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &fragment) &&
         upload(
             gfx.context,
             GIR_BUFFER_USAGE_VERTEX,
@@ -2173,6 +2383,98 @@ case_uniform_descriptor(const Env *env, GirExecutionModel model, const char *lab
     gfx_free(&gfx);
 }
 
+// both stages read one uniform buffer, the vertex stage its offset and the fragment its color
+static void
+case_shared_uniform(const Env *env, GirExecutionModel model, const char *label) {
+    char what[128];
+    snprintf(what, sizeof(what), "%s: uniform buffer shared by two stages", label);
+    const GfxShader vertex = {
+        .name = "uniform.vert",
+        .bindings = &UNIFORM_BINDING,
+        .bindings_len = 1,
+    };
+    const GfxShader fragment = {
+        .name = "uniform.frag",
+        .bindings = &UNIFORM_BINDING,
+        .bindings_len = 1,
+    };
+    // the color and an offset that moves the triangle 8 pixels right
+    const Push shared = make_push(GREEN_F, 0.25f, 0);
+    Gfx gfx;
+    GirBuffer vertices_whole = {0};
+    GirBuffer vertices_view = {0};
+    GirBuffer uniform_whole = {0};
+    GirBuffer uniform_view = {0};
+    if (gfx_new(&gfx, env, model, &vertex, &fragment) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_VERTEX,
+            TRIANGLE,
+            sizeof(TRIANGLE),
+            0,
+            &vertices_whole,
+            &vertices_view
+        ) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_UNIFORM,
+            &shared,
+            sizeof(shared),
+            256,
+            &uniform_whole,
+            &uniform_view
+        )) {
+        u32 len = 0;
+        const GirDescriptorBinding *merged =
+            gfx.driver.pipelines.bindings(gfx.driver.pipelines.user, gfx.pipeline, &len);
+        CHECK(merged != GIR_NULLPTR && len == 1);
+        if (merged && len == 1) {
+            CHECK(merged[0].stages == (GIR_SHADER_STAGE_VERTEX | GIR_SHADER_STAGE_FRAGMENT));
+        }
+
+        GirModule *module = gir_module_new();
+        const GirValueId vertices =
+            gir_ssa_import_buffer(module, &vertices_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId uniform =
+            gir_ssa_import_buffer(module, &uniform_view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(
+            &gfx,
+            module,
+            cleared_color(module, color_target(module)),
+            GIR_FRONT_FACE_CLOCKWISE
+        );
+        gir_ssa_bind_vertex_buffer(module, 0, vertices, 0);
+        gir_ssa_bind_buffer(module, 0, 0, uniform);
+        gir_draw(module, 3, 1);
+        GirValueId rendered;
+        gir_ssa_end_rendering(module, &rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
+            // the triangle's corners move to (16, 8), (64, 16) and (24, 56)
+            const PixelCheck checks[] = {
+                {34, 26, GREEN},
+                {48, 20, GREEN},
+                {28, 40, GREEN},
+                {18, 10, GREEN},
+                {10, 10, CLEAR_COLOR},
+                {12, 40, CLEAR_COLOR},
+                {4, 4, CLEAR_COLOR},
+                {58, 50, CLEAR_COLOR},
+                {4, 60, CLEAR_COLOR},
+            };
+            verify_pixels(gfx.pixels, checks, ARRAY_LEN(checks), what);
+        }
+
+        gir_module_free(module);
+    }
+
+    if (gfx.context) {
+        free_upload(gfx.context, &vertices_whole);
+        free_upload(gfx.context, &uniform_whole);
+    }
+
+    gfx_free(&gfx);
+}
+
 // a static viewport over the left half and a static scissor of scissor_height rows
 static void
 case_static_viewport(
@@ -2184,15 +2486,15 @@ case_static_viewport(
     Gfx gfx;
     GirBuffer whole = {0};
     GirBuffer view = {0};
-    if (gfx_new(&gfx, env, model, "color.frag", GIR_NULLPTR, 0) && upload(
-                                                                       gfx.context,
-                                                                       GIR_BUFFER_USAGE_VERTEX,
-                                                                       vertices_data,
-                                                                       sizeof(vertices_data),
-                                                                       0,
-                                                                       &whole,
-                                                                       &view
-                                                                   )) {
+    if (gfx_new(&gfx, env, model, &TRI_VERT, &COLOR_FRAG) && upload(
+                                                                 gfx.context,
+                                                                 GIR_BUFFER_USAGE_VERTEX,
+                                                                 vertices_data,
+                                                                 sizeof(vertices_data),
+                                                                 0,
+                                                                 &whole,
+                                                                 &view
+                                                             )) {
         GirModule *module = gir_module_new();
         const GirValueId vertices = gir_ssa_import_buffer(module, &view, GIR_ACCESS_HOST_WRITE);
         begin_color_pass(
@@ -2243,6 +2545,7 @@ test_graphics(const Env *env) {
     case_triangle(env, model, label, GIR_FRONT_FACE_CLOCKWISE, true, 0);
     case_triangle(env, model, label, GIR_FRONT_FACE_COUNTER_CLOCKWISE, false, 0);
     case_triangle(env, model, label, GIR_FRONT_FACE_CLOCKWISE, true, 256);
+    case_mapped_vertices(env, model, label);
     case_indexed(env, model, label);
     case_indirect(env, model, label);
     case_depth(env, model, label, true, GIR_FORMAT_D32_FLOAT, VK_FORMAT_D32_SFLOAT, false);
@@ -2269,6 +2572,7 @@ test_graphics(const Env *env) {
 
     case_load_across_passes(env, model, label);
     case_uniform_descriptor(env, model, label);
+    case_shared_uniform(env, model, label);
     case_static_viewport(env, model, label, TARGET_SIZE);
     case_static_viewport(env, model, label, TARGET_SIZE / 2);
 }
@@ -2359,7 +2663,7 @@ case_cross_queue(const Env *env, GirDomainFlag first, GirDomainFlag second) {
     }
 
     if (values) {
-        gir_vulkan_destroy_buffer(context, &buffer);
+        destroy_persistent_buffer(context, &buffer);
     }
 
     if (pipeline != GIR_INVALID_PIPELINE) {
@@ -2444,7 +2748,7 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
     }
 
     if (values) {
-        gir_vulkan_destroy_buffer(context, &buffer);
+        destroy_persistent_buffer(context, &buffer);
     }
 
     if (pipeline != GIR_INVALID_PIPELINE) {
@@ -2579,7 +2883,7 @@ sync_point_buffer_new(SyncPointRun *run, SyncPointBuffer *target) {
 static void
 sync_point_buffer_free(SyncPointRun *run, SyncPointBuffer *target) {
     if (target->values) {
-        gir_vulkan_destroy_buffer(run->context, &target->buffer);
+        destroy_persistent_buffer(run->context, &target->buffer);
     }
 }
 
@@ -2847,7 +3151,7 @@ sync_point_spin_frame(
     SyncPointRun *run, GirContext *context, const SyncPointBuffer *target, GirDomainFlag domain,
     u32 repeats, GirSyncPoint after, GirSyncPoint *sync_point
 ) {
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin_module(context);
     gir_after(module, after);
     const GirValueId buffer = gir_import_buffer(module, &target->buffer, GIR_ACCESS_NONE);
     const GirResourceAccess attachments[] = {{buffer, GIR_ACCESS_COMPUTE_RW}};
@@ -2871,7 +3175,7 @@ sync_point_snapshot_frame(
     SyncPointRun *run, GirContext *context, const SyncPointBuffer *src, const SyncPointBuffer *dst,
     GirDomainFlag domain, GirSyncPoint after
 ) {
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin_module(context);
     gir_after(module, after);
     const GirValueId from = gir_import_buffer(module, &src->buffer, GIR_ACCESS_NONE);
     const GirValueId to = gir_import_buffer(module, &dst->buffer, GIR_ACCESS_NONE);
@@ -3187,7 +3491,7 @@ case_an_empty_frame_gives_a_zero_sync_point(SyncPointRun *run, const char *what)
 
 // what an upload adds to the source values, so a copy shows apart from the targets' own
 #define TRANSFER_ADD 1000u
-// a device buffer pair that copies bounce between, keeping the transfer queue busy
+// a persistent buffer pair that copies bounce between, keeping the transfer queue busy
 #define TRANSFER_LOAD_SIZE (64ull << 20)
 #define TRANSFER_BOUNCES   32u
 // what the load is filled with and so what an upload leaves in its target
@@ -3209,7 +3513,7 @@ transfer_load_new(SyncPointRun *run, TransferLoad *load) {
     };
     for (u32 i = 0; i < 2; i++) {
         load->is_made[i] =
-            gir_vulkan_create_buffer(run->context, &info, &load->buffers[i]) == GIR_SUCCESS;
+            create_persistent_buffer(run->context, &info, &load->buffers[i]) == GIR_SUCCESS;
         CHECK(load->is_made[i]);
     }
 
@@ -3220,7 +3524,7 @@ static void
 transfer_load_free(SyncPointRun *run, TransferLoad *load) {
     for (u32 i = 0; i < 2; i++) {
         if (load->is_made[i]) {
-            gir_vulkan_destroy_buffer(run->context, &load->buffers[i]);
+            destroy_persistent_buffer(run->context, &load->buffers[i]);
         }
     }
 }
@@ -3232,7 +3536,7 @@ transfer_upload_frame(
     GirContext *context, const TransferLoad *load, const SyncPointBuffer *target,
     GirSyncPoint *sync_point
 ) {
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin_module(context);
     GirValueId pair[2];
     for (u32 i = 0; i < 2; i++) {
         pair[i] = gir_import_buffer(module, &load->buffers[i], GIR_ACCESS_NONE);
@@ -3279,7 +3583,7 @@ case_an_upload_on_transfer_leaves_graphics_free(
 
         const GirSyncPoint graphics = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
         const GirSyncPoint transfer = gir_last_sync_point(&run->driver, GIR_DOMAIN_TRANSFER);
-        GirModule *module = gir_begin(upload);
+        GirModule *module = begin_module(upload);
         const GirValueId from = gir_import_buffer(module, &src.buffer, GIR_ACCESS_NONE);
         const GirValueId to = gir_import_buffer(module, &dst.buffer, GIR_ACCESS_NONE);
         gir_copy_buffer(module, from, to, GIR_NULLPTR);
@@ -3329,7 +3633,7 @@ case_an_image_upload_on_transfer_reads_back(
         .is_concurrent = is_concurrent,
     };
     GirImage image = {0};
-    const GIR_BOOL has_image = gir_vulkan_create_image(run->context, &info, &image) == GIR_SUCCESS;
+    const GIR_BOOL has_image = create_persistent_image(run->context, &info, &image) == GIR_SUCCESS;
     GirContext *upload = gir_context_new(&run->driver);
     GirContext *render = gir_context_new(&run->driver);
     SyncPointBuffer src = {0};
@@ -3347,7 +3651,7 @@ case_an_image_upload_on_transfer_reads_back(
         GirAccess found = GIR_ACCESS_NONE;
         if (round == 1) {
             // an empty pass on graphics leaves the image sampled
-            module = gir_begin(render);
+            module = begin_module(render);
             const GirValueId sampled = gir_import_image(module, &image, GIR_ACCESS_COPY_READ);
             const GirResourceAccess attachments[] = {{sampled, GIR_ACCESS_COMPUTE_SAMPLED}};
             gir_begin_compute(module, attachments, 1);
@@ -3360,7 +3664,7 @@ case_an_image_upload_on_transfer_reads_back(
         }
 
         const GirSyncPoint graphics = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
-        module = gir_begin(upload);
+        module = begin_module(upload);
         const GirValueId from = gir_import_buffer(module, &src.buffer, GIR_ACCESS_NONE);
         const GirValueId to = gir_import_image(module, &image, found);
         gir_copy_buffer_to_image(module, from, to);
@@ -3374,7 +3678,7 @@ case_an_image_upload_on_transfer_reads_back(
             CHECK((after.value != graphics.value) == !is_concurrent);
         }
 
-        module = gir_begin(render);
+        module = begin_module(render);
         gir_after(module, uploaded);
         const GirValueId shown = gir_import_image(module, &image, GIR_ACCESS_COPY_WRITE);
         const GirValueId out = gir_import_buffer(module, &readback.buffer, GIR_ACCESS_NONE);
@@ -3392,7 +3696,7 @@ case_an_image_upload_on_transfer_reads_back(
     sync_point_buffer_free(run, &src);
     sync_point_buffer_free(run, &readback);
     if (has_image) {
-        gir_vulkan_destroy_image(run->context, &image);
+        destroy_persistent_image(run->context, &image);
     }
 }
 
@@ -3510,7 +3814,7 @@ case_a_copy_on_transfer_reads_what_graphics_wrote(
         .is_concurrent = is_concurrent,
     };
     GirImage image = {0};
-    const GIR_BOOL has_image = gir_vulkan_create_image(run->context, &info, &image) == GIR_SUCCESS;
+    const GIR_BOOL has_image = create_persistent_image(run->context, &info, &image) == GIR_SUCCESS;
     GirContext *context = gir_context_new(&run->driver);
     SyncPointBuffer src = {0};
     SyncPointBuffer mid = {0};
@@ -3528,7 +3832,7 @@ case_a_copy_on_transfer_reads_what_graphics_wrote(
             texels.values[i] = 0;
         }
 
-        GirModule *module = gir_begin(context);
+        GirModule *module = begin_module(context);
         const GirValueId from = gir_import_buffer(module, &src.buffer, GIR_ACCESS_NONE);
         const GirValueId between = gir_import_buffer(module, &mid.buffer, GIR_ACCESS_NONE);
         const GirValueId to = gir_import_buffer(module, &out.buffer, GIR_ACCESS_NONE);
@@ -3569,7 +3873,7 @@ case_a_copy_on_transfer_reads_what_graphics_wrote(
     sync_point_buffer_free(run, &out);
     sync_point_buffer_free(run, &texels);
     if (has_image) {
-        gir_vulkan_destroy_image(run->context, &image);
+        destroy_persistent_image(run->context, &image);
     }
 }
 
@@ -3607,7 +3911,7 @@ case_an_upload_after_a_render_point_waits_for_it(
                            &spun
                        ) == GIR_SUCCESS;
         if (is_submitted) {
-            GirModule *module = gir_begin(upload);
+            GirModule *module = begin_module(upload);
             gir_after(module, i == 1 ? spun : (GirSyncPoint){0});
             const GirValueId from = gir_import_buffer(module, &targets[i].buffer, GIR_ACCESS_NONE);
             const GirValueId to = gir_import_buffer(module, &copies[i].buffer, GIR_ACCESS_NONE);
@@ -3646,12 +3950,339 @@ case_an_upload_after_a_render_point_waits_for_it(
     }
 }
 
+#define MAPPED_SPIN 20000u
+
+// frames whose compute input is a mapped transient buffer, submitted back to back
+// each spins on its output before reading the input, so a slot recycled too early shows
+static void
+case_a_mapped_input_feeds_a_compute_pass(SyncPointRun *run, const char *what) {
+    GirContext *context = gir_context_new(&run->driver);
+    CHECK(context != GIR_NULLPTR);
+    SyncPointBuffer results[MAPPED_FRAMES];
+    memset(results, 0, sizeof(results));
+    u32 ready = 0;
+    while (context && ready < MAPPED_FRAMES && sync_point_buffer_new(run, &results[ready])) {
+        ready++;
+    }
+
+    const GirBufferInfo info = {
+        .size = QUEUE_ELEMENTS * sizeof(u32),
+        .usage = GIR_BUFFER_USAGE_STORAGE,
+        .location = GIR_MEMORY_LOCATION_CPU_TO_GPU,
+        .name = "mapped input",
+    };
+    GIR_BOOL is_submitted = ready == MAPPED_FRAMES;
+    GirModule *module = GIR_NULLPTR;
+    if (is_submitted) {
+        // a frame begun and not submitted is aborted by the next begin
+        CHECK(gir_begin(context, &module) == GIR_SUCCESS);
+    }
+
+    for (u32 i = 0; is_submitted && i < MAPPED_FRAMES; i++) {
+        const GirResult begun = gir_begin(context, &module);
+        CHECK(begun == GIR_SUCCESS);
+        if (begun != GIR_SUCCESS) {
+            is_submitted = false;
+            break;
+        }
+
+        const GirAllocator frame = gir_frame_allocator(context);
+        GirBuffer input_buffer;
+        const GirResult mapping = gir_allocate_buffer(&frame, &info, &input_buffer);
+        CHECK(mapping == GIR_SUCCESS);
+        if (mapping != GIR_SUCCESS) {
+            is_submitted = false;
+            break;
+        }
+
+        const GirValueId input = gir_import_buffer(module, &input_buffer, GIR_ACCESS_HOST_WRITE);
+        u32 *values = input_buffer.mapped;
+        for (u32 j = 0; j < QUEUE_ELEMENTS; j++) {
+            values[j] = j + i * 1000;
+        }
+
+        const GirValueId output = gir_import_buffer(module, &results[i].buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess spun[] = {{output, GIR_ACCESS_COMPUTE_RW}};
+        const SpinPush spin = {.add = 1, .count = QUEUE_ELEMENTS, .repeats = MAPPED_SPIN};
+        gir_begin_compute(module, spun, 1);
+        gir_bind_compute_pipeline(module, run->spin);
+        gir_bind_buffer(module, 0, 0, output);
+        gir_push_constant_bytes(module, 0, sizeof(spin), &spin);
+        gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
+        gir_end_compute(module);
+        // the output is read too, which keeps the spin before the snapshot
+        const GirResourceAccess attachments[] = {
+            {input, GIR_ACCESS_COMPUTE_READ},
+            {output, GIR_ACCESS_COMPUTE_RW},
+        };
+        const AddPush constants = {.add = i + 1, .count = QUEUE_ELEMENTS};
+        gir_begin_compute(module, attachments, 2);
+        gir_bind_compute_pipeline(module, run->snapshot);
+        gir_bind_buffer(module, 0, 0, input);
+        gir_bind_buffer(module, 0, 1, output);
+        gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
+        gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
+        gir_end_compute(module);
+        gir_export_to(module, output, GIR_ACCESS_HOST_READ, GIR_DOMAIN_HOST);
+        const GirResult result = gir_submit(context, GIR_NULLPTR);
+        CHECK(result == GIR_SUCCESS);
+        is_submitted = result == GIR_SUCCESS;
+    }
+
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    if (is_submitted) {
+        for (u32 i = 0; i < MAPPED_FRAMES; i++) {
+            char frame_what[256];
+            snprintf(frame_what, sizeof(frame_what), "%s: mapped input, frame %u", what, i);
+            check_added(
+                results[i].values,
+                QUEUE_ELEMENTS,
+                QUEUE_ELEMENTS,
+                i * 1001 + 1,
+                0,
+                frame_what
+            );
+        }
+
+        const GirContextStats stats = gir_context_stats(context);
+        CHECK(stats.misses == 1 && stats.hits == MAPPED_FRAMES - 1);
+        CHECK(stats.record_errors == 0);
+        // a frame begun and not submitted is aborted when the context is freed
+        CHECK(gir_begin(context, &module) == GIR_SUCCESS);
+    }
+
+    gir_context_free(context);
+    for (u32 i = 0; i < ready; i++) {
+        sync_point_buffer_free(run, &results[i]);
+    }
+}
+
 static void
 case_a_sync_point_beyond_the_last_submit_is_invalid(SyncPointRun *run) {
     const GirSyncPoint last = gir_last_sync_point(&run->driver, GIR_DOMAIN_GRAPHICS);
     CHECK(gir_wait(&run->driver, (GirSyncPoint){last.queue, last.value + 1}, 0) == GIR_ERROR_DRIVER);
     CHECK(gir_wait(&run->driver, (GirSyncPoint){.queue = 99, .value = 1}, 0) == GIR_ERROR_DRIVER);
     CHECK(gir_wait(&run->driver, (GirSyncPoint){0}, 0) == GIR_SUCCESS);
+}
+
+// a snapshot frame of src into dst adding add, with the frees run between record and submit
+typedef struct FreeFrame FreeFrame;
+struct FreeFrame {
+    SyncPointBuffer src;
+    SyncPointBuffer dst;
+    GIR_BOOL is_ready;
+};
+
+#define FREE_ADD 7u
+
+// the device is idle, so earlier frees are reaped and none are pending
+static GIR_BOOL
+free_frame_new(SyncPointRun *run, FreeFrame *frame) {
+    *frame = (FreeFrame){0};
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    CHECK(gir_vulkan_garbage_len(run->context) == 0);
+    frame->is_ready =
+        sync_point_buffer_new(run, &frame->src) && sync_point_buffer_new(run, &frame->dst);
+    if (frame->is_ready) {
+        memset(frame->dst.values, 0, QUEUE_ELEMENTS * sizeof(u32));
+    }
+
+    return frame->is_ready;
+}
+
+// the source is freed before the submit, or right after it with no wait
+static void
+case_freeing_a_persistent_buffer_waits_for_its_frame(
+    SyncPointRun *run, GIR_BOOL is_freed_early, const char *what
+) {
+    char label[256];
+    snprintf(
+        label,
+        sizeof(label),
+        "%s: free %s",
+        what,
+        is_freed_early ? "before submit" : "after submit"
+    );
+    FreeFrame frame;
+    GirContext *context = gir_context_new(&run->driver);
+    CHECK(context != GIR_NULLPTR);
+    if (free_frame_new(run, &frame) && context) {
+        GirModule *module = begin_module(context);
+        const GirValueId from = gir_import_buffer(module, &frame.src.buffer, GIR_ACCESS_NONE);
+        const GirValueId to = gir_import_buffer(module, &frame.dst.buffer, GIR_ACCESS_NONE);
+        const GirResourceAccess attachments[] = {
+            {from, GIR_ACCESS_COMPUTE_READ},
+            {to, GIR_ACCESS_COMPUTE_WRITE},
+        };
+        const AddPush constants = {.add = FREE_ADD, .count = QUEUE_ELEMENTS};
+        gir_begin_compute(module, attachments, 2);
+        gir_bind_compute_pipeline(module, run->snapshot);
+        gir_bind_buffer(module, 0, 0, from);
+        gir_bind_buffer(module, 0, 1, to);
+        gir_push_constant_bytes(module, 0, sizeof(constants), &constants);
+        gir_dispatch_invocations(module, QUEUE_ELEMENTS, 1, 1);
+        gir_end_compute(module);
+        gir_keep(module, to);
+        if (is_freed_early) {
+            destroy_persistent_buffer(run->context, &frame.src.buffer);
+            CHECK(gir_vulkan_garbage_len(run->context) == 1);
+        }
+
+        GirSyncPoint point = {0};
+        const GirResult submitted = gir_submit(context, &point);
+        CHECK(submitted == GIR_SUCCESS);
+        if (!is_freed_early) {
+            destroy_persistent_buffer(run->context, &frame.src.buffer);
+            CHECK(gir_vulkan_garbage_len(run->context) == 1);
+        }
+
+        if (submitted == GIR_SUCCESS) {
+            CHECK(gir_wait(&run->driver, point, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+            // without timelines the frame's handoffs on the other queues may end after its point
+            const GirDomainFlag domains[] = {
+                GIR_DOMAIN_GRAPHICS,
+                GIR_DOMAIN_COMPUTE,
+                GIR_DOMAIN_TRANSFER,
+            };
+            for (u32 i = 0; i < 3; i++) {
+                const GirSyncPoint last = gir_last_sync_point(&run->driver, domains[i]);
+                CHECK(gir_wait(&run->driver, last, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+            }
+
+            // the next frame's begin reaps it, and it is aborted by the context's free
+            begin_module(context);
+            CHECK(gir_vulkan_garbage_len(run->context) == 0);
+            check_added(frame.dst.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, FREE_ADD, 0, label);
+        }
+    }
+
+    if (context) {
+        gir_context_free(context);
+    }
+
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    if (frame.is_ready) {
+        sync_point_buffer_free(run, &frame.dst);
+    } else if (frame.src.values) {
+        destroy_persistent_buffer(run->context, &frame.src.buffer);
+    }
+}
+
+#define ALLOC_THREADS    4u
+#define ALLOC_ITERATIONS 200u
+#define ALLOC_FRAMES     50u
+
+typedef struct AllocThread AllocThread;
+struct AllocThread {
+    const GirDriver *driver;
+    u32 id;
+    // failures counted here, the main thread checks them
+    u32 failures;
+    GirThread *thread;
+};
+
+static void
+alloc_thread_run(void *user) {
+    AllocThread *self = user;
+    const GirAllocator persistent = gir_persistent_allocator(self->driver);
+    for (u32 i = 0; i < ALLOC_ITERATIONS; i++) {
+        const GirBufferInfo info = {
+            .size = 256 + ((u64)i * 37 + self->id * 101) % 4096,
+            .usage = GIR_BUFFER_USAGE_STORAGE | GIR_BUFFER_USAGE_TRANSFER_SRC,
+            .location = GIR_MEMORY_LOCATION_CPU_TO_GPU,
+        };
+        GirBuffer buffer;
+        if (gir_allocate_buffer(&persistent, &info, &buffer) != GIR_SUCCESS || !buffer.mapped) {
+            self->failures++;
+
+            continue;
+        }
+
+        const u8 pattern = (u8)(i ^ (self->id * 17));
+        u8 *bytes = buffer.mapped;
+        memset(bytes, pattern, (usize)info.size);
+        for (u32 j = 0; j < info.size; j++) {
+            if (bytes[j] != pattern) {
+                self->failures++;
+
+                break;
+            }
+        }
+
+        gir_free_buffer(&persistent, &buffer);
+        if (i % 10 == 0) {
+            const GirImageInfo image_info = {
+                .extent = {8, 8, 1},
+                .format = GIR_FORMAT_RGBA8_UNORM,
+                .usage = GIR_IMAGE_USAGE_SAMPLED | GIR_IMAGE_USAGE_TRANSFER_DST,
+                .image_type = GIR_IMAGE_TYPE_2D,
+                .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+                .mip_levels = 1,
+                .array_layers = 1,
+                .samples = GIR_SAMPLES_1,
+                .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+            };
+            GirImage image;
+            if (gir_allocate_image(&persistent, &image_info, &image) != GIR_SUCCESS) {
+                self->failures++;
+
+                continue;
+            }
+
+            gir_free_image(&persistent, &image);
+        }
+    }
+}
+
+// threads allocate and free persistent resources while the main thread runs frames
+static void
+case_persistent_allocations_from_threads_while_frames_run(SyncPointRun *run, const char *what) {
+    FreeFrame frame;
+    GirContext *context = gir_context_new(&run->driver);
+    CHECK(context != GIR_NULLPTR);
+    if (free_frame_new(run, &frame) && context) {
+        AllocThread threads[ALLOC_THREADS];
+        for (u32 i = 0; i < ALLOC_THREADS; i++) {
+            threads[i] = (AllocThread){.driver = &run->driver, .id = i};
+            threads[i].thread = gir_thread_start(alloc_thread_run, &threads[i]);
+            CHECK(threads[i].thread != GIR_NULLPTR);
+        }
+
+        for (u32 i = 0; i < ALLOC_FRAMES; i++) {
+            CHECK(
+                sync_point_snapshot_frame(
+                    run,
+                    context,
+                    &frame.src,
+                    &frame.dst,
+                    GIR_DOMAIN_COMPUTE,
+                    (GirSyncPoint){0}
+                ) == GIR_SUCCESS
+            );
+        }
+
+        for (u32 i = 0; i < ALLOC_THREADS; i++) {
+            if (threads[i].thread) {
+                gir_thread_join(threads[i].thread);
+            }
+
+            CHECK(threads[i].failures == 0);
+        }
+
+        CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+        CHECK(gir_vulkan_garbage_len(run->context) == 0);
+        check_added(frame.dst.values, QUEUE_ELEMENTS, QUEUE_ELEMENTS, 0, 0, what);
+    }
+
+    if (context) {
+        gir_context_free(context);
+    }
+
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    if (frame.is_ready) {
+        sync_point_buffer_free(run, &frame.src);
+        sync_point_buffer_free(run, &frame.dst);
+    }
 }
 
 static void
@@ -3707,6 +4338,7 @@ test_sync_points(const Env *env) {
         case_a_frame_after_a_point_waits_for_it(env, &run, what);
         case_a_frame_after_a_point_never_given_fails(&run, what);
         case_freeing_a_context_waits_for_its_frames(&run, what);
+        case_a_mapped_input_feeds_a_compute_pass(&run, what);
         case_an_upload_on_transfer_leaves_graphics_free(env, &run, what);
         case_an_image_upload_on_transfer_reads_back(env, &run, true, what);
         case_an_image_upload_on_transfer_reads_back(env, &run, false, what);
@@ -3716,6 +4348,9 @@ test_sync_points(const Env *env) {
         case_an_upload_after_a_render_point_waits_for_it(env, &run, what);
         case_an_empty_frame_gives_a_zero_sync_point(&run, what);
         case_a_sync_point_beyond_the_last_submit_is_invalid(&run);
+        case_freeing_a_persistent_buffer_waits_for_its_frame(&run, false, what);
+        case_freeing_a_persistent_buffer_waits_for_its_frame(&run, true, what);
+        case_persistent_allocations_from_threads_while_frames_run(&run, what);
     }
 
     if (run.pipeline != GIR_INVALID_PIPELINE) {
@@ -3915,7 +4550,7 @@ swap_present_frame(SwapRun *run, const Swap *swap) {
             return GIR_ERROR_DRIVER;
         }
 
-        frame->pixels = gir_vulkan_buffer_mapped(&frame->buffer);
+        frame->pixels = frame->buffer.mapped;
     }
 
     memset(frame->pixels, 0xCD, (usize)swap->extent.width * swap->extent.height * 4);
@@ -3983,7 +4618,7 @@ swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
             return GIR_ERROR_DRIVER;
         }
 
-        frame->pixels = gir_vulkan_buffer_mapped(&frame->buffer);
+        frame->pixels = frame->buffer.mapped;
     }
 
     memset(frame->pixels, 0xCD, (usize)swap->extent.width * swap->extent.height * 4);
@@ -3991,7 +4626,7 @@ swap_submit_frame(SwapRun *run, const Swap *swap, GirContext *context) {
         .color_f32 = {frame->color[0], frame->color[1], frame->color[2], frame->color[3]},
     };
     // the copy into the imported buffer is kept as the present is, with nothing naming it
-    GirModule *module = gir_begin(context);
+    GirModule *module = begin_module(context);
     const GirValueId buffer = gir_import_buffer(module, &frame->buffer, GIR_ACCESS_NONE);
     const GirValueId image = gir_acquire_next_image(
         module,
@@ -4108,7 +4743,7 @@ static void
 swap_run_free(SwapRun *run) {
     for (u32 i = 0; i < SWAP_FRAMES; i++) {
         if (run->frames[i].pixels) {
-            gir_vulkan_destroy_buffer(run->context, &run->frames[i].buffer);
+            destroy_persistent_buffer(run->context, &run->frames[i].buffer);
         }
     }
 }
@@ -4405,7 +5040,7 @@ test_swapchain_with_an_upload(const Env *env) {
             .samples = GIR_SAMPLES_1,
             .location = GIR_MEMORY_LOCATION_GPU_ONLY,
         };
-        has_image = gir_vulkan_create_image(vulkan, &info, &image) == GIR_SUCCESS;
+        has_image = create_persistent_image(vulkan, &info, &image) == GIR_SUCCESS;
         CHECK(has_image);
         const GirBufferUsage usage = GIR_BUFFER_USAGE_TRANSFER_SRC | GIR_BUFFER_USAGE_TRANSFER_DST;
         if (make_u32_buffer(vulkan, QUEUE_ELEMENTS, usage, &src, &src_values) &&
@@ -4421,7 +5056,7 @@ test_swapchain_with_an_upload(const Env *env) {
     GIR_BOOL is_primed = false;
     if (context && has_image && read_values) {
         GirContext *primer = gir_context_new(&run->driver);
-        GirModule *module = gir_begin(primer);
+        GirModule *module = begin_module(primer);
         const GirValueId from = gir_import_buffer(module, &readback, GIR_ACCESS_NONE);
         const GirValueId to = gir_import_image(module, &image, GIR_ACCESS_NONE);
         gir_copy_buffer_to_image(module, from, to);
@@ -4438,7 +5073,7 @@ test_swapchain_with_an_upload(const Env *env) {
     run->upload_access = GIR_ACCESS_COPY_WRITE;
     if (is_primed && swap_import(vulkan, &swap) && swap_submit_frames(run, &swap, context, what)) {
         swap_verify(run, what);
-        GirModule *module = gir_begin(context);
+        GirModule *module = begin_module(context);
         const GirValueId shown = gir_import_image(module, &image, GIR_ACCESS_COPY_WRITE);
         const GirValueId out = gir_import_buffer(module, &readback, GIR_ACCESS_NONE);
         gir_copy_image_to_buffer(module, shown, out);
@@ -4455,15 +5090,15 @@ test_swapchain_with_an_upload(const Env *env) {
         swap_destroy(env, vulkan, &swap);
         gir_context_free(context);
         if (has_image) {
-            gir_vulkan_destroy_image(vulkan, &image);
+            destroy_persistent_image(vulkan, &image);
         }
 
         if (src_values) {
-            gir_vulkan_destroy_buffer(vulkan, &src);
+            destroy_persistent_buffer(vulkan, &src);
         }
 
         if (read_values) {
-            gir_vulkan_destroy_buffer(vulkan, &readback);
+            destroy_persistent_buffer(vulkan, &readback);
         }
 
         gir_vulkan_context_free(vulkan);
@@ -4581,13 +5216,13 @@ buffer_address(const Env *env, const GirBuffer *buffer) {
 
 // memory only the device uses, for structures and scratch
 static GIR_BOOL
-device_buffer(GirVulkanContext *context, u64 size, GirBuffer *buffer) {
+persistent_buffer(GirVulkanContext *context, u64 size, GirBuffer *buffer) {
     const GirBufferInfo info = {
         .size = size,
         .usage = GIR_BUFFER_USAGE_STORAGE,
         .location = GIR_MEMORY_LOCATION_GPU_ONLY,
     };
-    const GirResult result = gir_vulkan_create_buffer(context, &info, buffer);
+    const GirResult result = create_persistent_buffer(context, &info, buffer);
     CHECK(result == GIR_SUCCESS);
     if (result != GIR_SUCCESS) {
         *buffer = (GirBuffer){0};
@@ -4601,7 +5236,7 @@ device_buffer(GirVulkanContext *context, u64 size, GirBuffer *buffer) {
 static void
 destroy_if_made(GirVulkanContext *context, const GirBuffer *buffer) {
     if (buffer->external.handle) {
-        gir_vulkan_destroy_buffer(context, buffer);
+        destroy_persistent_buffer(context, buffer);
     }
 }
 
@@ -4610,7 +5245,7 @@ structure_new(
     const Trace *trace, VkAccelerationStructureTypeKHR type, VkDeviceSize size, Structure *out
 ) {
     *out = (Structure){0};
-    if (!device_buffer(trace->context, align_up(size, 256), &out->buffer)) {
+    if (!persistent_buffer(trace->context, align_up(size, 256), &out->buffer)) {
         return false;
     }
 
@@ -4625,7 +5260,7 @@ structure_new(
     const VkResult result = env->accel.create(env->device, &info, GIR_NULLPTR, &out->handle);
     CHECK(result == VK_SUCCESS);
     if (result != VK_SUCCESS) {
-        gir_vulkan_destroy_buffer(trace->context, &out->buffer);
+        destroy_persistent_buffer(trace->context, &out->buffer);
         *out = (Structure){0};
 
         return false;
@@ -4659,7 +5294,7 @@ static GIR_BOOL
 scratch_new(const Trace *trace, VkDeviceSize size, Scratch *scratch) {
     const u64 alignment = GIR_MAX(trace->env->scratch_alignment, 1);
     *scratch = (Scratch){0};
-    if (!device_buffer(trace->context, size + alignment, &scratch->buffer)) {
+    if (!persistent_buffer(trace->context, size + alignment, &scratch->buffer)) {
         return false;
     }
 
@@ -4752,7 +5387,7 @@ write_instance(const Trace *trace, VkDeviceAddress blas_address) {
         .flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR,
         .accelerationStructureReference = blas_address,
     };
-    memcpy(gir_vulkan_buffer_mapped(&trace->instances), &instance, sizeof(instance));
+    memcpy(trace->instances.mapped, &instance, sizeof(instance));
 }
 
 static void
@@ -4830,8 +5465,8 @@ trace_new(const Env *env, Trace *trace) {
         return false;
     }
 
-    memcpy(gir_vulkan_buffer_mapped(&trace->vertices), RECT_VERTICES, sizeof(RECT_VERTICES));
-    memcpy(gir_vulkan_buffer_mapped(&trace->indices), RECT_INDICES, sizeof(RECT_INDICES));
+    memcpy(trace->vertices.mapped, RECT_VERTICES, sizeof(RECT_VERTICES));
+    memcpy(trace->indices.mapped, RECT_INDICES, sizeof(RECT_INDICES));
 
     return true;
 }
@@ -5450,15 +6085,6 @@ rt_pipeline_create(
     const GirShaderGroup *groups, u32 groups_len, u32 max_recursion_depth
 ) {
     *pipeline = (RtPipeline){.id = GIR_INVALID_PIPELINE};
-    for (u32 i = 0; i < shaders_len; i++) {
-        pipeline->blobs[i] = load_shader(shaders[i].name);
-        pipeline->shaders[i] = (GirShaderInfo){
-            .stage = shaders[i].stage,
-            .code = pipeline->blobs[i].code,
-            .code_size = pipeline->blobs[i].size,
-        };
-    }
-
     pipeline->bindings[0] = binding(
         0,
         0,
@@ -5466,14 +6092,23 @@ rt_pipeline_create(
         GIR_DESCRIPTOR_USAGE_ACCELERATION_STRUCTURE
     );
     pipeline->bindings[1] = storage_binding(0, 1, GIR_DESCRIPTOR_USAGE_READ_WRITE);
-    pipeline->bindings[0].stages = GIR_SHADER_STAGE_RAY_GENERATION;
-    pipeline->bindings[1].stages = GIR_SHADER_STAGE_RAY_GENERATION;
+    for (u32 i = 0; i < shaders_len; i++) {
+        pipeline->blobs[i] = load_shader(shaders[i].name);
+        pipeline->shaders[i] = (GirShaderInfo){
+            .stage = shaders[i].stage,
+            .code = pipeline->blobs[i].code,
+            .code_size = pipeline->blobs[i].size,
+        };
+        if (shaders[i].stage == GIR_SHADER_STAGE_RAY_GENERATION) {
+            pipeline->shaders[i].reflection.bindings_len = ARRAY_LEN(pipeline->bindings);
+            pipeline->shaders[i].reflection.bindings = pipeline->bindings;
+        }
+    }
+
     pipeline->info = (GirPipelineInfo){
         .name = "ray tracing test",
         .shaders_len = shaders_len,
         .shaders = pipeline->shaders,
-        .bindings_len = 2,
-        .bindings = pipeline->bindings,
         .groups_len = groups_len,
         .groups = groups,
         .max_recursion_depth = max_recursion_depth,
@@ -5603,8 +6238,8 @@ rt_pass(
 
     const GirValueId out = gir_ssa_import_buffer(module, pass->out, GIR_ACCESS_NONE);
     attachments[attachments_len++] = (GirResourceAccess){out, GIR_ACCESS_RAY_TRACING_RW};
-    const GirSpecValue add = {.kind = GIR_SPEC_VALUE_U32, .u32 = pass->add};
-    const GirSpecValue miss = {.kind = GIR_SPEC_VALUE_U32, .u32 = pass->miss_by_column};
+    const GirSpecValue add = {.kind = GIR_SPEC_VALUE_U32, .as_u32 = pass->add};
+    const GirSpecValue miss = {.kind = GIR_SPEC_VALUE_U32, .as_u32 = pass->miss_by_column};
     gir_ssa_begin_compute(module, attachments, attachments_len);
     gir_bind_ray_tracing_pipeline(module, pass->pipeline);
     gir_specialize(module, 0, &add);
@@ -5697,15 +6332,11 @@ rt_run(
         instances[1] = instances[0];
         instances[1].instanceShaderBindingTableRecordOffset = box_offset;
         instances[1].accelerationStructureReference = scene.box.address;
-        memcpy(
-            gir_vulkan_buffer_mapped(&scene.instances),
-            instances,
-            instances_len * sizeof(instances[0])
-        );
+        memcpy(scene.instances.mapped, instances, instances_len * sizeof(instances[0]));
         if (has_box) {
             const VkAabbPositionsKHR aabb =
                 {RECT_MIN_X, BOX_MIN_Y, -0.5f, RECT_MAX_X, BOX_MAX_Y, 0.5f};
-            memcpy(gir_vulkan_buffer_mapped(&scene.aabbs), &aabb, sizeof(aabb));
+            memcpy(scene.aabbs.mapped, &aabb, sizeof(aabb));
         }
 
         triangles_desc.build.info.dstAccelerationStructure = scene.triangles.handle;

@@ -58,15 +58,6 @@ void gir_vulkan_context_free(GirVulkanContext *context);
 GirResult gir_vulkan_wait_idle(GirVulkanContext *context);
 GirDriver gir_vulkan_driver(GirVulkanContext *context);
 
-// host visible memory is coherent, and no frame in flight may use a destroyed resource
-GirResult
-gir_vulkan_create_buffer(GirVulkanContext *context, const GirBufferInfo *info, GirBuffer *buffer);
-void gir_vulkan_destroy_buffer(GirVulkanContext *context, const GirBuffer *buffer);
-GirResult
-gir_vulkan_create_image(GirVulkanContext *context, const GirImageInfo *info, GirImage *image);
-void gir_vulkan_destroy_image(GirVulkanContext *context, const GirImage *image);
-void *gir_vulkan_buffer_mapped(const GirBuffer *buffer);
-
 GirBuffer gir_vulkan_buffer(VkBuffer buffer, u64 offset, u64 size);
 GirImage gir_vulkan_image(VkImage image, const GirImageInfo *info);
 

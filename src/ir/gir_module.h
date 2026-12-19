@@ -98,6 +98,8 @@ struct GirModule {
     // the last instruction emitted, when it is a command gir_with_domain can move
     GIR_BOOL has_command;
     GirValueId command;
+    // the context that owns the module and keeps it across resets, null for a module of its own
+    struct GirContext *context;
 };
 
 // reports a pass never ended and not yet dropped, which compiling leaves out
@@ -142,6 +144,9 @@ gir_pipeline_bindings_get(const GirPipelineBindings *pipelines, GirPipelineId pi
 GIR_BOOL gir_pipeline_bindings_bindless_set(
     const GirPipelineBindings *pipelines, GirPipelineId pipeline, u32 *set
 );
+
+// prints the error and drops the call, or the pass it is in
+void gir_frontend_error(GirModule *module, const char *format, ...);
 
 // closes a pass that is still open, as recording something that cannot sit inside one does
 void gir_module_expect_no_open_pass(GirModule *module, const char *when);
