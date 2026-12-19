@@ -4,6 +4,9 @@ project(gir C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+# CI turns this on, so a machine without Vulkan or a device fails instead of skipping test_vulkan
+option(GIR_REQUIRE_VULKAN_TESTS "Fail when test_vulkan cannot build or finds no device" OFF)
+
 if(WIN32)
     set(GIR_OS_SOURCE src/base/gir_os_windows.c)
 elseif(UNIX)
@@ -106,6 +109,11 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
     add_test(NAME test_vulkan COMMAND test_vulkan)
     # an acquire that never returns would otherwise hang the run
     set_tests_properties(test_vulkan PROPERTIES TIMEOUT 120)
+    if(GIR_REQUIRE_VULKAN_TESTS)
+        set_tests_properties(test_vulkan PROPERTIES FAIL_REGULAR_EXPRESSION "SKIP:")
+    endif()
+elseif(GIR_REQUIRE_VULKAN_TESTS)
+    message(FATAL_ERROR "Vulkan or glslc not found, and GIR_REQUIRE_VULKAN_TESTS is on")
 else()
     message(STATUS "Vulkan or glslc not found, skipping test_vulkan")
 endif()
