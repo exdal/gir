@@ -1647,7 +1647,7 @@ gir_vulkan_fence_queues(GirDriverFrame *frame, Arena *arena, const GIR_BOOL *is_
             continue;
         }
 
-        VkFence fence;
+        VkFence fence = VK_NULL_HANDLE;
         GirResult result = gir_vulkan_frame_fence(frame, to, &fence);
         if (result != GIR_SUCCESS) {
             return result;

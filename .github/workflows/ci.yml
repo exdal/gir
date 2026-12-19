@@ -40,10 +40,16 @@ jobs:
             id: Clang
             generator: Ninja
             vulkan: true
-          - name: windows msvc
-            os: windows-2025
+          # the windows-2025 image carries Visual Studio 2026, only windows-2022 still has 2022
+          - name: windows msvc 2022
+            os: windows-2022
             id: MSVC
             generator: Visual Studio 17 2022
+            arch: x64
+          - name: windows msvc 2026
+            os: windows-2025
+            id: MSVC
+            generator: Visual Studio 18 2026
             arch: x64
           - name: windows clang
             os: windows-2025
@@ -69,12 +75,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # lavapipe is Mesa's CPU Vulkan driver, so the GPU tests run without a GPU
+      # lavapipe is Mesa's CPU Vulkan driver, so the GPU tests run without a GPU, under validation
       - name: Install Vulkan
         if: matrix.config.vulkan
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvulkan-dev glslc mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev glslc mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Configure
         env:
@@ -100,8 +107,15 @@ jobs:
           echo "C compiler: $id $version"
           test "$id" = "${{ matrix.config.id }}"
 
+      # Ninja keeps going past a failed file, so one run shows every error
       - name: Build
-        run: cmake --build build --config ${{ matrix.build_type }} --parallel
+        run: |
+          args=(--build build --config ${{ matrix.build_type }} --parallel)
+          if [ "${{ matrix.config.generator }}" = "Ninja" ]; then
+            args+=(-- -k 0)
+          fi
+
+          cmake "${args[@]}"
 
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.build_type }} --verbose --no-tests=error --timeout 300

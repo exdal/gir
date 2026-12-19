@@ -19,6 +19,10 @@ if(MSVC)
     set(GIR_WARNINGS /W4)
     # tests check compile-time constants on purpose
     set(GIR_TEST_WARNINGS ${GIR_WARNINGS} /wd4127)
+elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    set(GIR_WARNINGS -Wall -Wextra -Wpedantic)
+    # tests cut long labels short on purpose, which gcc flags once inlining shows the buffer sizes
+    set(GIR_TEST_WARNINGS ${GIR_WARNINGS} -Wno-format-truncation)
 else()
     set(GIR_WARNINGS -Wall -Wextra -Wpedantic)
     set(GIR_TEST_WARNINGS ${GIR_WARNINGS})

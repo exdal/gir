@@ -342,8 +342,6 @@ env_init(Env *env, EnvKind kind) {
     }
 
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
-    const GIR_BOOL has_surface = has_instance_extension(VK_KHR_SURFACE_EXTENSION_NAME) &&
-                                 has_instance_extension("VK_KHR_win32_surface");
     const char *extensions[3];
     u32 extensions_len = 0;
     if (has_debug_utils) {
@@ -351,6 +349,8 @@ env_init(Env *env, EnvKind kind) {
     }
 
 #ifdef GIR_TEST_HAS_WINDOW
+    const GIR_BOOL has_surface = has_instance_extension(VK_KHR_SURFACE_EXTENSION_NAME) &&
+                                 has_instance_extension("VK_KHR_win32_surface");
     if (has_surface) {
         extensions[extensions_len++] = VK_KHR_SURFACE_EXTENSION_NAME;
         extensions[extensions_len++] = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
@@ -1319,7 +1319,7 @@ bindless_mixed(const Env *env, GirVulkanContext *context, const GirDriver *drive
 // every descriptor is in the user's set and dst is only an attachment, so the graph sees the write
 static void
 bindless_only(const Env *env, GirVulkanContext *context, const GirDriver *driver) {
-    GirBuffer buffers[2] = {{0}, {0}};
+    GirBuffer buffers[2] = {0};
     u32 *data[2] = {GIR_NULLPTR, GIR_NULLPTR};
     const GIR_BOOL has_src =
         make_u32_buffer(context, 64, GIR_BUFFER_USAGE_NONE, &buffers[0], &data[0]);

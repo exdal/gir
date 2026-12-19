@@ -186,7 +186,7 @@ gir_vulkan_allocate(
         }
 
         const u64 size = is_dedicated ? requirements->size : GIR_VULKAN_BLOCK_SIZE;
-        GirVulkanBlock *block;
+        GirVulkanBlock *block = GIR_NULLPTR;
         result = gir_vulkan_new_block(context, type, size, is_image, is_dedicated, &block);
         if (result == GIR_ERROR_OUT_OF_MEMORY) {
             continue;
@@ -434,7 +434,7 @@ gir_vulkan_destroy_resource(GirVulkanContext *context, GirVulkanResource *resour
 
 GirResult
 gir_vulkan_create_buffer(GirVulkanContext *context, const GirBufferInfo *info, GirBuffer *buffer) {
-    GirVulkanResource *resource;
+    GirVulkanResource *resource = GIR_NULLPTR;
     const GirResult result = gir_vulkan_create_buffer_resource(
         context,
         GIR_MAX(info->size, 1),
