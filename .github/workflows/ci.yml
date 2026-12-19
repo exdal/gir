@@ -119,3 +119,39 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.build_type }} --verbose --no-tests=error --timeout 300
+
+  # the libraries as xmake clients build them, through xmake.lua
+  xmake:
+    name: xmake ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+            werror: -Werror
+          # under bash xmake would pick mingw, so the platform is named
+          - name: windows
+            os: windows-2025
+            platform: -p windows -a x64
+            # -WX rather than /WX, which bash would rewrite into a path
+            werror: -WX
+          - name: macos
+            os: macos-15
+            werror: -Werror
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Build
+        run: |
+          xmake f ${{ matrix.platform }} -m release --cflags="${{ matrix.werror }}" -y
+          xmake -y
+          xmake install -o install
+          find install -type f | sort

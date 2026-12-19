@@ -46,6 +46,8 @@ cd build && ctest
 
 `test_vulkan` builds when CMake finds Vulkan and glslc, and skips when there is no device. `-DGIR_REQUIRE_VULKAN_TESTS=ON` makes both a failure, as CI does on Linux with lavapipe.
 
+xmake builds just the libraries, as xmake packages use them: `xmake`, then `xmake install -o <dir>`. The tests build with CMake only.
+
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE).

@@ -1,5 +1,6 @@
 # Build output
 /build/
+/.xmake/
 compile_commands.json
 
 # Object / library files
