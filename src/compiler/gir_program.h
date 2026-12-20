@@ -42,6 +42,9 @@ struct GirProgram {
     GirRewiredResultArray rewired_results;
     // transient images that pass between queue families, created shared instead of transferred
     GirValueArray concurrent_images;
+    // a transient whose first use follows a same shaped one's last use, to the one it follows
+    // it takes over that one's image, so a chain of them shares one
+    GirMap shared_images;
     GirMap write_types;
     GirMap write_accesses;
 };
@@ -85,6 +88,9 @@ void gir_program_fold_into(
 );
 // takes the instructions compiling appended past module_len as the program's own
 void gir_program_take_own(GirProgram *program, const GirModule *module);
+
+// the first image of the chain of shared transients id belongs to, or id
+GirValueId gir_program_shared_root(const GirProgram *program, GirValueId id);
 
 GIR_BOOL gir_program_write_access(const GirProgram *program, GirValueId id, GirAccess *access);
 GIR_BOOL

@@ -23,6 +23,8 @@ struct GirContextStats {
     u64 last_compile_ns;
     // calls and passes dropped for errors while recording
     u64 record_errors;
+    // transient images that took over the image of one whose last use had passed
+    u64 transient_images_shared;
     u32 cached;
 };
 

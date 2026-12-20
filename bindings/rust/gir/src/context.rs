@@ -31,6 +31,8 @@ pub struct ContextStats {
     pub last_compile_ns: u64,
     /// Calls and passes dropped for errors while recording.
     pub record_errors: u64,
+    /// Transient images that took over the image of one whose last use had passed.
+    pub transient_images_shared: u64,
     /// Plans in the cache.
     pub cached: u32,
 }
@@ -107,6 +109,7 @@ impl Context {
             compile_ns: stats.compile_ns,
             last_compile_ns: stats.last_compile_ns,
             record_errors: stats.record_errors,
+            transient_images_shared: stats.transient_images_shared,
             cached: stats.cached,
         }
     }

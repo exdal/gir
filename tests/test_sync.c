@@ -1130,6 +1130,116 @@ test_present_transitions_to_present(void) {
     gir_module_free(module);
 }
 
+// a cleared, read into one buffer, then b loaded from that buffer and read into another
+typedef struct SharedChain SharedChain;
+struct SharedChain {
+    GirValueId a;
+    GirValueId b;
+    GirValueId a_read;
+    GirValueId b_loaded;
+    GirValueId b_read;
+};
+
+static SharedChain
+shared_chain(GirModule *module, GirFormat b_format) {
+    GirImageInfo b_info = image_info(1);
+    b_info.format = b_format;
+    SharedChain chain = {
+        .a = transient_image(module, 1),
+        .b = gir_ssa_transient_image(module, &b_info),
+    };
+    const GirValueId first = imported_buffer(module, GIR_ACCESS_NONE);
+    const GirValueId second = imported_buffer(module, GIR_ACCESS_NONE);
+    chain.a_read = gir_ssa_copy_image_to_buffer(module, clear(module, chain.a), first);
+    chain.b_loaded = gir_ssa_copy_buffer_to_image(module, chain.a_read, chain.b);
+    chain.b_read = gir_ssa_copy_image_to_buffer(module, chain.b_loaded, second);
+
+    return chain;
+}
+
+static void
+test_transient_takes_over_after_the_last_use(void) {
+    GirModule *module = gir_module_new();
+    const SharedChain chain = shared_chain(module, FORMAT);
+
+    GirProgram *program = compile(module, chain.b_read);
+    if (program) {
+        const u64 *previous = gir_map_get(&program->shared_images, chain.b);
+        CHECK(program->shared_images.len == 1 && previous && *previous == chain.a);
+        CHECK(gir_program_shared_root(program, chain.b) == chain.a);
+
+        // b's contents are discarded, but its first barrier waits on a's last read
+        const Barriers on_b = barriers_of(module, program, chain.b);
+        CHECK(on_b.len == 2);
+        CHECK(is_mip0(
+            module,
+            program,
+            on_b.ids[0],
+            chain.b,
+            GIR_ACCESS_COPY_READ,
+            GIR_ACCESS_COPY_WRITE,
+            true
+        ));
+        CHECK(position_of(program, chain.a_read) < position_of(program, on_b.ids[0]));
+        CHECK(position_of(program, on_b.ids[0]) < position_of(program, chain.b_loaded));
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_transients_in_use_together_share_nothing(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId a = transient_image(module, 1);
+    const GirValueId b = transient_image(module, 1);
+    const GirValueId first = imported_buffer(module, GIR_ACCESS_NONE);
+    const GirValueId second = imported_buffer(module, GIR_ACCESS_NONE);
+    const GirValueId a_cleared = clear(module, a);
+    const GirValueId b_cleared = clear(module, b);
+    const GirValueId roots[] = {
+        gir_ssa_copy_image_to_buffer(module, a_cleared, first),
+        gir_ssa_copy_image_to_buffer(module, b_cleared, second),
+    };
+
+    GirProgram *program =
+        compile_with(module, GIR_NULLPTR, sizeof(roots) / sizeof(roots[0]), roots);
+    if (program) {
+        CHECK(program->shared_images.len == 0);
+        const Barriers on_b = barriers_of(module, program, b);
+        CHECK(on_b.len == 2);
+        CHECK(is_mip0(module, program, on_b.ids[0], b, GIR_ACCESS_NONE, GIR_ACCESS_CLEAR, true));
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
+static void
+test_transients_of_another_format_share_nothing(void) {
+    GirModule *module = gir_module_new();
+    const SharedChain chain = shared_chain(module, GIR_FORMAT_RGBA8_UNORM);
+
+    GirProgram *program = compile(module, chain.b_read);
+    if (program) {
+        CHECK(program->shared_images.len == 0);
+        const Barriers on_b = barriers_of(module, program, chain.b);
+        CHECK(on_b.len == 2);
+        CHECK(is_mip0(
+            module,
+            program,
+            on_b.ids[0],
+            chain.b,
+            GIR_ACCESS_NONE,
+            GIR_ACCESS_COPY_WRITE,
+            true
+        ));
+        gir_program_free(program);
+    }
+
+    gir_module_free(module);
+}
+
 int
 main(void) {
     test_barrier_is_an_ordinary_instruction();
@@ -1155,6 +1265,9 @@ main(void) {
     test_indirect_dispatch_reads_before_the_pass();
     test_load_clear_discards_the_old_contents();
     test_present_transitions_to_present();
+    test_transient_takes_over_after_the_last_use();
+    test_transients_in_use_together_share_nothing();
+    test_transients_of_another_format_share_nothing();
 
     return gir_test_failed;
 }

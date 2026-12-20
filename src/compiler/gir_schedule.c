@@ -55,6 +55,29 @@ struct GirScheduleUnit {
 
 typedef GIR_ARRAY(GirScheduleUnit) GirScheduleUnitArray;
 
+// the batches an image is used in, as scheduled
+typedef struct GirScheduleSpan GirScheduleSpan;
+struct GirScheduleSpan {
+    GirValueId root;
+    u32 first_batch;
+    u32 last_batch;
+    GirDomainFlag domains;
+    // used where no batch orders it, or kept past the frame
+    GIR_BOOL is_pinned;
+};
+
+typedef GIR_ARRAY(GirScheduleSpan) GirScheduleSpanArray;
+
+// an image of a shape that transients take over one after another
+typedef struct GirScheduleSlot GirScheduleSlot;
+struct GirScheduleSlot {
+    GirValueId tenant;
+    u32 last_batch;
+    GirDomainFlag domain;
+};
+
+typedef GIR_ARRAY(GirScheduleSlot) GirScheduleSlotArray;
+
 typedef struct GirSchedule GirSchedule;
 struct GirSchedule {
     Arena *arena;
@@ -64,6 +87,11 @@ struct GirSchedule {
     GirValueArray result;
     GirValueArray elements;
     u32 next_batch;
+    // in order of first use, indexed by span_of
+    GirScheduleSpanArray spans;
+    GirMap span_of;
+    // a run kept its recorded order, so its uses have no batches
+    GIR_BOOL is_unbatched;
 };
 
 static GirScheduleRoot
@@ -208,6 +236,7 @@ gir_schedule_build_units(
 
 static void
 gir_schedule_skip_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
+    schedule->is_unbatched = true;
     for (usize i = 0; i < run_len; i++) {
         const GirIR *ir = gir_module_get(schedule->module, run[i]);
         if (gir_schedule_is_command(ir)) {
@@ -454,6 +483,135 @@ gir_schedule_assign_batches(
     return max_batch;
 }
 
+static GirScheduleSpan *
+gir_schedule_span(GirSchedule *schedule, GirValueId root) {
+    const u64 *found = gir_map_get(&schedule->span_of, root);
+    if (found) {
+        return &schedule->spans.data[*found];
+    }
+
+    gir_map_set(schedule->arena, &schedule->span_of, root, schedule->spans.len);
+    gir_array_push(schedule->arena, &schedule->spans, ((GirScheduleSpan){.root = root}));
+
+    return &schedule->spans.data[schedule->spans.len - 1];
+}
+
+static void
+gir_schedule_note_uses(GirSchedule *schedule, const GirScheduleUnit *unit, u32 batch) {
+    for (u32 i = 0; i < unit->accesses.len; i++) {
+        const GirValueId root = unit->accesses.data[i].root;
+        if (gir_schedule_root_kind(schedule->module, root) != GIR_SCHEDULE_ROOT_IMAGE) {
+            continue;
+        }
+
+        GirScheduleSpan *span = gir_schedule_span(schedule, root);
+        if (span->domains == GIR_DOMAIN_NONE) {
+            span->first_batch = batch;
+        }
+
+        span->last_batch = batch;
+        span->domains |= unit->domain;
+        // a value has no batch of its own, and sync places its barriers wherever it lands
+        span->is_pinned |= unit->kind == GIR_SCHEDULE_VALUE;
+    }
+}
+
+static void
+gir_schedule_pin(GirSchedule *schedule, GirValueId resource) {
+    schedule->elements.len = 0;
+    gir_module_resource_elements(schedule->module, resource, &schedule->elements);
+    for (u32 i = 0; i < schedule->elements.len; i++) {
+        const GirValueId root =
+            gir_module_resource_root(schedule->module, schedule->elements.data[i]);
+        const u64 *found = gir_map_get(&schedule->span_of, root);
+        if (found) {
+            schedule->spans.data[*found].is_pinned = true;
+        }
+    }
+}
+
+// whether b can take over a's image: the same image as far as the program's shape tells
+static GIR_BOOL
+gir_schedule_is_same_shape(const GirConstructImage *a, const GirConstructImage *b) {
+    GIR_BOOL is_same = a->view_type == b->view_type && a->image_type == b->image_type &&
+                       a->flags == b->flags && a->format == b->format && a->samples == b->samples &&
+                       a->base_level == b->base_level && a->level_count == b->level_count &&
+                       a->base_layer == b->base_layer && a->layer_count == b->layer_count &&
+                       a->usage == b->usage && a->view_formats_len == b->view_formats_len;
+    for (u32 i = 0; is_same && i < a->view_formats_len; i++) {
+        is_same = a->view_formats[i] == b->view_formats[i];
+    }
+
+    return is_same;
+}
+
+static const GirConstructImage *
+gir_schedule_transient(const GirModule *module, const GirScheduleSpan *span) {
+    const GirIR *ir = gir_module_get(module, span->root);
+    if (ir->kind != GIR_IR_CONSTRUCT_IMAGE) {
+        return GIR_NULLPTR;
+    }
+
+    const GirConstructImage *image = &ir->construct_image;
+    const GIR_BOOL is_single = (span->domains & (span->domains - 1)) == 0;
+    const GIR_BOOL is_shareable =
+        !image->is_imported && !image->is_concurrent && !span->is_pinned && is_single &&
+        gir_module_resolve_access(module, image->initial_access) == GIR_ACCESS_NONE;
+
+    return is_shareable ? image : GIR_NULLPTR;
+}
+
+// a transient takes over a same shaped one's image once that one's uses ended in an earlier batch
+// on the same queue, as a batch's barriers open it and so follow everything before it
+static void
+gir_schedule_share_images(GirSchedule *schedule, GirProgram *program) {
+    if (schedule->is_unbatched) {
+        return;
+    }
+
+    const GirModule *module = schedule->module;
+    for (usize i = 0; i < program->instructions_len; i++) {
+        const GirIR *ir = gir_module_get(module, program->instructions[i]);
+        if (ir->kind == GIR_IR_EXPORT) {
+            gir_schedule_pin(schedule, ir->export.resource);
+        }
+    }
+
+    for (u32 i = 0; i < module->kept.len; i++) {
+        gir_schedule_pin(schedule, module->kept.data[i]);
+    }
+
+    GirScheduleSlotArray slots = {0};
+    for (u32 i = 0; i < schedule->spans.len; i++) {
+        const GirScheduleSpan *span = &schedule->spans.data[i];
+        const GirConstructImage *image = gir_schedule_transient(module, span);
+        if (!image) {
+            continue;
+        }
+
+        GirScheduleSlot *slot = GIR_NULLPTR;
+        for (u32 j = 0; j < slots.len && !slot; j++) {
+            GirScheduleSlot *held = &slots.data[j];
+            const GirConstructImage *tenant =
+                &gir_module_get(module, held->tenant)->construct_image;
+            if (held->domain == span->domains && held->last_batch < span->first_batch &&
+                gir_schedule_is_same_shape(tenant, image)) {
+                slot = held;
+            }
+        }
+
+        if (!slot) {
+            gir_array_push(schedule->arena, &slots, ((GirScheduleSlot){.domain = span->domains}));
+            slot = &slots.data[slots.len - 1];
+        } else {
+            gir_map_set(program->arena, &program->shared_images, span->root, slot->tenant);
+        }
+
+        slot->tenant = span->root;
+        slot->last_batch = span->last_batch;
+    }
+}
+
 static void
 gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
     if (run_len == 0) {
@@ -547,6 +705,8 @@ gir_schedule_run(GirSchedule *schedule, const GirValueId *run, usize run_len) {
                 gir_array_push(arena, &schedule->result, run[at]);
             }
 
+            gir_schedule_note_uses(schedule, unit, schedule->next_batch + batch);
+
             for (u32 i = 0; i < dependents[unit_index].len; i++) {
                 const u32 dependent = dependents[unit_index].data[i];
                 waiting[dependent] -= 1;
@@ -593,6 +753,7 @@ gir_program_schedule(GirProgram *program, GirModule *module, Arena *arena, GirMa
     }
 
     gir_schedule_run(&schedule, &instructions[run_begin], program->instructions_len - run_begin);
+    gir_schedule_share_images(&schedule, program);
 
     if (schedule.result.len != 0) {
         program->instructions = gir_array_clone(

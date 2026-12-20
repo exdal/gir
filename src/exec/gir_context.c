@@ -445,8 +445,18 @@ gir_submit(GirContext *context, GirSyncPoint *sync_point) {
     plan->used = context->stats.frames;
     // callbacks use the program's copy of the reflection, as the driver's may predate the plan
     plan->program->pipelines = driver->pipelines;
-    const GirResult result =
-        gir_execute_in(plan->program, module, driver, context->ring, frame, scratch, sync_point);
+    u32 shared_images = 0;
+    const GirResult result = gir_execute_in(
+        plan->program,
+        module,
+        driver,
+        context->ring,
+        frame,
+        scratch,
+        sync_point,
+        &shared_images
+    );
+    context->stats.transient_images_shared += shared_images;
     temp_end(temp);
 
     return result;

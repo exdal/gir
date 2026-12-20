@@ -586,6 +586,17 @@ gir_program_free(GirProgram *program) {
     arena_release(program->arena);
 }
 
+GirValueId
+gir_program_shared_root(const GirProgram *program, GirValueId id) {
+    const u64 *previous = gir_map_get(&program->shared_images, id);
+    while (previous) {
+        id = (GirValueId)*previous;
+        previous = gir_map_get(&program->shared_images, id);
+    }
+
+    return id;
+}
+
 GIR_BOOL
 gir_program_write_access(const GirProgram *program, GirValueId id, GirAccess *access) {
     const u64 *found = gir_map_get(&program->write_accesses, id);

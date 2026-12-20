@@ -421,6 +421,8 @@ struct ContextStats {
   u64 last_compile_ns = 0;
   // calls and passes dropped for errors while recording
   u64 record_errors = 0;
+  // transient images that took over the image of one whose last use had passed
+  u64 transient_images_shared = 0;
   // plans in the cache
   u32 cached = 0;
 
@@ -576,6 +578,7 @@ GIR_CPP_SAME_OFFSET(ContextStats, failures, GirContextStats, failures);
 GIR_CPP_SAME_OFFSET(ContextStats, compile_ns, GirContextStats, compile_ns);
 GIR_CPP_SAME_OFFSET(ContextStats, last_compile_ns, GirContextStats, last_compile_ns);
 GIR_CPP_SAME_OFFSET(ContextStats, record_errors, GirContextStats, record_errors);
+GIR_CPP_SAME_OFFSET(ContextStats, transient_images_shared, GirContextStats, transient_images_shared);
 GIR_CPP_SAME_OFFSET(ContextStats, cached, GirContextStats, cached);
 
 namespace detail {

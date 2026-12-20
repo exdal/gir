@@ -71,6 +71,8 @@ struct GirSyncState {
     GirValueId pending_sync;
     // transient images that pass between queue families, created shared instead of transferred
     GirValueArray concurrent;
+    // shared transients not used yet, to the image whose last access their first barrier waits on
+    GirMap taking_over;
     GIR_BOOL is_failed;
     // an export sits at frame end, so widening an early barrier with it would make later work wait
     GIR_BOOL is_exporting;
@@ -422,6 +424,37 @@ gir_sync_construct_image(GirSyncState *sync, GirValueId root, GirAccess access) 
             .is_undefined = access == GIR_ACCESS_NONE,
         }
     );
+
+    const u64 *previous = gir_map_get(&sync->program->shared_images, root);
+    if (previous) {
+        gir_map_set(sync->arena, &sync->taking_over, root, *previous);
+    }
+}
+
+// a shared transient starts undefined on the image it takes over, after that image's last access
+// which the construct cannot know, as constructs lead the program
+static void
+gir_sync_take_over(GirSyncState *sync, GirValueId root) {
+    u64 *previous = gir_map_get(&sync->taking_over, root);
+    if (!previous || *previous == GIR_INVALID_VALUE) {
+        return;
+    }
+
+    const GirImageSegmentArray *held = gir_sync_segments_of(sync, (GirValueId)*previous);
+    GirAccess last = GIR_ACCESS_EMPTY;
+    for (u32 i = 0; i < held->len; i++) {
+        last |= held->data[i].state.access;
+    }
+
+    if (last != GIR_ACCESS_NONE) {
+        last &= ~GIR_ACCESS_NONE;
+    }
+
+    *previous = GIR_INVALID_VALUE;
+    GirImageSegmentArray *segments = gir_sync_segments_of(sync, root);
+    for (u32 i = 0; i < segments->len; i++) {
+        segments->data[i].state.access = last;
+    }
 }
 
 static GirBufferState *
@@ -760,6 +793,7 @@ gir_sync_transition(
             .layer_count = relative.layer_count,
         }
     );
+    gir_sync_take_over(sync, root);
     GirImageSegmentArray *segments = gir_sync_segments_of(sync, root);
 
     GirImageSegmentArray pieces = {0};
@@ -842,6 +876,7 @@ static void
 gir_sync_discard(GirSyncState *sync, GirValueId resource) {
     const GirValueId root = gir_module_resource_root(sync->module, resource);
     const GirSubresource range = gir_module_resource_range(sync->module, resource);
+    gir_sync_take_over(sync, root);
     GirImageSegmentArray *segments = gir_sync_segments_of(sync, root);
 
     GirImageSegmentArray pieces = {0};

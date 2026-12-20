@@ -238,10 +238,13 @@ gir_opt_is_fixed(const GirIR *ir) {
            gir_opt_is_ownership_transfer(ir);
 }
 
+// transients sharing an image are one resource, so their barriers keep their order
 static GIR_BOOL
-gir_opt_is_root_of(const GirModule *module, GirValueId resource, GirValueId root) {
+gir_opt_is_root_of(
+    const GirProgram *program, const GirModule *module, GirValueId resource, GirValueId root
+) {
     const GirValueId found = gir_module_resource_root(module, resource);
-    if (found == root) {
+    if (gir_program_shared_root(program, found) == gir_program_shared_root(program, root)) {
         return true;
     }
 
@@ -251,7 +254,7 @@ gir_opt_is_root_of(const GirModule *module, GirValueId resource, GirValueId root
 
     const GirArray *array = &gir_module_get(module, found)->array;
     for (u32 i = 0; i < array->elements_len; i++) {
-        if (gir_opt_is_root_of(module, array->elements[i], root)) {
+        if (gir_opt_is_root_of(program, module, array->elements[i], root)) {
             return true;
         }
     }
@@ -260,15 +263,17 @@ gir_opt_is_root_of(const GirModule *module, GirValueId resource, GirValueId root
 }
 
 static GIR_BOOL
-gir_opt_touches(const GirModule *module, GirValueId root, const GirIR *ir) {
+gir_opt_touches(
+    const GirProgram *program, const GirModule *module, GirValueId root, const GirIR *ir
+) {
     if (ir->kind == GIR_IR_BARRIER) {
-        return gir_opt_is_root_of(module, ir->barrier.resource, root);
+        return gir_opt_is_root_of(program, module, ir->barrier.resource, root);
     }
 
     u32 cursor = 0;
     GirResourceEffect effect;
     while (gir_ir_next_resource_effect(ir, &cursor, &effect)) {
-        if (gir_opt_is_root_of(module, effect.resource, root)) {
+        if (gir_opt_is_root_of(program, module, effect.resource, root)) {
             return true;
         }
     }
@@ -301,7 +306,7 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
             GIR_BOOL is_free = run > 0 && !gir_opt_is_fixed(ir);
             for (usize i = start; is_free && i < len; i++) {
                 const GirIR *barrier = &module->instructions.data[result[i]];
-                is_free = !gir_opt_touches(module, barrier->barrier.resource, ir);
+                is_free = !gir_opt_touches(program, module, barrier->barrier.resource, ir);
             }
 
             gir_opt_insert(result, &len, is_free ? start : len, id);
@@ -320,9 +325,9 @@ gir_program_schedule_barriers(GirProgram *program, const GirModule *module) {
         for (usize i = len; i > 0; i--) {
             const GirValueId held_id = result[i - 1];
             const GirIR *held = &module->instructions.data[held_id];
-            const GIR_BOOL is_held_back = held_id == ir->barrier.resource ||
-                                          gir_opt_is_fixed(held) ||
-                                          gir_opt_touches(module, ir->barrier.resource, held);
+            const GIR_BOOL is_held_back =
+                held_id == ir->barrier.resource || gir_opt_is_fixed(held) ||
+                gir_opt_touches(program, module, ir->barrier.resource, held);
             if (is_held_back) {
                 after = i;
                 break;

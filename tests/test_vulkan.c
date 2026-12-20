@@ -2759,6 +2759,198 @@ case_back_to_back(const Env *env, u32 frames_in_flight) {
     gir_vulkan_context_free(context);
 }
 
+// transient image sharing
+
+#define SHARED_SIZE 32u
+
+enum SharedFrame {
+    // b is first written after a's last read, so it takes over a's image
+    SHARED_FRAME_SEQUENTIAL,
+    // the same plan, but b has half the extent and gets an image of its own
+    SHARED_FRAME_SMALLER,
+    // b is written before a is read
+    SHARED_FRAME_OVERLAPPING,
+};
+typedef enum SharedFrame SharedFrame;
+
+typedef struct SharedRun SharedRun;
+struct SharedRun {
+    GirVulkanContext *context;
+    GirDriver driver;
+    // image.comp, which writes a pattern of each pixel's coordinates
+    Compute compute;
+    GirPipelineId pipeline;
+    GirContext *gir;
+    GirBuffer first;
+    GirBuffer second;
+};
+
+static GirImageInfo
+shared_image_info(u32 size) {
+    return (GirImageInfo){
+        .extent = {size, size, 1},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .usage =
+            GIR_IMAGE_USAGE_STORAGE | GIR_IMAGE_USAGE_TRANSFER_SRC | GIR_IMAGE_USAGE_TRANSFER_DST,
+        .image_type = GIR_IMAGE_TYPE_2D,
+        .view_type = GIR_IMAGE_VIEW_TYPE_2D,
+        .mip_levels = 1,
+        .array_layers = 1,
+        .samples = GIR_SAMPLES_1,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+    };
+}
+
+static void
+check_shared_pixels(const u8 *first, const u8 *second, u32 size, const char *what) {
+    u32 wrong = 0;
+    for (u32 i = 0; i < SHARED_SIZE * SHARED_SIZE; i++) {
+        const u8 *pixel = first + i * 4;
+        wrong += pixel[0] != 255 || pixel[1] != 0 || pixel[2] != 0 || pixel[3] != 255;
+    }
+
+    for (u32 y = 0; y < size; y++) {
+        for (u32 x = 0; x < size; x++) {
+            const u8 *pixel = second + (y * size + x) * 4;
+            wrong += pixel[0] != x || pixel[1] != y || pixel[2] != (x ^ y) || pixel[3] != 255;
+        }
+    }
+
+    CHECK(wrong == 0);
+    if (wrong) {
+        fprintf(stderr, "%s: %u wrong pixels\n", what, wrong);
+    }
+}
+
+// a is cleared red and copied to the first buffer, b written by a compute pass and copied to the
+// second, the pass reading the first buffer where b is to follow a
+static GIR_BOOL
+shared_frame(SharedRun *run, SharedFrame kind, const char *what) {
+    memset(run->first.mapped, 0xCD, run->first.size);
+    memset(run->second.mapped, 0xCD, run->second.size);
+    GirModule *module = GIR_NULLPTR;
+    const GirResult begun = gir_begin(run->gir, &module);
+    CHECK(begun == GIR_SUCCESS);
+    if (begun != GIR_SUCCESS) {
+        return false;
+    }
+
+    const GirClearValue red = {.color_f32 = {1, 0, 0, 1}};
+    const GirImageInfo a_info = shared_image_info(SHARED_SIZE);
+    const u32 b_size = kind == SHARED_FRAME_SMALLER ? SHARED_SIZE / 2 : SHARED_SIZE;
+    const GirImageInfo b_info = shared_image_info(b_size);
+    const GirValueId first = gir_import_buffer(module, &run->first, GIR_ACCESS_NONE);
+    const GirValueId second = gir_import_buffer(module, &run->second, GIR_ACCESS_NONE);
+    const GirValueId a = gir_transient_image(module, &a_info);
+    const GirValueId b = gir_transient_image(module, &b_info);
+    gir_clear(module, a, &red);
+    if (kind != SHARED_FRAME_OVERLAPPING) {
+        gir_copy_image_to_buffer(module, a, first);
+    }
+
+    const GirResourceAccess attachments[] = {
+        {b, GIR_ACCESS_COMPUTE_RW},
+        {first, GIR_ACCESS_COMPUTE_READ},
+    };
+    gir_begin_compute(module, attachments, kind == SHARED_FRAME_OVERLAPPING ? 1 : 2);
+    gir_bind_compute_pipeline(module, run->pipeline);
+    gir_bind_image(module, 0, 0, b);
+    gir_dispatch_invocations(module, b_size, b_size, 1);
+    gir_end_compute(module);
+    if (kind == SHARED_FRAME_OVERLAPPING) {
+        gir_copy_image_to_buffer(module, a, first);
+    }
+
+    gir_copy_image_to_buffer(module, b, second);
+    gir_export_to(module, first, GIR_ACCESS_HOST_READ, GIR_DOMAIN_HOST);
+    gir_export_to(module, second, GIR_ACCESS_HOST_READ, GIR_DOMAIN_HOST);
+    const GirContextStats before = gir_context_stats(run->gir);
+    const GirResult result = gir_submit(run->gir, GIR_NULLPTR);
+    CHECK(result == GIR_SUCCESS);
+    CHECK(gir_vulkan_wait_idle(run->context) == GIR_SUCCESS);
+    if (result != GIR_SUCCESS) {
+        fprintf(stderr, "%s: gir_submit failed: GirResult %d\n", what, (int)result);
+
+        return false;
+    }
+
+    const u64 expected = kind == SHARED_FRAME_SEQUENTIAL ? 1 : 0;
+    const u64 shared =
+        gir_context_stats(run->gir).transient_images_shared - before.transient_images_shared;
+    CHECK(shared == expected);
+    if (shared != expected) {
+        fprintf(stderr, "%s: %u transient images shared\n", what, (u32)shared);
+    }
+
+    check_shared_pixels(run->first.mapped, run->second.mapped, b_size, what);
+
+    return true;
+}
+
+static void
+case_shared_transients(const Env *env) {
+    snprintf(current_env, sizeof(current_env), "%s: shared transient images", env->label);
+    const char *what = current_env;
+    SharedRun run = {.context = new_context(env, env->model), .pipeline = GIR_INVALID_PIPELINE};
+    if (!run.context) {
+        return;
+    }
+
+    run.driver = gir_vulkan_driver(run.context);
+    const GirDescriptorBinding bindings[] = {
+        binding(0, 0, GIR_DESCRIPTOR_TYPE_STORAGE_IMAGE, GIR_DESCRIPTOR_USAGE_READ_WRITE),
+    };
+    const u32 local_size[3] = {8, 8, 1};
+    compute_load(&run.compute, "image.comp", bindings, 1, 0, local_size);
+    CHECK(
+        run.driver.create_pipeline(run.driver.user, &run.compute.info, &run.pipeline) == GIR_SUCCESS
+    );
+
+    const u64 bytes = (u64)SHARED_SIZE * SHARED_SIZE * 4;
+    const GirBufferUsage usage = GIR_BUFFER_USAGE_TRANSFER_DST;
+    const GIR_BOOL has_first =
+        run.pipeline != GIR_INVALID_PIPELINE &&
+        make_buffer(run.context, bytes, usage, GIR_MEMORY_LOCATION_GPU_TO_CPU, &run.first);
+    const GIR_BOOL has_second =
+        has_first &&
+        make_buffer(run.context, bytes, usage, GIR_MEMORY_LOCATION_GPU_TO_CPU, &run.second);
+    if (has_second) {
+        run.gir = gir_context_new(&run.driver);
+        CHECK(run.gir != GIR_NULLPTR);
+    }
+
+    GIR_BOOL is_running = run.gir != GIR_NULLPTR;
+    char frame_what[256];
+    snprintf(frame_what, sizeof(frame_what), "%s, one after another", what);
+    is_running = is_running && shared_frame(&run, SHARED_FRAME_SEQUENTIAL, frame_what);
+    snprintf(frame_what, sizeof(frame_what), "%s, extents differ", what);
+    is_running = is_running && shared_frame(&run, SHARED_FRAME_SMALLER, frame_what);
+    snprintf(frame_what, sizeof(frame_what), "%s, overlapping", what);
+    is_running = is_running && shared_frame(&run, SHARED_FRAME_OVERLAPPING, frame_what);
+    if (is_running) {
+        // the differing extent ran the first frame's plan
+        const GirContextStats stats = gir_context_stats(run.gir);
+        CHECK(stats.misses == 2 && stats.hits == 1);
+        CHECK(stats.record_errors == 0);
+    }
+
+    gir_context_free(run.gir);
+    if (has_second) {
+        destroy_persistent_buffer(run.context, &run.second);
+    }
+
+    if (has_first) {
+        destroy_persistent_buffer(run.context, &run.first);
+    }
+
+    if (run.pipeline != GIR_INVALID_PIPELINE) {
+        run.driver.destroy_pipeline(run.driver.user, run.pipeline);
+    }
+
+    compute_free(&run.compute);
+    gir_vulkan_context_free(run.context);
+}
+
 // sync points
 
 #define SYNC_POINT_FRAMES_IN_FLIGHT 2u
@@ -6732,6 +6924,7 @@ test_env(const Env *env) {
     case_cross_queue(env, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
     case_back_to_back(env, 2);
     case_back_to_back(env, 3);
+    case_shared_transients(env);
     test_sync_points(env);
     test_swapchain(env);
     test_swapchain_context(env);

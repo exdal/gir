@@ -84,6 +84,8 @@ struct GirExec {
     GirExecCallbackImageArray callback_images;
     // in the order they were acquired, which is how a submit names them
     GirExecAcquireArray acquires;
+    // transients that took over the image of the one they follow
+    u32 shared_images;
 };
 
 static const GirDomainFlag gir_exec_domains[GIR_EXEC_QUEUES] = {
@@ -460,7 +462,17 @@ gir_exec_construct_image(GirExec *exec, GirValueId id, const GirConstructImage *
         .base_layer = range.base_layer,
         .layer_count = range.layer_count,
     };
-    if (!construct->is_imported) {
+    // compile ordered this after the last use of the one it follows, which may differ in extent
+    const u64 *previous = gir_map_get(&exec->program->shared_images, id);
+    const GirRuntimeValue *held = previous ? &exec->values[*previous] : GIR_NULLPTR;
+    const GirExtent3D *held_extent = held ? &held->image.image.extent : GIR_NULLPTR;
+    const GIR_BOOL is_shared =
+        held && held->kind == GIR_RUNTIME_VALUE_IMAGE && held_extent->width == extent.width &&
+        held_extent->height == extent.height && held_extent->depth == extent.depth;
+    if (is_shared) {
+        image = held->image.image;
+        exec->shared_images++;
+    } else if (!construct->is_imported) {
         const GirImageInfo info = {
             .extent = extent,
             .format = construct->format,
@@ -2522,8 +2534,13 @@ gir_exec_finish(GirExec *exec) {
 GirResult
 gir_execute_in(
     const GirProgram *program, const GirModule *module, const GirDriver *driver,
-    GirDriverRing *ring, GirDriverFrame *frame, Arena *scratch, GirSyncPoint *sync_point
+    GirDriverRing *ring, GirDriverFrame *frame, Arena *scratch, GirSyncPoint *sync_point,
+    u32 *shared_images
 ) {
+    if (shared_images) {
+        *shared_images = 0;
+    }
+
     GirSyncPoint submitted;
     if (!sync_point) {
         sync_point = &submitted;
@@ -2570,6 +2587,10 @@ gir_execute_in(
     }
 
     gir_exec_finish(&exec);
+    if (shared_images) {
+        *shared_images = exec.shared_images;
+    }
+
     const GirSyncPointArray *waits = &module->waits;
     result = driver->submit_frame(
         exec.frame,
@@ -2598,8 +2619,16 @@ gir_execute(
     }
 
     Arena *scratch = ARENA_ALLOC();
-    const GirResult result =
-        gir_execute_in(program, module, driver, GIR_NULLPTR, GIR_NULLPTR, scratch, sync_point);
+    const GirResult result = gir_execute_in(
+        program,
+        module,
+        driver,
+        GIR_NULLPTR,
+        GIR_NULLPTR,
+        scratch,
+        sync_point,
+        GIR_NULLPTR
+    );
     arena_release(scratch);
 
     return result;

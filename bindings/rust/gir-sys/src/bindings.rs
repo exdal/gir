@@ -2903,11 +2903,12 @@ pub struct GirContextStats {
     pub compile_ns: u64_,
     pub last_compile_ns: u64_,
     pub record_errors: u64_,
+    pub transient_images_shared: u64_,
     pub cached: u32_,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of GirContextStats"][::core::mem::size_of::<GirContextStats>() - 64usize];
+    ["Size of GirContextStats"][::core::mem::size_of::<GirContextStats>() - 72usize];
     ["Alignment of GirContextStats"][::core::mem::align_of::<GirContextStats>() - 8usize];
     ["Offset of field: GirContextStats::frames"][::core::mem::offset_of!(GirContextStats, frames) - 0usize];
     ["Offset of field: GirContextStats::hits"][::core::mem::offset_of!(GirContextStats, hits) - 8usize];
@@ -2918,7 +2919,9 @@ const _: () = {
         [::core::mem::offset_of!(GirContextStats, last_compile_ns) - 40usize];
     ["Offset of field: GirContextStats::record_errors"]
         [::core::mem::offset_of!(GirContextStats, record_errors) - 48usize];
-    ["Offset of field: GirContextStats::cached"][::core::mem::offset_of!(GirContextStats, cached) - 56usize];
+    ["Offset of field: GirContextStats::transient_images_shared"]
+        [::core::mem::offset_of!(GirContextStats, transient_images_shared) - 56usize];
+    ["Offset of field: GirContextStats::cached"][::core::mem::offset_of!(GirContextStats, cached) - 64usize];
 };
 unsafe extern "C" {
     pub fn gir_context_new(driver: *const GirDriver) -> *mut GirContext;
