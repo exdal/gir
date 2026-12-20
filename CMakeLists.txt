@@ -79,6 +79,8 @@ target_compile_options(gir_vulkan PRIVATE ${GIR_WARNINGS})
 
 if(GIR_BUILD_CPP)
     enable_language(CXX)
+    # no C++ modules, so skip the scan that needs clang-scan-deps
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         set(GIR_CPP_TEST_WARNINGS /W4 /wd4127)
     else()
