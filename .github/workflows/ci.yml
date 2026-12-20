@@ -35,13 +35,15 @@ jobs:
             id: GNU
             generator: Ninja
             vulkan: true
+          # clang 18, the noble default, cannot use libstdc++'s <expected>
           - name: linux clang
             os: ubuntu-24.04
-            cc: clang
-            cxx: clang++
+            cc: clang-19
+            cxx: clang++-19
             id: Clang
             generator: Ninja
             vulkan: true
+            packages: clang-19
           # the windows-2025 image carries Visual Studio 2026, only windows-2022 still has 2022
           - name: windows msvc 2022
             os: windows-2022
@@ -53,8 +55,9 @@ jobs:
             id: MSVC
             generator: Visual Studio 18 2026
             arch: x64
+          # the VS2026 STL wants clang 22, newer than the image's LLVM
           - name: windows clang
-            os: windows-2025
+            os: windows-2022
             cc: clang
             cxx: clang++
             id: Clang
@@ -71,12 +74,14 @@ jobs:
             cxx: clang++
             id: AppleClang
             generator: Ninja
+          # Homebrew gcc's C++ headers clash with the macOS 15 SDK (rsize_t), so no C++ binding
           - name: macos gcc
             os: macos-15
             cc: gcc-14
             cxx: g++-14
             id: GNU
             generator: Ninja
+            no_cpp: true
 
     steps:
       - uses: actions/checkout@v7
@@ -87,7 +92,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libvulkan-dev glslc mesa-vulkan-drivers vulkan-validationlayers
+            libvulkan-dev glslc mesa-vulkan-drivers vulkan-validationlayers ${{ matrix.config.packages }}
 
       - name: Configure
         env:
@@ -103,6 +108,10 @@ jobs:
 
           if [ "${{ matrix.config.vulkan }}" = "true" ]; then
             args+=(-DGIR_REQUIRE_VULKAN_TESTS=ON)
+          fi
+
+          if [ "${{ matrix.config.no_cpp }}" = "true" ]; then
+            args+=(-DGIR_BUILD_CPP=OFF)
           fi
 
           cmake "${args[@]}"
