@@ -122,6 +122,12 @@ jobs:
           version=$(sed -n 's/^set(CMAKE_C_COMPILER_VERSION "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCCompiler.cmake)
           echo "C compiler: $id $version"
           test "$id" = "${{ matrix.config.id }}"
+
+          # without the C++ binding CMake never enables C++
+          if [ "${{ matrix.config.no_cpp }}" = "true" ]; then
+            exit 0
+          fi
+
           cxx_id=$(sed -n 's/^set(CMAKE_CXX_COMPILER_ID "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCXXCompiler.cmake)
           cxx_version=$(sed -n 's/^set(CMAKE_CXX_COMPILER_VERSION "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCXXCompiler.cmake)
           echo "C++ compiler: $cxx_id $cxx_version"
