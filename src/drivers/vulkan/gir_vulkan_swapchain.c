@@ -15,8 +15,22 @@ gir_vulkan_swapchain_external(const GirVulkanSwapchain *swapchain) {
     };
 }
 
+// no frame may still use it
 static void
 gir_vulkan_free_swapchain(GirVulkanContext *context, GirVulkanSwapchain *swapchain) {
+    gir_mutex_lock(context->mutex);
+    for (GirVulkanSwapchain **link = &context->swapchains; *link; link = &(*link)->next) {
+        if (*link == swapchain) {
+            *link = swapchain->next;
+            break;
+        }
+    }
+
+    gir_mutex_unlock(context->mutex);
+    for (u32 i = 0; i < swapchain->images_len; i++) {
+        gir_vulkan_destroy_views(context, &swapchain->views[i]);
+    }
+
     for (u32 i = 0; i < swapchain->images_len; i++) {
         if (swapchain->presents[i]) {
             context->fn.vkDestroySemaphore(context->device, swapchain->presents[i], GIR_NULLPTR);
@@ -54,6 +68,7 @@ gir_vulkan_import_swapchain(
         .images_len = images_len,
         .images = push_array(arena, VkImage, GIR_MAX(images_len, 1)),
         .presents = push_array(arena, VkSemaphore, GIR_MAX(images_len, 1)),
+        .views = push_array(arena, GirVulkanViewNode *, GIR_MAX(images_len, 1)),
     };
     result = fn->vkGetSwapchainImagesKHR(
         context->device,
@@ -73,6 +88,11 @@ gir_vulkan_import_swapchain(
         return gir_vulkan_result(result);
     }
 
+    // listed so its images keep their views
+    gir_mutex_lock(context->mutex);
+    swapchain->next = context->swapchains;
+    context->swapchains = swapchain;
+    gir_mutex_unlock(context->mutex);
     *out = gir_vulkan_swapchain_external(swapchain);
 
     return GIR_SUCCESS;

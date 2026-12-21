@@ -399,7 +399,7 @@ gir_vulkan_end_dynamic(GirDriverFrame *frame, GirCommandList list) {
     recorded->is_rendering = false;
 }
 
-// a framebuffer lives as long as its views, until the frame is reused
+// a framebuffer lives until the frame is reused, or until one of its views is destroyed
 static GirResult
 gir_vulkan_framebuffer(
     GirDriverFrame *frame, const GirVulkanFramebuffer *wanted, VkFramebuffer *out

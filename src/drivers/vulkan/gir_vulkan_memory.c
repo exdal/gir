@@ -460,6 +460,7 @@ gir_vulkan_destroy_resource(GirVulkanContext *context, GirVulkanResource *resour
     }
 
     if (resource->image) {
+        gir_vulkan_destroy_views(context, &resource->views);
         context->fn.vkDestroyImage(context->device, resource->image, GIR_NULLPTR);
     }
 

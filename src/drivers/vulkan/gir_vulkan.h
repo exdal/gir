@@ -160,6 +160,22 @@ struct GirVulkanMemory {
     u64 offset;
 };
 
+typedef struct GirVulkanView GirVulkanView;
+struct GirVulkanView {
+    VkImage image;
+    VkFormat format;
+    VkImageViewType type;
+    VkImageSubresourceRange range;
+    VkImageView view;
+};
+
+// a view kept from its first use until its image is destroyed
+typedef struct GirVulkanViewNode GirVulkanViewNode;
+struct GirVulkanViewNode {
+    GirVulkanView view;
+    GirVulkanViewNode *next;
+};
+
 typedef struct GirVulkanResource GirVulkanResource;
 struct GirVulkanResource {
     GirVulkanMemory memory;
@@ -167,6 +183,8 @@ struct GirVulkanResource {
     VkImage image;
     // at the start of the buffer, null unless host visible
     u8 *mapped;
+    // the image's views, under the context's mutex
+    GirVulkanViewNode *views;
     GirVulkanResource *next_free;
 };
 
@@ -249,15 +267,6 @@ struct GirVulkanCachedImage {
     GIR_BOOL is_used;
 };
 
-typedef struct GirVulkanView GirVulkanView;
-struct GirVulkanView {
-    VkImage image;
-    VkFormat format;
-    VkImageViewType type;
-    VkImageSubresourceRange range;
-    VkImageView view;
-};
-
 typedef struct GirVulkanFramebuffer GirVulkanFramebuffer;
 struct GirVulkanFramebuffer {
     VkRenderPass render_pass;
@@ -282,6 +291,10 @@ struct GirVulkanSwapchain {
     // one per image, signaled by the batch that presents it and waited on by the present
     // the image is acquired again only after that wait, so the semaphore is free by then
     VkSemaphore *presents;
+    // one list per image, under the context's mutex
+    GirVulkanViewNode **views;
+    // the context's imported swapchains, under its mutex
+    GirVulkanSwapchain *next;
 };
 
 typedef struct GirVulkanAcquire GirVulkanAcquire;
@@ -328,7 +341,7 @@ struct GirDriverFrame {
     GIR_ARRAY(GirVulkanCachedImage) images;
     // images too unusual to cache, destroyed when the frame is reused
     GIR_ARRAY(GirVulkanResource *) dropped_images;
-    // made while recording, destroyed when the frame is reused
+    // views of wrapped images, whose end gir does not see, destroyed when the frame is reused
     GIR_ARRAY(GirVulkanView) views;
     GIR_ARRAY(GirVulkanFramebuffer) framebuffers;
     // reset when the frame is reused
@@ -448,6 +461,10 @@ struct GirVulkanContext {
     GirVulkanGarbage *garbage;
     GirVulkanGarbage *free_garbage;
     u32 garbage_len;
+    GirVulkanViewNode *free_views;
+    GirVulkanSwapchain *swapchains;
+    // vkCreateImageView calls, for tests
+    u64 views_created;
     // frames begun over every ring, and those begun and not yet submitted or aborted
     u64 frames_begun;
     u32 frames_open;
@@ -577,10 +594,16 @@ GirResult gir_vulkan_swapchain_image(
     GirDriverFrame *frame, const GirExternalSwapchain *swapchain, u32 image_index, GirImage *image
 );
 GirResult gir_vulkan_present(GirDriverFrame *frame, VkQueue queue, const GirPresent *present);
-// a view of image for this frame, of aspect within the image's own aspects
+// a view of image, of aspect within the image's own aspects
+// kept with the image where gir owns it or its swapchain, else made for this frame only
 GirResult gir_vulkan_image_view(
     GirDriverFrame *frame, const GirImageView *image, VkImageAspectFlags aspect, VkImageView *view
 );
+// destroys the views and the framebuffers of every frame that hold them
+// no frame may still use them
+void gir_vulkan_destroy_views(GirVulkanContext *context, GirVulkanViewNode **views);
+// the views made so far, for tests
+u64 gir_vulkan_views_created(GirVulkanContext *context);
 
 GirVulkanResource *gir_vulkan_new_resource(GirVulkanContext *context);
 void gir_vulkan_release_resource(GirVulkanContext *context, GirVulkanResource *resource);

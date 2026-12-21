@@ -5097,6 +5097,37 @@ test_swapchain(const Env *env) {
 
 #define CONTEXT_FRAMES 8u
 
+// renders into each acquired image on a context of its own, so the swapchain images need views
+// returns the views made
+static u64
+swap_render_frames(GirVulkanContext *vulkan, const GirDriver *driver, const Swap *swap) {
+    const u64 before = gir_vulkan_views_created(vulkan);
+    GirContext *context = gir_context_new(driver);
+    CHECK(context != GIR_NULLPTR);
+    const GirClearValue clear = {.color_f32 = {1, 0, 0, 1}};
+    for (u32 i = 0; context && i < 2 * swap->images; i++) {
+        GirModule *module = begin_module(context);
+        const GirValueId image = gir_acquire_next_image(
+            module,
+            &swap->external,
+            GIR_FORMAT_BGRA8_UNORM,
+            GIR_SAMPLES_1,
+            &swap->extent
+        );
+        gir_clear(module, image, &clear);
+        const GirResourceAccess attachments[] = {{image, GIR_ACCESS_COLOR_WRITE}};
+        gir_begin_rendering(module, attachments, 1);
+        gir_end_rendering(module);
+        gir_present(module, image);
+        const GirResult result = gir_submit(context, GIR_NULLPTR);
+        CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
+    }
+
+    gir_context_free(context);
+
+    return gir_vulkan_views_created(vulkan) - before;
+}
+
 // each frame has to run the plan the first frame compiled
 static GIR_BOOL
 swap_submit_frames(SwapRun *run, const Swap *swap, GirContext *context, const char *what) {
@@ -5148,6 +5179,9 @@ test_swapchain_context(const Env *env) {
 
     if (context && swap_import(vulkan, &swap) && swap_submit_frames(run, &swap, context, what)) {
         swap_verify(run, what);
+        // each swapchain image keeps one view over the frames
+        const u64 first_views = swap_render_frames(vulkan, &run->driver, &swap);
+        CHECK(first_views >= 1 && first_views <= swap.images);
         const GirExtent2D before = swap.extent;
         SetWindowPos(
             env->window,
@@ -5171,6 +5205,9 @@ test_swapchain_context(const Env *env) {
             CHECK(swap.extent.width != before.width || swap.extent.height != before.height);
             if (swap_submit_frames(run, &swap, context, what)) {
                 swap_verify(run, what);
+                // the released swapchain's views went with it, the new images make their own
+                const u64 second_views = swap_render_frames(vulkan, &run->driver, &swap);
+                CHECK(second_views >= 1 && second_views <= swap.images);
             }
 
             const GirContextStats stats = gir_context_stats(context);
@@ -6909,6 +6946,87 @@ test_ray_tracing(const Env *env) {
     trace_free(&trace);
 }
 
+// renders a clear into the image, which the frame before left as before
+static void
+kept_view_frame(GirContext *context, const GirImage *image, GirAccess before) {
+    const GirClearValue clear = {.color_f32 = {0, 0, 1, 1}};
+    GirModule *module = begin_module(context);
+    const GirValueId target = gir_import_image(module, image, before);
+    gir_clear(module, target, &clear);
+    const GirResourceAccess attachments[] = {{target, GIR_ACCESS_COLOR_WRITE}};
+    gir_begin_rendering(module, attachments, 1);
+    gir_end_rendering(module);
+    gir_keep(module, target);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
+}
+
+static void
+check_views_created(GirVulkanContext *vulkan, u64 expected, const char *what) {
+    const u64 views = gir_vulkan_views_created(vulkan);
+    CHECK(views == expected);
+    if (views != expected) {
+        fprintf(
+            stderr,
+            "%s: %llu views made, expected %llu\n",
+            what,
+            (unsigned long long)views,
+            (unsigned long long)expected
+        );
+    }
+}
+
+// an image gir owns keeps its views across frames, and they go when it is freed
+static void
+test_kept_views(const Env *env) {
+    char what[160];
+    snprintf(what, sizeof(what), "%s: kept views", env->label);
+    snprintf(current_env, sizeof(current_env), "%s", what);
+    GirVulkanContext *vulkan = new_context(env, env->model);
+    if (!vulkan) {
+        return;
+    }
+
+    const GirDriver driver = gir_vulkan_driver(vulkan);
+    GirContext *context = gir_context_new(&driver);
+    CHECK(context != GIR_NULLPTR);
+    const GirImageInfo info = {
+        .extent = {16, 16, 1},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .usage = GIR_IMAGE_USAGE_COLOR_ATTACHMENT,
+        .location = GIR_MEMORY_LOCATION_GPU_ONLY,
+    };
+    GirImage image = {0};
+    GirImage next = {0};
+    const GIR_BOOL has_images = create_persistent_image(vulkan, &info, &image) == GIR_SUCCESS &&
+                                create_persistent_image(vulkan, &info, &next) == GIR_SUCCESS;
+    CHECK(has_images);
+    if (context && has_images) {
+        // more frames than there are slots, so each slot is reused
+        for (u32 i = 0; i < 6; i++) {
+            kept_view_frame(context, &image, i == 0 ? GIR_ACCESS_NONE : GIR_ACCESS_COLOR_WRITE);
+        }
+
+        check_views_created(vulkan, 1, what);
+
+        // freed while frames still render, so its views and the framebuffers holding them go at
+        // a later frame's reap
+        destroy_persistent_image(vulkan, &image);
+        for (u32 i = 0; i < 8 && gir_vulkan_garbage_len(vulkan) != 0; i++) {
+            kept_view_frame(context, &next, i == 0 ? GIR_ACCESS_NONE : GIR_ACCESS_COLOR_WRITE);
+        }
+
+        CHECK(gir_vulkan_garbage_len(vulkan) == 0);
+        check_views_created(vulkan, 2, what);
+    }
+
+    gir_context_free(context);
+    if (next.external.handle) {
+        destroy_persistent_image(vulkan, &next);
+    }
+
+    gir_vulkan_context_free(vulkan);
+}
+
 static void
 test_env(const Env *env) {
     snprintf(current_env, sizeof(current_env), "%s", env->label);
@@ -6929,6 +7047,7 @@ test_env(const Env *env) {
     test_swapchain(env);
     test_swapchain_context(env);
     test_swapchain_with_an_upload(env);
+    test_kept_views(env);
     test_acceleration(env);
     test_ray_tracing(env);
 }

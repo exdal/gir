@@ -5,6 +5,8 @@
 
 #define GIR_VULKAN_UPDATE_CHUNK 65536
 
+static void gir_vulkan_drop_framebuffers_of(GirVulkanContext *context, VkImageView view);
+
 static VkBuffer
 gir_vulkan_vk_buffer(const GirBuffer *buffer) {
     return (VkBuffer)(uintptr_t)buffer->external.handle;
@@ -78,6 +80,54 @@ gir_vulkan_mip_extent(const GirImage *image, u32 level) {
     };
 }
 
+static GIR_BOOL
+gir_vulkan_is_same_view(const GirVulkanView *a, const GirVulkanView *b) {
+    return a->image == b->image && a->format == b->format && a->type == b->type &&
+           memcmp(&a->range, &b->range, sizeof(a->range)) == 0;
+}
+
+// the list that keeps the image's views, null for a wrapped image, under the context's mutex
+static GirVulkanViewNode **
+gir_vulkan_view_owner(GirVulkanContext *context, const GirImageView *image) {
+    GirVulkanResource *resource = (GirVulkanResource *)(uintptr_t)image->image.external.driver_data;
+    if (resource) {
+        return &resource->views;
+    }
+
+    const VkImage handle = gir_vulkan_vk_image(image);
+    for (GirVulkanSwapchain *swapchain = context->swapchains; swapchain;
+         swapchain = swapchain->next) {
+        for (u32 i = 0; i < swapchain->images_len; i++) {
+            if (swapchain->images[i] == handle) {
+                return &swapchain->views[i];
+            }
+        }
+    }
+
+    return GIR_NULLPTR;
+}
+
+// under the context's mutex
+static GirResult
+gir_vulkan_create_view(GirVulkanContext *context, GirVulkanView *view) {
+    const VkImageViewCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = view->image,
+        .viewType = view->type,
+        .format = view->format,
+        .subresourceRange = view->range,
+    };
+    const VkResult result =
+        context->fn.vkCreateImageView(context->device, &info, GIR_NULLPTR, &view->view);
+    if (result != VK_SUCCESS) {
+        return gir_vulkan_result(result);
+    }
+
+    context->views_created++;
+
+    return GIR_SUCCESS;
+}
+
 GirResult
 gir_vulkan_image_view(
     GirDriverFrame *frame, const GirImageView *image, VkImageAspectFlags aspect, VkImageView *view
@@ -98,34 +148,85 @@ gir_vulkan_image_view(
             .layerCount = layers,
         },
     };
+    // kept views are shared by every ring, so the lookup and the create happen under the lock
+    gir_mutex_lock(context->mutex);
+    GirVulkanViewNode **owner = gir_vulkan_view_owner(context, image);
+    if (owner) {
+        for (const GirVulkanViewNode *node = *owner; node; node = node->next) {
+            if (gir_vulkan_is_same_view(&node->view, &made)) {
+                *view = node->view.view;
+                gir_mutex_unlock(context->mutex);
+
+                return GIR_SUCCESS;
+            }
+        }
+
+        const GirResult result = gir_vulkan_create_view(context, &made);
+        if (result == GIR_SUCCESS) {
+            GirVulkanViewNode *node = context->free_views;
+            if (node) {
+                context->free_views = node->next;
+            } else {
+                node = push_array_no_zero(context->memory_arena, GirVulkanViewNode, 1);
+            }
+
+            *node = (GirVulkanViewNode){.view = made, .next = *owner};
+            *owner = node;
+            *view = made.view;
+        }
+
+        gir_mutex_unlock(context->mutex);
+
+        return result;
+    }
+
+    gir_mutex_unlock(context->mutex);
     for (u32 i = 0; i < frame->views.len; i++) {
         const GirVulkanView *cached = &frame->views.data[i];
-        if (cached->image == made.image && cached->format == made.format &&
-            cached->type == made.type &&
-            memcmp(&cached->range, &made.range, sizeof(made.range)) == 0) {
+        if (gir_vulkan_is_same_view(cached, &made)) {
             *view = cached->view;
 
             return GIR_SUCCESS;
         }
     }
 
-    const VkImageViewCreateInfo info = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = made.image,
-        .viewType = made.type,
-        .format = made.format,
-        .subresourceRange = made.range,
-    };
-    const VkResult result =
-        context->fn.vkCreateImageView(context->device, &info, GIR_NULLPTR, &made.view);
-    if (result != VK_SUCCESS) {
-        return gir_vulkan_result(result);
+    gir_mutex_lock(context->mutex);
+    const GirResult result = gir_vulkan_create_view(context, &made);
+    gir_mutex_unlock(context->mutex);
+    if (result != GIR_SUCCESS) {
+        return result;
     }
 
     gir_array_push(frame->arena, &frame->views, made);
     *view = made.view;
 
     return GIR_SUCCESS;
+}
+
+void
+gir_vulkan_destroy_views(GirVulkanContext *context, GirVulkanViewNode **views) {
+    gir_mutex_lock(context->mutex);
+    GirVulkanViewNode *node = *views;
+    *views = GIR_NULLPTR;
+    while (node) {
+        GirVulkanViewNode *next = node->next;
+        gir_vulkan_drop_framebuffers_of(context, node->view.view);
+        context->fn.vkDestroyImageView(context->device, node->view.view, GIR_NULLPTR);
+        node->next = context->free_views;
+        context->free_views = node;
+        node = next;
+    }
+
+    gir_mutex_unlock(context->mutex);
+}
+
+u64
+gir_vulkan_views_created(GirVulkanContext *context) {
+    gir_mutex_lock(context->mutex);
+    const u64 views_created = context->views_created;
+    gir_mutex_unlock(context->mutex);
+
+    return views_created;
 }
 
 void
@@ -422,25 +523,12 @@ gir_vulkan_drop_framebuffers(GirDriverFrame *frame, VkImageView view) {
     frame->framebuffers.len = kept;
 }
 
-// the frames' views of a freed image go with it, and the framebuffers holding them
-// those frames are done, as the free waited for every frame that could use the image
+// the frames holding them are done, as the view's image is only destroyed after its last use
 static void
-gir_vulkan_drop_views(GirVulkanContext *context, VkImage image) {
+gir_vulkan_drop_framebuffers_of(GirVulkanContext *context, VkImageView view) {
     for (GirDriverRing *ring = context->rings; ring; ring = ring->next) {
         for (u32 f = 0; f < ring->frames_len; f++) {
-            GirDriverFrame *frame = &ring->frames[f];
-            u32 kept = 0;
-            for (u32 i = 0; i < frame->views.len; i++) {
-                const GirVulkanView view = frame->views.data[i];
-                if (view.image == image) {
-                    gir_vulkan_drop_framebuffers(frame, view.view);
-                    context->fn.vkDestroyImageView(context->device, view.view, GIR_NULLPTR);
-                } else {
-                    frame->views.data[kept++] = view;
-                }
-            }
-
-            frame->views.len = kept;
+            gir_vulkan_drop_framebuffers(&ring->frames[f], view);
         }
     }
 }
@@ -481,12 +569,8 @@ gir_vulkan_reap(GirVulkanContext *context, GIR_BOOL is_idle) {
     // destroyed outside the lock, which freeing the memory takes again
     GirVulkanGarbage *last = done;
     for (GirVulkanGarbage *garbage = done; garbage; garbage = garbage->next) {
-        GirVulkanResource *resource = garbage->resource;
-        if (resource->image) {
-            gir_vulkan_drop_views(context, resource->image);
-        }
-
-        gir_vulkan_destroy_resource(context, resource);
+        // its views and the framebuffers holding them go with it
+        gir_vulkan_destroy_resource(context, garbage->resource);
         last = garbage;
     }
 
