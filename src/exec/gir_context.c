@@ -422,9 +422,7 @@ gir_submit(GirContext *context, GirSyncPoint *sync_point) {
     const u64 hash = gir_hash_bytes(shape.hash, reflection.bytes.data, reflection.bytes.len);
 
     GirPlan *plan = gir_context_find(context, &shape, &reflection.bytes, hash);
-    if (plan) {
-        context->stats.hits++;
-    } else {
+    if (!plan) {
         context->stats.misses++;
         const u64 start = gir_time_ns();
         GirProgram *program =
@@ -440,6 +438,8 @@ gir_submit(GirContext *context, GirSyncPoint *sync_point) {
         }
 
         plan = gir_context_keep(context, program, &shape, &reflection.bytes, hash);
+    } else {
+        context->stats.hits++;
     }
 
     plan->used = context->stats.frames;

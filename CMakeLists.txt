@@ -8,6 +8,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 option(GIR_REQUIRE_VULKAN_TESTS "Fail when test_vulkan cannot build or finds no device" OFF)
 # the header-only C++23 API in bindings/cpp, off leaves a C-only build
 option(GIR_BUILD_CPP "Add the gir_cpp target and its tests, which need a C++23 compiler" ON)
+option(GIR_BUILD_EXAMPLES "Build the examples in examples/, which fetch GLFW" OFF)
 
 if(WIN32)
     set(GIR_OS_SOURCE src/base/gir_os_windows.c)
@@ -173,4 +174,8 @@ elseif(GIR_REQUIRE_VULKAN_TESTS)
     message(FATAL_ERROR "Vulkan or glslc not found, and GIR_REQUIRE_VULKAN_TESTS is on")
 else()
     message(STATUS "Vulkan or glslc not found, skipping test_vulkan")
+endif()
+
+if(GIR_BUILD_EXAMPLES)
+    add_subdirectory(examples)
 endif()

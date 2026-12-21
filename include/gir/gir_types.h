@@ -6,9 +6,51 @@
 
 GIR_EXTERN_C_BEGIN
 
+// ids and opaque handles
+
 typedef u32 GirValueId;
 
 #define GIR_INVALID_VALUE (~(GirValueId)0)
+
+typedef struct GirModule GirModule;
+typedef struct GirProgram GirProgram;
+
+typedef struct GirRecorder GirRecorder;
+
+typedef void (*GirCallbackFn)(void *user, GirRecorder *recorder);
+
+typedef u64 GirCommandList;
+
+// results and sync
+
+enum GirResult {
+    GIR_SUCCESS,
+    GIR_ERROR_OUT_OF_MEMORY,
+    GIR_ERROR_DEVICE_LOST,
+    GIR_ERROR_INVALID_PROGRAM,
+    GIR_ERROR_UNSUPPORTED,
+    GIR_ERROR_DRIVER,
+    GIR_ERROR_INVALID_PIPELINE,
+    GIR_ERROR_OUT_OF_DATE,
+    GIR_SUBOPTIMAL,
+    // the sync point was not reached within the timeout
+    GIR_TIMEOUT,
+};
+typedef enum GirResult GirResult;
+
+#define GIR_WAIT_FOREVER UINT64_MAX
+
+// a position on one of the driver's queues, reached once the queue's work up to it is done
+// points on one queue are ordered by value, points on different queues are not
+typedef struct GirSyncPoint GirSyncPoint;
+struct GirSyncPoint {
+    // the driver's index, several domains may share a queue
+    u32 queue;
+    // 0 names nothing and is always reached
+    u64 value;
+};
+
+// enums
 
 enum GirShaderStage {
     GIR_SHADER_STAGE_NONE = 0,
@@ -234,6 +276,34 @@ enum GirAspect {
 };
 typedef enum GirAspect GirAspect;
 
+enum GirQueryType {
+    GIR_QUERY_TYPE_TIMESTAMP,
+    GIR_QUERY_TYPE_OCCLUSION,
+    GIR_QUERY_TYPE_PIPELINE_STATISTICS,
+    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE,
+    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE,
+    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE,
+};
+typedef enum GirQueryType GirQueryType;
+
+enum GirAccelerationStructureAddressKind {
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_INDICES,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_TRANSFORM,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_AABBS,
+    GIR_ACCELERATION_STRUCTURE_ADDRESS_INSTANCES,
+};
+typedef enum GirAccelerationStructureAddressKind GirAccelerationStructureAddressKind;
+
+enum GirAccelerationStructureCopyMode {
+    GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+    GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE,
+};
+typedef enum GirAccelerationStructureCopyMode GirAccelerationStructureCopyMode;
+
+// ranges
+
 typedef struct GirOffset3D GirOffset3D;
 struct GirOffset3D {
     i32 x;
@@ -242,6 +312,8 @@ struct GirOffset3D {
 };
 
 #define GIR_REMAINING (~(u32)0)
+
+#define GIR_WHOLE_SIZE (~(u64)0)
 
 typedef struct GirSubresource GirSubresource;
 struct GirSubresource {
@@ -252,6 +324,8 @@ struct GirSubresource {
 };
 
 #define GIR_SUBRESOURCE_WHOLE ((GirSubresource){0, GIR_REMAINING, 0, GIR_REMAINING})
+
+// external handles
 
 typedef struct GirExternalBuffer GirExternalBuffer;
 struct GirExternalBuffer {
@@ -287,57 +361,13 @@ struct GirExternalAccelerationStructure {
     u64 handle;
 };
 
-typedef struct GirRecorder GirRecorder;
-
-typedef void (*GirCallbackFn)(void *user, GirRecorder *recorder);
-
-enum GirQueryType {
-    GIR_QUERY_TYPE_TIMESTAMP,
-    GIR_QUERY_TYPE_OCCLUSION,
-    GIR_QUERY_TYPE_PIPELINE_STATISTICS,
-    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE,
-    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE,
-    GIR_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE,
-};
-typedef enum GirQueryType GirQueryType;
-
 typedef struct GirExternalQueryPool GirExternalQueryPool;
 struct GirExternalQueryPool {
     u64 handle;
     u64 driver_data;
 };
 
-typedef struct GirQueryPool GirQueryPool;
-struct GirQueryPool {
-    GirExternalQueryPool external;
-    GirQueryType type;
-    u32 count;
-};
-
-enum GirAccelerationStructureAddressKind {
-    GIR_ACCELERATION_STRUCTURE_ADDRESS_VERTICES,
-    GIR_ACCELERATION_STRUCTURE_ADDRESS_SCRATCH,
-    GIR_ACCELERATION_STRUCTURE_ADDRESS_INDICES,
-    GIR_ACCELERATION_STRUCTURE_ADDRESS_TRANSFORM,
-    GIR_ACCELERATION_STRUCTURE_ADDRESS_AABBS,
-    GIR_ACCELERATION_STRUCTURE_ADDRESS_INSTANCES,
-};
-typedef enum GirAccelerationStructureAddressKind GirAccelerationStructureAddressKind;
-
-typedef struct GirAccelerationStructureAddress GirAccelerationStructureAddress;
-struct GirAccelerationStructureAddress {
-    u32 build_index;
-    u32 geometry_index;
-    GirAccelerationStructureAddressKind kind;
-    GirValueId buffer;
-    u64 offset;
-};
-
-enum GirAccelerationStructureCopyMode {
-    GIR_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
-    GIR_ACCELERATION_STRUCTURE_COPY_MODE_CLONE,
-};
-typedef enum GirAccelerationStructureCopyMode GirAccelerationStructureCopyMode;
+// resource infos
 
 typedef struct GirBufferInfo GirBufferInfo;
 struct GirBufferInfo {
@@ -366,6 +396,8 @@ struct GirImageInfo {
     const char *name;
 };
 
+// resources
+
 typedef struct GirBuffer GirBuffer;
 struct GirBuffer {
     GirExternalBuffer external;
@@ -393,16 +425,23 @@ struct GirImage {
     GIR_BOOL is_concurrent;
 };
 
-typedef union GirClearValue GirClearValue;
-union GirClearValue {
-    f32 color_f32[4];
-    u32 color_u32[4];
-    i32 color_i32[4];
-    struct {
-        f32 depth;
-        u32 stencil;
-    } depth_stencil;
+typedef struct GirImageView GirImageView;
+struct GirImageView {
+    GirImage image;
+    // absolute within the image, not relative to the image's own base level and layer
+    GirSubresource range;
+    GirFormat format;
+    GirImageViewType view_type;
 };
+
+typedef struct GirQueryPool GirQueryPool;
+struct GirQueryPool {
+    GirExternalQueryPool external;
+    GirQueryType type;
+    u32 count;
+};
+
+// copies and clears
 
 typedef struct GirBufferCopy GirBufferCopy;
 struct GirBufferCopy {
@@ -436,14 +475,26 @@ struct GirImageCopy {
     GirExtent3D extent;
 };
 
-// a position on one of the driver's queues, reached once the queue's work up to it is done
-// points on one queue are ordered by value, points on different queues are not
-typedef struct GirSyncPoint GirSyncPoint;
-struct GirSyncPoint {
-    // the driver's index, several domains may share a queue
-    u32 queue;
-    // 0 names nothing and is always reached
-    u64 value;
+typedef union GirClearValue GirClearValue;
+union GirClearValue {
+    f32 color_f32[4];
+    u32 color_u32[4];
+    i32 color_i32[4];
+    struct {
+        f32 depth;
+        u32 stencil;
+    } depth_stencil;
+};
+
+// acceleration structures
+
+typedef struct GirAccelerationStructureAddress GirAccelerationStructureAddress;
+struct GirAccelerationStructureAddress {
+    u32 build_index;
+    u32 geometry_index;
+    GirAccelerationStructureAddressKind kind;
+    GirValueId buffer;
+    u64 offset;
 };
 
 GIR_EXTERN_C_END

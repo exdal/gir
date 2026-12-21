@@ -12,3 +12,4 @@ compile_commands.json
 # Editors
 .vscode/
 .idea/
+.cache

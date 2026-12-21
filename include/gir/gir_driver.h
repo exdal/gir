@@ -9,26 +9,6 @@
 
 GIR_EXTERN_C_BEGIN
 
-typedef struct GirModule GirModule;
-typedef struct GirProgram GirProgram;
-
-enum GirResult {
-    GIR_SUCCESS,
-    GIR_ERROR_OUT_OF_MEMORY,
-    GIR_ERROR_DEVICE_LOST,
-    GIR_ERROR_INVALID_PROGRAM,
-    GIR_ERROR_UNSUPPORTED,
-    GIR_ERROR_DRIVER,
-    GIR_ERROR_INVALID_PIPELINE,
-    GIR_ERROR_OUT_OF_DATE,
-    GIR_SUBOPTIMAL,
-    // the sync point was not reached within the timeout
-    GIR_TIMEOUT,
-};
-typedef enum GirResult GirResult;
-
-#define GIR_WAIT_FOREVER UINT64_MAX
-
 enum GirExecutionModel {
     GIR_EXECUTION_MODEL_NONE = 0,
     // how passes render, a driver has exactly one
@@ -43,16 +23,6 @@ typedef enum GirExecutionModel GirExecutionModel;
 typedef struct GirDriverFrame GirDriverFrame;
 // frames in flight, a frame waits for the one that last used its slot
 typedef struct GirDriverRing GirDriverRing;
-typedef u64 GirCommandList;
-
-typedef struct GirImageView GirImageView;
-struct GirImageView {
-    GirImage image;
-    // absolute within the image, not relative to the image's own base level and layer
-    GirSubresource range;
-    GirFormat format;
-    GirImageViewType view_type;
-};
 
 enum GirBarrierTarget {
     GIR_BARRIER_TARGET_MEMORY,

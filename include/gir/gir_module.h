@@ -8,11 +8,6 @@
 
 GIR_EXTERN_C_BEGIN
 
-typedef struct GirModule GirModule;
-typedef struct GirProgram GirProgram;
-
-#define GIR_WHOLE_SIZE (~(u64)0)
-
 #define GIR_DRAW_INDIRECT_STRIDE            16
 #define GIR_DRAW_INDEXED_INDIRECT_STRIDE    20
 #define GIR_DRAW_MESH_TASKS_INDIRECT_STRIDE 12
