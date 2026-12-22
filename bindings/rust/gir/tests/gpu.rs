@@ -204,6 +204,87 @@ fn a_render_pass_draws_into_a_transient_image() {
 }
 
 #[test]
+fn a_pass_kept_from_a_chain_draws_until_the_module_is_used() {
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+
+    let vulkan = gpu.context();
+    let driver = vulkan.driver();
+    let persistent = Allocator::persistent(&driver);
+    let triangle = triangle_pipeline(&driver);
+    let vertex_buffer = triangles(&driver, true);
+    let readback = host_buffer(&driver, PIXEL_BYTES, BufferUsage::TRANSFER_DST, "readback");
+
+    let mut context = Context::new(&driver).unwrap();
+    let mut module = context.begin().unwrap();
+    let target = module.transient_image(&target_info());
+    let vertices = module.import_buffer(&vertex_buffer, Access::HOST_WRITE);
+    let pixels = module.import_buffer(&readback, Access::NONE);
+    module.clear(target, &ClearValue::color_f32(BLUE));
+    let pass = module
+        .begin_rendering(&[(target, Access::COLOR_RW), (vertices, Access::ATTRIBUTE_READ)])
+        .with_name("triangles")
+        .bind_graphics_pipeline(triangle)
+        .bind_vertex_buffer(0, vertices, 0)
+        .push_constants(0, &RED);
+    for first_vertex in [0, 3] {
+        pass.draw_range(3, 1, first_vertex, 0);
+    }
+
+    // a pass right after another, then a copy, each ends the one before
+    module.begin_rendering(&[(target, Access::COLOR_RW)]).with_name("empty");
+    module.copy_image_to_buffer(target, pixels);
+    module.export(pixels, Access::HOST_READ, Domain::HOST);
+    let submitted = module.submit().unwrap();
+    driver.wait(submitted.sync_point, WAIT_FOREVER).unwrap();
+
+    let bytes = read_bytes(&readback, PIXEL_BYTES);
+    assert_eq!(pixel(&bytes, SIZE / 4, SIZE / 2), [255, 0, 0, 255]);
+    assert_eq!(pixel(&bytes, SIZE * 3 / 4, SIZE / 2), [255, 0, 0, 255]);
+    assert_eq!(pixel(&bytes, SIZE / 2, SIZE / 2), [0, 0, 255, 255]);
+    assert_eq!(context.stats().record_errors, 0);
+
+    drop(context);
+    persistent.free_buffer(vertex_buffer);
+    persistent.free_buffer(readback);
+    // SAFETY: the frame is waited on, and nothing uses the pipeline after
+    unsafe { driver.destroy_pipeline(triangle) };
+    drop((driver, vulkan));
+    gpu.assert_clean();
+}
+
+#[test]
+fn a_submit_ends_the_last_pass() {
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+
+    let vulkan = gpu.context();
+    let driver = vulkan.driver();
+    let persistent = Allocator::persistent(&driver);
+    let buffer = host_buffer(&driver, 256, BufferUsage::STORAGE, "values");
+
+    let mut calls = 0;
+    let mut context = Context::new(&driver).unwrap();
+    let mut module = context.begin().unwrap();
+    let values = module.import_buffer(&buffer, Access::NONE);
+    module
+        .begin_compute(&[(values, Access::COMPUTE_RW)])
+        .record(|_| calls += 1);
+    let submitted = module.submit().unwrap();
+    driver.wait(submitted.sync_point, WAIT_FOREVER).unwrap();
+
+    assert_eq!(calls, 1);
+    assert_eq!(context.stats().record_errors, 0);
+
+    drop(context);
+    persistent.free_buffer(buffer);
+    drop((driver, vulkan));
+    gpu.assert_clean();
+}
+
+#[test]
 fn a_record_closure_borrows_a_local_and_draws_through_the_recorder() {
     let Some(gpu) = Gpu::new() else {
         return;

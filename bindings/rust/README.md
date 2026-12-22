@@ -25,9 +25,10 @@
   - `Context::begin(&mut self) -> Result<Module<'_>>` waits for the frame's ring slot.
   - `Module::submit(self) -> Result<Submitted>`, where `Submitted` holds the `SyncPoint` and whether the frame was suboptimal.
   - A `Module` dropped without `submit` records nothing, and the next `begin`, or the context's drop, aborts its frame.
-- **Passes are guards:**
-  - `module.begin_rendering(&[(id, Access::COLOR_RW)])` returns a `RenderPass` that carries the pass-only methods (binds, state, push constants, draws, `record`) and ends the pass on drop. A chain ending in `;` is one pass.
-  - `begin_compute` returns a `ComputePass` the same way.
+- **Passes borrow the module:**
+  - `module.begin_rendering(&[(id, Access::COLOR_RW)])` returns a `&mut RenderPass` that carries the pass-only methods (binds, state, push constants, draws, `record`). It points into the module, so a whole chain can be kept: `let pass = module.begin_rendering(..).with_name(..).bind_graphics_pipeline(..);`.
+  - The next call on the module ends the pass, `submit` included. The borrow checker keeps the pass from being used after that.
+  - `begin_compute` returns a `&mut ComputePass` the same way.
   - Calls that are only valid between passes live on `Module`.
 - **`record(closure)`:**
   - The closure is `FnMut(&mut Recorder) + 'c`, so it may borrow anything that outlives the module.

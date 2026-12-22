@@ -618,6 +618,51 @@ auto test_render_pass_draws_into_a_transient_image(const Gpu& gpu) -> void {
   persistent.free(readback);
 }
 
+auto test_a_pass_kept_from_a_chain_draws_until_it_ends(const Gpu& gpu) -> void {
+  gir::vulkan::VulkanContext vulkan = gpu.context();
+  const gir::Driver driver = vulkan.driver();
+  const gir::Allocator persistent = vulkan.allocator();
+  const gir::PipelineId triangle = triangle_pipeline(driver);
+  const gir::Buffer vertex_buffer = triangles(persistent, true);
+  const gir::Buffer readback = host_buffer(persistent, u64{SIZE} * SIZE * 4, gir::BufferUsage::TransferDst, "readback");
+
+  {
+    gir::Context context = expect(gir::Context::create(driver), "Context::create");
+    gir::Module module = expect(context.begin(), "begin");
+    const gir::ValueId target = module.transient_image(target_info());
+    const gir::ValueId vertices = module.import_buffer(vertex_buffer, gir::Access::HostWrite);
+    const gir::ValueId pixels = module.import_buffer(readback, gir::Access::None);
+    module.clear(target, gir::ClearValue::color(BLUE));
+    {
+      auto pass = module.begin_rendering({{target, gir::Access::ColorRW}, {vertices, gir::Access::AttributeRead}})
+                    .with_name("triangles")
+                    .bind_graphics_pipeline(triangle)
+                    .bind_vertex_buffer(0, vertices)
+                    .push_constants(RED);
+      static_assert(std::is_same_v<decltype(pass), gir::RenderPass>);
+      static_assert(std::is_same_v<decltype(pass.draw(3, 1)), gir::RenderPass&>);
+      for (const u32 first_vertex : {0u, 3u}) {
+        pass.draw_range(3, 1, first_vertex, 0);
+      }
+    }
+
+    module.copy_image_to_buffer(target, pixels);
+    module.export_to(pixels, gir::Access::HostRead, gir::DomainFlag::Host);
+    const gir::Submitted submitted = expect(module.submit(), "submit");
+    expect(driver.wait(submitted.sync_point), "wait");
+
+    const std::vector<u8> bytes = read_pixels(readback);
+    CHECK(pixel(bytes, SIZE / 4, SIZE / 2) == RED_PIXEL);
+    CHECK(pixel(bytes, SIZE * 3 / 4, SIZE / 2) == RED_PIXEL);
+    CHECK(pixel(bytes, SIZE / 2, SIZE / 2) == BLUE_PIXEL);
+    CHECK(context.stats().record_errors == 0);
+  }
+
+  driver.destroy_pipeline(triangle);
+  persistent.free(vertex_buffer);
+  persistent.free(readback);
+}
+
 auto test_record_lambda_draws_through_the_recorder(const Gpu& gpu) -> void {
   gir::vulkan::VulkanContext vulkan = gpu.context();
   const gir::Driver driver = vulkan.driver();
@@ -1273,6 +1318,7 @@ auto main(int argc, char** argv) -> int {
   const NamedTest tests[] = {
     {"compute_writes_an_imported_buffer", test_compute_writes_an_imported_buffer},
     {"render_pass_draws_into_a_transient_image", test_render_pass_draws_into_a_transient_image},
+    {"record_lambda_draws_through_the_recorder", test_a_pass_kept_from_a_chain_draws_until_it_ends},
     {"record_lambda_draws_through_the_recorder", test_record_lambda_draws_through_the_recorder},
     {"exception_in_record_surfaces_from_submit", test_exception_in_record_surfaces_from_submit},
     {"frames_of_one_shape_reuse_their_plan", test_frames_of_one_shape_reuse_their_plan},

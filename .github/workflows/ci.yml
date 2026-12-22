@@ -28,13 +28,15 @@ jobs:
         # id is the CMAKE_C_COMPILER_ID and CMAKE_CXX_COMPILER_ID the job must end up with, so a
         # compiler found on PATH instead of the one named fails the job
         config:
+          # gcc 13, the noble default, has no explicit object parameters, which the C++ passes chain with
           - name: linux gcc
             os: ubuntu-24.04
-            cc: gcc
-            cxx: g++
+            cc: gcc-14
+            cxx: g++-14
             id: GNU
             generator: Ninja
             vulkan: true
+            packages: g++-14
           # clang 18, the noble default, cannot use libstdc++'s <expected>
           - name: linux clang
             os: ubuntu-24.04

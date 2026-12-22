@@ -18,6 +18,7 @@
 namespace gir {
 class Module;
 class Program;
+class PassCommands;
 class RenderPass;
 class ComputePass;
 
@@ -418,7 +419,6 @@ public:
 private:
   friend class Context;
   friend class Program;
-  template <typename>
   friend class PassCommands;
   friend class RenderPass;
   friend class ComputePass;
@@ -465,7 +465,8 @@ private:
 };
 
 // the builders render and compute passes share
-template <typename Derived>
+// each hands the pass on the way it came, so a chain off begin_rendering moves into a variable, and one
+// off a variable leaves it there
 class PassCommands {
 public:
   PassCommands(const PassCommands&) = delete;
@@ -473,115 +474,127 @@ public:
   auto operator=(PassCommands&&) -> PassCommands& = delete;
 
   // names the pass, for debug labels
-  auto with_name(std::string_view name) -> Derived& {
+  template <typename Self>
+  auto with_name(this Self&& self, std::string_view name) -> Self&& {
     const detail::CString text(name);
-    gir_with_name(raw(), text.c_str());
+    gir_with_name(self.raw(), text.c_str());
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
   // gir copies the bytes
-  auto push_constant_bytes(u32 offset, std::span<const u8> data) -> Derived& {
-    gir_push_constant_bytes(raw(), offset, data.size(), data.data());
+  template <typename Self>
+  auto push_constant_bytes(this Self&& self, u32 offset, std::span<const u8> data) -> Self&& {
+    gir_push_constant_bytes(self.raw(), offset, data.size(), data.data());
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
   // the bytes of value, padding included, at offset 0
-  template <typename T>
+  template <typename T, typename Self>
     requires std::is_trivially_copyable_v<T>
-  auto push_constants(const T& value) -> Derived& {
-    return push_constant_bytes(0, bytes_of(value));
+  auto push_constants(this Self&& self, const T& value) -> Self&& {
+    return std::forward<Self>(self).push_constant_bytes(0, bytes_of(value));
   }
 
-  template <typename T>
+  template <typename T, typename Self>
     requires std::is_trivially_copyable_v<T>
-  auto push_constants_at(u32 offset, const T& value) -> Derived& {
-    return push_constant_bytes(offset, bytes_of(value));
+  auto push_constants_at(this Self&& self, u32 offset, const T& value) -> Self&& {
+    return std::forward<Self>(self).push_constant_bytes(offset, bytes_of(value));
   }
 
   // the device address of buffer
-  auto push_constant_address(u32 offset, ValueId buffer) -> Derived& {
-    gir_push_constant_address(raw(), offset, std::to_underlying(buffer));
+  template <typename Self>
+  auto push_constant_address(this Self&& self, u32 offset, ValueId buffer) -> Self&& {
+    gir_push_constant_address(self.raw(), offset, std::to_underlying(buffer));
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  auto specialize(u32 id, SpecValue value) -> Derived& {
+  template <typename Self>
+  auto specialize(this Self&& self, u32 id, SpecValue value) -> Self&& {
     const auto raw_value = std::bit_cast<GirSpecValue>(value);
-    gir_specialize(raw(), id, &raw_value);
+    gir_specialize(self.raw(), id, &raw_value);
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  template <typename T>
-  auto specialize_constant(u32 id, T value) -> Derived& {
-    return specialize(id, SpecValue::from(value));
+  template <typename T, typename Self>
+  auto specialize_constant(this Self&& self, u32 id, T value) -> Self&& {
+    return std::forward<Self>(self).specialize(id, SpecValue::from(value));
   }
 
-  auto bind_image(u32 set, u32 binding, ValueId image) -> Derived& {
-    gir_bind_image(raw(), set, binding, std::to_underlying(image));
+  template <typename Self>
+  auto bind_image(this Self&& self, u32 set, u32 binding, ValueId image) -> Self&& {
+    gir_bind_image(self.raw(), set, binding, std::to_underlying(image));
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  auto bind_image(u32 set, u32 binding, ValueId image, Format view_format) -> Derived& {
-    gir_bind_image_format(raw(), set, binding, std::to_underlying(image), static_cast<GirFormat>(view_format));
+  template <typename Self>
+  auto bind_image(this Self&& self, u32 set, u32 binding, ValueId image, Format view_format) -> Self&& {
+    gir_bind_image_format(self.raw(), set, binding, std::to_underlying(image), static_cast<GirFormat>(view_format));
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  auto bind_texture(u32 set, u32 binding, ValueId image, Sampler sampler) -> Derived& {
+  template <typename Self>
+  auto bind_texture(this Self&& self, u32 set, u32 binding, ValueId image, Sampler sampler) -> Self&& {
     const auto raw_sampler = std::bit_cast<GirExternalSampler>(sampler);
-    gir_bind_texture(raw(), set, binding, std::to_underlying(image), &raw_sampler);
+    gir_bind_texture(self.raw(), set, binding, std::to_underlying(image), &raw_sampler);
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  auto bind_sampler(u32 set, u32 binding, Sampler sampler) -> Derived& {
+  template <typename Self>
+  auto bind_sampler(this Self&& self, u32 set, u32 binding, Sampler sampler) -> Self&& {
     const auto raw_sampler = std::bit_cast<GirExternalSampler>(sampler);
-    gir_bind_sampler(raw(), set, binding, &raw_sampler);
+    gir_bind_sampler(self.raw(), set, binding, &raw_sampler);
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  auto bind_buffer(u32 set, u32 binding, ValueId buffer) -> Derived& {
-    gir_bind_buffer(raw(), set, binding, std::to_underlying(buffer));
+  template <typename Self>
+  auto bind_buffer(this Self&& self, u32 set, u32 binding, ValueId buffer) -> Self&& {
+    gir_bind_buffer(self.raw(), set, binding, std::to_underlying(buffer));
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  auto bind_buffer_range(u32 set, u32 binding, ValueId buffer, u64 offset, u64 range) -> Derived& {
-    gir_bind_buffer_range(raw(), set, binding, std::to_underlying(buffer), offset, range);
+  template <typename Self>
+  auto bind_buffer_range(this Self&& self, u32 set, u32 binding, ValueId buffer, u64 offset, u64 range) -> Self&& {
+    gir_bind_buffer_range(self.raw(), set, binding, std::to_underlying(buffer), offset, range);
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
-  auto bind_texel_buffer(u32 set, u32 binding, ValueId buffer, BufferView view) -> Derived& {
+  template <typename Self>
+  auto bind_texel_buffer(this Self&& self, u32 set, u32 binding, ValueId buffer, BufferView view) -> Self&& {
     const auto raw_view = std::bit_cast<GirExternalBufferView>(view);
-    gir_bind_texel_buffer(raw(), set, binding, std::to_underlying(buffer), &raw_view);
+    gir_bind_texel_buffer(self.raw(), set, binding, std::to_underlying(buffer), &raw_view);
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
+  template <typename Self>
   auto bind_acceleration_structure(
-    u32 set, u32 binding, ValueId backing_buffer, AccelerationStructure acceleration_structure
-  ) -> Derived& {
+    this Self&& self, u32 set, u32 binding, ValueId backing_buffer, AccelerationStructure acceleration_structure
+  ) -> Self&& {
     const auto raw_structure = std::bit_cast<GirExternalAccelerationStructure>(acceleration_structure);
-    gir_bind_acceleration_structure(raw(), set, binding, std::to_underlying(backing_buffer), &raw_structure);
+    gir_bind_acceleration_structure(self.raw(), set, binding, std::to_underlying(backing_buffer), &raw_structure);
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
   // gir calls function with a Recorder while it records the frame's commands, with the pass's
   // pipeline and state bound
   // it runs inside submit or execute, so whatever it references must live until then
-  template <typename F>
+  template <typename F, typename Self>
     requires std::invocable<std::decay_t<F>&, Recorder&>
-  auto record(F&& function) -> Derived& {
-    module_->push_callback(std::forward<F>(function));
+  auto record(this Self&& self, F&& function) -> Self&& {
+    self.module_->push_callback(std::forward<F>(function));
 
-    return derived();
+    return std::forward<Self>(self);
   }
 
   // the module the pass records into
@@ -592,8 +605,6 @@ protected:
   PassCommands(PassCommands&& other) noexcept : module_(std::exchange(other.module_, nullptr)) {}
   ~PassCommands() = default;
 
-  auto derived() -> Derived& { return static_cast<Derived&>(*this); }
-
   auto raw() const -> GirModule* { return module_->raw(); }
 
   // the module's own module, null once the module submitted or moved
@@ -603,7 +614,7 @@ protected:
 };
 
 // an open render pass, which ends when the guard does, so a chain ending in ; is one pass
-class RenderPass : public PassCommands<RenderPass> {
+class RenderPass : public PassCommands {
 public:
   RenderPass(RenderPass&& other) noexcept = default;
   ~RenderPass() { end(); }
@@ -617,170 +628,201 @@ public:
     module_ = nullptr;
   }
 
-  auto bind_graphics_pipeline(PipelineId pipeline) -> RenderPass& {
-    gir_bind_graphics_pipeline(raw(), std::to_underlying(pipeline));
+  template <typename Self>
+  auto bind_graphics_pipeline(this Self&& self, PipelineId pipeline) -> Self&& {
+    gir_bind_graphics_pipeline(self.raw(), std::to_underlying(pipeline));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto bind_vertex_buffer(u32 binding, ValueId buffer, u64 offset = 0) -> RenderPass& {
-    gir_bind_vertex_buffer(raw(), binding, std::to_underlying(buffer), offset);
+  template <typename Self>
+  auto bind_vertex_buffer(this Self&& self, u32 binding, ValueId buffer, u64 offset = 0) -> Self&& {
+    gir_bind_vertex_buffer(self.raw(), binding, std::to_underlying(buffer), offset);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
   // one offset per buffer
-  auto bind_vertex_buffers(u32 first_binding, std::span<const ValueId> buffers, std::span<const u64> offsets)
-    -> RenderPass& {
+  template <typename Self>
+  auto bind_vertex_buffers(
+    this Self&& self, u32 first_binding, std::span<const ValueId> buffers, std::span<const u64> offsets
+  ) -> Self&& {
     GIR_ASSERT(buffers.size() == offsets.size());
     const detail::SmallArray<GirValueId> ids(buffers);
-    gir_bind_vertex_buffers(raw(), first_binding, ids.size(), ids.data(), offsets.data());
+    gir_bind_vertex_buffers(self.raw(), first_binding, ids.size(), ids.data(), offsets.data());
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto bind_index_buffer(ValueId buffer, IndexType index_type, u64 offset = 0) -> RenderPass& {
-    gir_bind_index_buffer(raw(), std::to_underlying(buffer), static_cast<GirIndexType>(index_type), offset);
+  template <typename Self>
+  auto bind_index_buffer(this Self&& self, ValueId buffer, IndexType index_type, u64 offset = 0) -> Self&& {
+    gir_bind_index_buffer(self.raw(), std::to_underlying(buffer), static_cast<GirIndexType>(index_type), offset);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_primitive_topology(PrimitiveTopology topology) -> RenderPass& {
-    gir_set_primitive_topology(raw(), static_cast<GirPrimitiveTopology>(topology));
+  template <typename Self>
+  auto set_primitive_topology(this Self&& self, PrimitiveTopology topology) -> Self&& {
+    gir_set_primitive_topology(self.raw(), static_cast<GirPrimitiveTopology>(topology));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_patch_control_points(u32 count) -> RenderPass& {
-    gir_set_patch_control_points(raw(), count);
+  template <typename Self>
+  auto set_patch_control_points(this Self&& self, u32 count) -> Self&& {
+    gir_set_patch_control_points(self.raw(), count);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_depth(const DepthState& depth) -> RenderPass& {
+  template <typename Self>
+  auto set_depth(this Self&& self, const DepthState& depth) -> Self&& {
     const auto raw_depth = std::bit_cast<GirDepthState>(depth);
-    gir_set_depth(raw(), &raw_depth);
+    gir_set_depth(self.raw(), &raw_depth);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_stencil(const StencilState& stencil) -> RenderPass& {
+  template <typename Self>
+  auto set_stencil(this Self&& self, const StencilState& stencil) -> Self&& {
     const auto raw_stencil = std::bit_cast<GirStencilState>(stencil);
-    gir_set_stencil(raw(), &raw_stencil);
+    gir_set_stencil(self.raw(), &raw_stencil);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_rasterization(const RasterizationState& rasterization) -> RenderPass& {
+  template <typename Self>
+  auto set_rasterization(this Self&& self, const RasterizationState& rasterization) -> Self&& {
     const auto raw_rasterization = std::bit_cast<GirRasterizationState>(rasterization);
-    gir_set_rasterization(raw(), &raw_rasterization);
+    gir_set_rasterization(self.raw(), &raw_rasterization);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_dynamic_state(DynamicState dynamic) -> RenderPass& {
-    gir_set_dynamic_state(raw(), static_cast<GirDynamicState>(std::to_underlying(dynamic)));
+  template <typename Self>
+  auto set_dynamic_state(this Self&& self, DynamicState dynamic) -> Self&& {
+    gir_set_dynamic_state(self.raw(), static_cast<GirDynamicState>(std::to_underlying(dynamic)));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_viewport(u32 index, const Viewport& viewport) -> RenderPass& {
+  template <typename Self>
+  auto set_viewport(this Self&& self, u32 index, const Viewport& viewport) -> Self&& {
     const auto raw_viewport = std::bit_cast<GirViewport>(viewport);
-    gir_set_viewport(raw(), index, &raw_viewport);
+    gir_set_viewport(self.raw(), index, &raw_viewport);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
   // a viewport over rect and depth 0 to 1
-  auto set_viewport(u32 index, const Rect2DSpec& rect) -> RenderPass& {
+  template <typename Self>
+  auto set_viewport(this Self&& self, u32 index, const Rect2DSpec& rect) -> Self&& {
     const auto raw_rect = std::bit_cast<GirRect2DSpec>(rect);
-    gir_set_viewport_rect(raw(), index, &raw_rect);
+    gir_set_viewport_rect(self.raw(), index, &raw_rect);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_scissor(u32 index, const Rect2DSpec& rect) -> RenderPass& {
+  template <typename Self>
+  auto set_scissor(this Self&& self, u32 index, const Rect2DSpec& rect) -> Self&& {
     const auto raw_rect = std::bit_cast<GirRect2DSpec>(rect);
-    gir_set_scissor(raw(), index, &raw_rect);
+    gir_set_scissor(self.raw(), index, &raw_rect);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_color_blend(u32 index, const ColorBlendState& blend) -> RenderPass& {
+  template <typename Self>
+  auto set_color_blend(this Self&& self, u32 index, const ColorBlendState& blend) -> Self&& {
     const auto raw_blend = std::bit_cast<GirColorBlendState>(blend);
-    gir_set_color_blend(raw(), index, &raw_blend);
+    gir_set_color_blend(self.raw(), index, &raw_blend);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto set_color_blend(u32 index, BlendPreset preset) -> RenderPass& {
-    gir_set_color_blend_preset(raw(), index, static_cast<GirBlendPreset>(preset));
+  template <typename Self>
+  auto set_color_blend(this Self&& self, u32 index, BlendPreset preset) -> Self&& {
+    gir_set_color_blend_preset(self.raw(), index, static_cast<GirBlendPreset>(preset));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
   // the blend of every color attachment
-  auto broadcast_color_blend(const ColorBlendState& blend) -> RenderPass& {
+  template <typename Self>
+  auto broadcast_color_blend(this Self&& self, const ColorBlendState& blend) -> Self&& {
     const auto raw_blend = std::bit_cast<GirColorBlendState>(blend);
-    gir_broadcast_color_blend(raw(), &raw_blend);
+    gir_broadcast_color_blend(self.raw(), &raw_blend);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto broadcast_color_blend(BlendPreset preset) -> RenderPass& {
-    gir_broadcast_color_blend_preset(raw(), static_cast<GirBlendPreset>(preset));
+  template <typename Self>
+  auto broadcast_color_blend(this Self&& self, BlendPreset preset) -> Self&& {
+    gir_broadcast_color_blend_preset(self.raw(), static_cast<GirBlendPreset>(preset));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto draw(u32 vertex_count, u32 instance_count) -> RenderPass& {
-    gir_draw(raw(), vertex_count, instance_count);
+  template <typename Self>
+  auto draw(this Self&& self, u32 vertex_count, u32 instance_count) -> Self&& {
+    gir_draw(self.raw(), vertex_count, instance_count);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto draw_range(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance) -> RenderPass& {
-    gir_draw_range(raw(), vertex_count, instance_count, first_vertex, first_instance);
+  template <typename Self>
+  auto draw_range(this Self&& self, u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance)
+    -> Self&& {
+    gir_draw_range(self.raw(), vertex_count, instance_count, first_vertex, first_instance);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto draw_indexed(u32 index_count, u32 instance_count) -> RenderPass& {
-    gir_draw_indexed(raw(), index_count, instance_count);
+  template <typename Self>
+  auto draw_indexed(this Self&& self, u32 index_count, u32 instance_count) -> Self&& {
+    gir_draw_indexed(self.raw(), index_count, instance_count);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto draw_indexed_range(u32 index_count, u32 instance_count, u32 first_index, i32 vertex_offset, u32 first_instance)
-    -> RenderPass& {
-    gir_draw_indexed_range(raw(), index_count, instance_count, first_index, vertex_offset, first_instance);
+  template <typename Self>
+  auto draw_indexed_range(
+    this Self&& self, u32 index_count, u32 instance_count, u32 first_index, i32 vertex_offset, u32 first_instance
+  ) -> Self&& {
+    gir_draw_indexed_range(self.raw(), index_count, instance_count, first_index, vertex_offset, first_instance);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto draw_indirect(ValueId buffer, u32 draw_count, u64 offset = 0, u32 stride = DRAW_INDIRECT_STRIDE) -> RenderPass& {
-    gir_draw_indirect(raw(), std::to_underlying(buffer), draw_count, offset, stride);
+  template <typename Self>
+  auto draw_indirect(
+    this Self&& self, ValueId buffer, u32 draw_count, u64 offset = 0, u32 stride = DRAW_INDIRECT_STRIDE
+  ) -> Self&& {
+    gir_draw_indirect(self.raw(), std::to_underlying(buffer), draw_count, offset, stride);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto draw_indexed_indirect(ValueId buffer, u32 draw_count, u64 offset = 0, u32 stride = DRAW_INDEXED_INDIRECT_STRIDE)
-    -> RenderPass& {
-    gir_draw_indexed_indirect(raw(), std::to_underlying(buffer), draw_count, offset, stride);
+  template <typename Self>
+  auto draw_indexed_indirect(
+    this Self&& self, ValueId buffer, u32 draw_count, u64 offset = 0, u32 stride = DRAW_INDEXED_INDIRECT_STRIDE
+  ) -> Self&& {
+    gir_draw_indexed_indirect(self.raw(), std::to_underlying(buffer), draw_count, offset, stride);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
+  template <typename Self>
   auto draw_indirect_count(
+    this Self&& self,
     ValueId buffer,
     u64 offset,
     ValueId count_buffer,
     u64 count_offset,
     u32 max_draw_count,
     u32 stride = DRAW_INDIRECT_STRIDE
-  ) -> RenderPass& {
+  ) -> Self&& {
     gir_draw_indirect_count(
-      raw(),
+      self.raw(),
       std::to_underlying(buffer),
       offset,
       std::to_underlying(count_buffer),
@@ -789,19 +831,21 @@ public:
       stride
     );
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
+  template <typename Self>
   auto draw_indexed_indirect_count(
+    this Self&& self,
     ValueId buffer,
     u64 offset,
     ValueId count_buffer,
     u64 count_offset,
     u32 max_draw_count,
     u32 stride = DRAW_INDEXED_INDIRECT_STRIDE
-  ) -> RenderPass& {
+  ) -> Self&& {
     gir_draw_indexed_indirect_count(
-      raw(),
+      self.raw(),
       std::to_underlying(buffer),
       offset,
       std::to_underlying(count_buffer),
@@ -810,33 +854,37 @@ public:
       stride
     );
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto draw_mesh_tasks(u32 x, u32 y, u32 z) -> RenderPass& {
-    gir_draw_mesh_tasks(raw(), x, y, z);
+  template <typename Self>
+  auto draw_mesh_tasks(this Self&& self, u32 x, u32 y, u32 z) -> Self&& {
+    gir_draw_mesh_tasks(self.raw(), x, y, z);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
+  template <typename Self>
   auto draw_mesh_tasks_indirect(
-    ValueId buffer, u32 draw_count, u64 offset = 0, u32 stride = DRAW_MESH_TASKS_INDIRECT_STRIDE
-  ) -> RenderPass& {
-    gir_draw_mesh_tasks_indirect(raw(), std::to_underlying(buffer), draw_count, offset, stride);
+    this Self&& self, ValueId buffer, u32 draw_count, u64 offset = 0, u32 stride = DRAW_MESH_TASKS_INDIRECT_STRIDE
+  ) -> Self&& {
+    gir_draw_mesh_tasks_indirect(self.raw(), std::to_underlying(buffer), draw_count, offset, stride);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
+  template <typename Self>
   auto draw_mesh_tasks_indirect_count(
+    this Self&& self,
     ValueId buffer,
     u64 offset,
     ValueId count_buffer,
     u64 count_offset,
     u32 max_draw_count,
     u32 stride = DRAW_MESH_TASKS_INDIRECT_STRIDE
-  ) -> RenderPass& {
+  ) -> Self&& {
     gir_draw_mesh_tasks_indirect_count(
-      raw(),
+      self.raw(),
       std::to_underlying(buffer),
       offset,
       std::to_underlying(count_buffer),
@@ -845,7 +893,7 @@ public:
       stride
     );
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
 private:
@@ -855,7 +903,7 @@ private:
 };
 
 // an open compute pass, which ends when the guard does
-class ComputePass : public PassCommands<ComputePass> {
+class ComputePass : public PassCommands {
 public:
   ComputePass(ComputePass&& other) noexcept = default;
   ~ComputePass() { end(); }
@@ -869,62 +917,73 @@ public:
     module_ = nullptr;
   }
 
-  auto bind_compute_pipeline(PipelineId pipeline) -> ComputePass& {
-    gir_bind_compute_pipeline(raw(), std::to_underlying(pipeline));
+  template <typename Self>
+  auto bind_compute_pipeline(this Self&& self, PipelineId pipeline) -> Self&& {
+    gir_bind_compute_pipeline(self.raw(), std::to_underlying(pipeline));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto bind_ray_tracing_pipeline(PipelineId pipeline) -> ComputePass& {
-    gir_bind_ray_tracing_pipeline(raw(), std::to_underlying(pipeline));
+  template <typename Self>
+  auto bind_ray_tracing_pipeline(this Self&& self, PipelineId pipeline) -> Self&& {
+    gir_bind_ray_tracing_pipeline(self.raw(), std::to_underlying(pipeline));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
   // runs the pass on domain's queue
-  auto with_domain(DomainFlag domain) -> ComputePass& {
-    gir_with_domain(raw(), detail::domain(domain));
+  template <typename Self>
+  auto with_domain(this Self&& self, DomainFlag domain) -> Self&& {
+    gir_with_domain(self.raw(), detail::domain(domain));
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto dispatch(u32 groups_x, u32 groups_y = 1, u32 groups_z = 1) -> ComputePass& {
-    gir_dispatch(raw(), groups_x, groups_y, groups_z);
+  template <typename Self>
+  auto dispatch(this Self&& self, u32 groups_x, u32 groups_y = 1, u32 groups_z = 1) -> Self&& {
+    gir_dispatch(self.raw(), groups_x, groups_y, groups_z);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
   // enough groups of the pipeline's local size to cover the invocations
-  auto dispatch_invocations(u32 x, u32 y = 1, u32 z = 1) -> ComputePass& {
-    gir_dispatch_invocations(raw(), x, y, z);
+  template <typename Self>
+  auto dispatch_invocations(this Self&& self, u32 x, u32 y = 1, u32 z = 1) -> Self&& {
+    gir_dispatch_invocations(self.raw(), x, y, z);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
   // one invocation per pixel of image, scaled per axis
-  auto dispatch_invocations_per_pixel(ValueId image, std::array<f32, 3> scale = {1.0f, 1.0f, 1.0f}) -> ComputePass& {
-    gir_dispatch_invocations_per_pixel(raw(), std::to_underlying(image), scale.data());
+  template <typename Self>
+  auto dispatch_invocations_per_pixel(this Self&& self, ValueId image, std::array<f32, 3> scale = {1.0f, 1.0f, 1.0f})
+    -> Self&& {
+    gir_dispatch_invocations_per_pixel(self.raw(), std::to_underlying(image), scale.data());
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
   // one invocation per element_size bytes of buffer, scaled
-  auto dispatch_invocations_per_element(ValueId buffer, u64 element_size, f32 scale = 1.0f) -> ComputePass& {
-    gir_dispatch_invocations_per_element(raw(), std::to_underlying(buffer), element_size, scale);
+  template <typename Self>
+  auto dispatch_invocations_per_element(this Self&& self, ValueId buffer, u64 element_size, f32 scale = 1.0f)
+    -> Self&& {
+    gir_dispatch_invocations_per_element(self.raw(), std::to_underlying(buffer), element_size, scale);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto dispatch_indirect(ValueId buffer, u64 offset = 0) -> ComputePass& {
-    gir_dispatch_indirect(raw(), std::to_underlying(buffer), offset);
+  template <typename Self>
+  auto dispatch_indirect(this Self&& self, ValueId buffer, u64 offset = 0) -> Self&& {
+    gir_dispatch_indirect(self.raw(), std::to_underlying(buffer), offset);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
-  auto trace_rays(u32 width, u32 height, u32 depth = 1) -> ComputePass& {
-    gir_trace_rays(raw(), width, height, depth);
+  template <typename Self>
+  auto trace_rays(this Self&& self, u32 width, u32 height, u32 depth = 1) -> Self&& {
+    gir_trace_rays(self.raw(), width, height, depth);
 
-    return *this;
+    return std::forward<Self>(self);
   }
 
 private:
