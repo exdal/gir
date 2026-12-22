@@ -43,6 +43,12 @@ GirValueId gir_subrange(
     GirModule *module, GirValueId image, u32 base_mip, u32 mip_count, u32 base_layer,
     u32 layer_count
 );
+// what the image was made with, all zero and an error for what is no image, still there after export
+// a view has its own format, levels and layers and the extent of its first level, and its view type
+// is GIR_IMAGE_VIEW_TYPE_AUTO unless it was given one
+// an import tells no flags and may leave its counts GIR_REMAINING, a swapchain image tells no usage
+// name and view_formats are the module's and live as long as its ids
+GirImageInfo gir_image_info(GirModule *module, GirValueId image);
 // fills mips [base_level + 1, base_level + level_count) by blitting each from the one above
 // fewer than 2 levels is a no-op, and levels past the image are an error
 void gir_generate_mips(GirModule *module, GirValueId image, u32 base_level, u32 level_count);

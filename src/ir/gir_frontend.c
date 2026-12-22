@@ -468,6 +468,63 @@ gir_subrange(
     return gir_view(module, image, &range, GIR_FORMAT_UNDEFINED, GIR_IMAGE_VIEW_TYPE_AUTO);
 }
 
+// how many of a view's levels or layers the image has, which an import may leave open
+static u32
+gir_count_from(u32 total, u32 base, u32 count) {
+    if (total == GIR_REMAINING) {
+        return count;
+    }
+
+    return GIR_MIN(count, total > base ? total - base : 0);
+}
+
+GirImageInfo
+gir_image_info(GirModule *module, GirValueId image) {
+    GirImageInfo info = {0};
+    if (!gir_frontend_handle(module, image)) {
+        return info;
+    }
+
+    // false for a buffer or a query pool
+    if (!gir_module_image_extent(module, image, &info.extent) ||
+        !gir_module_image_format(module, image, &info.format, &info.samples)) {
+        gir_frontend_error(module, "%%%u is no image, so it has no image info", image);
+
+        return (GirImageInfo){0};
+    }
+
+    const GirSubresource range = gir_module_resource_range(module, image);
+    const GirIR *resource = gir_module_resolve_resource(module, image);
+    if (resource->kind == GIR_IR_CONSTRUCT_IMAGE) {
+        const GirConstructImage *construct = &resource->construct_image;
+        info.usage = construct->usage;
+        info.image_type = construct->image_type;
+        info.view_type = construct->view_type;
+        info.flags = construct->flags;
+        info.mip_levels =
+            gir_count_from(construct->level_count, range.base_level, range.level_count);
+        info.array_layers =
+            gir_count_from(construct->layer_count, range.base_layer, range.layer_count);
+        info.location =
+            construct->is_imported ? GIR_MEMORY_LOCATION_UNKNOWN : GIR_MEMORY_LOCATION_GPU_ONLY;
+        info.view_formats_len = construct->view_formats_len;
+        info.view_formats = construct->view_formats;
+        info.is_concurrent = construct->is_concurrent;
+        info.name = construct->name;
+    } else {
+        info.view_type = GIR_IMAGE_VIEW_TYPE_2D;
+        info.mip_levels = 1;
+        info.array_layers = 1;
+    }
+
+    const GirIR *ir = gir_module_get(module, image);
+    if (ir->kind == GIR_IR_VIEW) {
+        info.view_type = ir->view.view_type;
+    }
+
+    return info;
+}
+
 void
 gir_generate_mips(GirModule *module, GirValueId image, u32 base_level, u32 level_count) {
     if (!gir_frontend_is_between_passes(module, "a mip generation")) {

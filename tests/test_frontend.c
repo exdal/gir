@@ -2059,8 +2059,128 @@ test_a_domain_moves_every_copy_kind(void) {
     }
 }
 
+// what an image was made with
+
+static void
+test_a_transient_image_tells_what_it_was_made_with(void) {
+    GirModule *module = gir_module_new();
+    const GirFormat view_formats[] = {GIR_FORMAT_RGBA8_UNORM, GIR_FORMAT_RGBA8_SRGB};
+    const GirImageInfo made = {
+        .extent = {64, 32, 0},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .usage = GIR_IMAGE_USAGE_COLOR_ATTACHMENT | GIR_IMAGE_USAGE_SAMPLED,
+        .flags = GIR_IMAGE_MUTABLE_FORMAT,
+        .mip_levels = 4,
+        .array_layers = 6,
+        .view_formats_len = 2,
+        .view_formats = view_formats,
+        .name = "target",
+    };
+    const GirValueId image = gir_transient_image(module, &made);
+    const GirImageInfo info = gir_image_info(module, image);
+    CHECK(info.extent.width == 64 && info.extent.height == 32 && info.extent.depth == 1);
+    CHECK(info.format == made.format && info.usage == made.usage && info.flags == made.flags);
+    CHECK(info.samples == GIR_SAMPLES_1);
+    CHECK(info.view_type == GIR_IMAGE_VIEW_TYPE_2D_ARRAY);
+    CHECK(info.mip_levels == 4 && info.array_layers == 6);
+    CHECK(info.view_formats_len == 2 && info.view_formats[1] == GIR_FORMAT_RGBA8_SRGB);
+    CHECK(info.name && strcmp(info.name, "target") == 0);
+
+    // it makes another image like it, and asking records nothing
+    const u32 instructions = (u32)module->instructions.len;
+    const GirImageInfo again = gir_image_info(module, image);
+    CHECK(module->instructions.len == instructions);
+    const GirImageInfo copy = gir_image_info(module, gir_transient_image(module, &again));
+    CHECK(copy.extent.width == 64 && copy.mip_levels == 4 && copy.usage == made.usage);
+    CHECK(module->errors == 0);
+    gir_module_free(module);
+}
+
+static void
+test_a_view_tells_its_own_part_of_the_image(void) {
+    GirModule *module = gir_module_new();
+    const GirImageInfo made = {
+        .extent = {64, 20, 1},
+        .format = GIR_FORMAT_RGBA8_UNORM,
+        .mip_levels = 5,
+        .array_layers = 6,
+    };
+    const GirValueId image = gir_transient_image(module, &made);
+
+    const GirImageInfo mip = gir_image_info(module, gir_mip(module, image, 3));
+    CHECK(mip.extent.width == 8 && mip.extent.height == 2 && mip.extent.depth == 1);
+    CHECK(mip.mip_levels == 1 && mip.array_layers == 6);
+    CHECK(mip.format == GIR_FORMAT_RGBA8_UNORM && mip.view_type == GIR_IMAGE_VIEW_TYPE_AUTO);
+
+    const GirValueId rest = gir_subrange(module, image, 2, GIR_REMAINING, 4, GIR_REMAINING);
+    const GirImageInfo tail = gir_image_info(module, rest);
+    CHECK(tail.extent.width == 16 && tail.mip_levels == 3 && tail.array_layers == 2);
+
+    const GirSubresource face = {.level_count = 1, .base_layer = 5, .layer_count = 1};
+    const GirValueId view =
+        gir_view(module, image, &face, GIR_FORMAT_RGBA8_SRGB, GIR_IMAGE_VIEW_TYPE_2D);
+    const GirImageInfo srgb = gir_image_info(module, view);
+    CHECK(srgb.format == GIR_FORMAT_RGBA8_SRGB && srgb.view_type == GIR_IMAGE_VIEW_TYPE_2D);
+    CHECK(srgb.mip_levels == 1 && srgb.array_layers == 1);
+
+    // the image moves on when it is written, what it was made with does not
+    gir_clear(module, image, &(GirClearValue){.color_u32 = {1, 2, 3, 4}});
+    CHECK(gir_image_info(module, image).mip_levels == 5);
+    CHECK(gir_image_info(module, view).format == GIR_FORMAT_RGBA8_SRGB);
+    CHECK(module->errors == 0);
+    gir_module_free(module);
+}
+
+static void
+test_imports_and_swapchain_images_tell_what_they_know(void) {
+    GirModule *module = gir_module_new();
+    const GirImage texture = {
+        .external = {.handle = 0x61},
+        .extent = {16, 8, 0},
+        .format = GIR_FORMAT_RGBA8_SRGB,
+        .usage = GIR_IMAGE_USAGE_SAMPLED,
+        .level_count = GIR_REMAINING,
+        .layer_count = 1,
+    };
+    const GirValueId imported = gir_import_image(module, &texture, GIR_ACCESS_FRAGMENT_SAMPLED);
+    const GirImageInfo open = gir_image_info(module, imported);
+    CHECK(open.extent.width == 16 && open.extent.height == 8 && open.extent.depth == 1);
+    CHECK(open.format == GIR_FORMAT_RGBA8_SRGB && open.usage == GIR_IMAGE_USAGE_SAMPLED);
+    CHECK(open.mip_levels == GIR_REMAINING && open.array_layers == 1);
+    CHECK(gir_image_info(module, gir_mip(module, imported, 1)).mip_levels == 1);
+
+    gir_export_to(module, imported, GIR_ACCESS_FRAGMENT_SAMPLED, GIR_DOMAIN_GRAPHICS);
+    CHECK(gir_image_info(module, imported).extent.width == 16);
+
+    const GirExternalSwapchain swapchain = {.handle = 0x71};
+    const GirExtent2D extent = {1280, 720};
+    const GirValueId backbuffer =
+        gir_acquire_next_image(module, &swapchain, GIR_FORMAT_BGRA8_SRGB, GIR_SAMPLES_1, &extent);
+    const GirImageInfo presented = gir_image_info(module, backbuffer);
+    CHECK(presented.extent.width == 1280 && presented.extent.height == 720);
+    CHECK(presented.extent.depth == 1 && presented.format == GIR_FORMAT_BGRA8_SRGB);
+    CHECK(presented.mip_levels == 1 && presented.array_layers == 1);
+    CHECK(module->errors == 0);
+    gir_module_free(module);
+}
+
+static void
+test_what_is_no_image_has_no_image_info(void) {
+    GirModule *module = gir_module_new();
+    const GirValueId buffer = import_buffer(module, 0x51, GIR_ACCESS_NONE);
+    CHECK(gir_image_info(module, buffer).extent.width == 0);
+    CHECK(module->errors == 1);
+    CHECK(gir_image_info(module, GIR_INVALID_VALUE).extent.width == 0);
+    CHECK(module->errors == 2);
+    gir_module_free(module);
+}
+
 int
 main(void) {
+    test_a_transient_image_tells_what_it_was_made_with();
+    test_a_view_tells_its_own_part_of_the_image();
+    test_imports_and_swapchain_images_tell_what_they_know();
+    test_what_is_no_image_has_no_image_info();
     test_a_domain_after_a_copy_or_fill_moves_it();
     test_a_dropped_call_leaves_the_copy_before_it();
     test_a_skipped_copy_leaves_the_copy_before_it();

@@ -171,6 +171,13 @@ public:
     );
   }
 
+  // what the image was made with, all zero for what is no image, a view tells its own format, levels
+  // and layers and the extent of its first level
+  // its name and view_formats are the module's, so they go with the frame's ids
+  auto image_info(ValueId image) const -> ImageInfo {
+    return detail::image_info(gir_image_info(raw(), std::to_underlying(image)));
+  }
+
   // fills mips [base_level + 1, base_level + level_count) by blitting each from the one above
   auto generate_mips(ValueId image, u32 base_level, u32 level_count) -> Module& {
     gir_generate_mips(raw(), std::to_underlying(image), base_level, level_count);

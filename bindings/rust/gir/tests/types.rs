@@ -1,6 +1,8 @@
 //! The binding's plain types, which need no GPU.
 
-use gir::{Access, ClearValue, Format, Rect2D, Rect2DSpec, SpecValue};
+use gir::{
+    Access, ClearValue, Extent3D, Format, ImageFlags, ImageInfo, ImageUsage, Module, Rect2D, Rect2DSpec, SpecValue,
+};
 
 #[test]
 fn enums_print_their_names() {
@@ -52,4 +54,43 @@ fn buffers_slice_within_their_range() {
     // a wrapped buffer has no mapping, and its slices neither
     assert_eq!(inner.mapped_ptr(), None);
     assert!(std::panic::catch_unwind(|| buffer.slice(200, 100)).is_err());
+}
+
+#[test]
+fn an_image_tells_what_it_was_made_with() {
+    let view_formats = [Format::RGBA8_UNORM, Format::RGBA8_SRGB];
+    let mut module = Module::new();
+    let image = module.transient_image(&ImageInfo {
+        extent: Extent3D::new(64, 32, 1),
+        format: Format::RGBA8_UNORM,
+        usage: ImageUsage::SAMPLED | ImageUsage::STORAGE,
+        flags: ImageFlags::MUTABLE_FORMAT,
+        mip_levels: 4,
+        view_formats: &view_formats,
+        name: Some("target"),
+        ..Default::default()
+    });
+    let info = module.image_info(image);
+    assert_eq!(info.extent, Extent3D::new(64, 32, 1));
+    assert_eq!(info.format, Format::RGBA8_UNORM);
+    assert_eq!(info.usage, ImageUsage::SAMPLED | ImageUsage::STORAGE);
+    assert_eq!(info.flags, ImageFlags::MUTABLE_FORMAT);
+    assert_eq!((info.mip_levels, info.array_layers), (4, 1));
+    assert_eq!(info.view_formats, view_formats);
+    assert_eq!(info.name, Some("target"));
+
+    let mip = module.mip(image, 2);
+    let info = module.image_info(mip);
+    assert_eq!(info.extent, Extent3D::new(16, 8, 1));
+    assert_eq!(info.mip_levels, 1);
+
+    // an image made without them has neither
+    let plain = module.transient_image(&ImageInfo {
+        extent: Extent3D::new(4, 4, 1),
+        format: Format::RGBA8_UNORM,
+        ..Default::default()
+    });
+    let info = module.image_info(plain);
+    assert!(info.view_formats.is_empty());
+    assert_eq!(info.name, None);
 }

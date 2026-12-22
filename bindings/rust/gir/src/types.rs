@@ -918,7 +918,41 @@ impl Default for ImageInfo<'_> {
     }
 }
 
-impl ImageInfo<'_> {
+impl<'a> ImageInfo<'a> {
+    /// # Safety
+    ///
+    /// The name and view formats of `info` must live and stay unchanged for `'a`.
+    pub(crate) unsafe fn from_raw(info: &sys::GirImageInfo) -> Self {
+        let view_formats = if info.view_formats.is_null() {
+            &[]
+        } else {
+            // SAFETY: the caller keeps the formats, and Format is a transparent GirFormat
+            unsafe { core::slice::from_raw_parts(info.view_formats.cast(), info.view_formats_len as usize) }
+        };
+        let name = if info.name.is_null() {
+            None
+        } else {
+            // SAFETY: the caller keeps the name, which gir terminates
+            unsafe { core::ffi::CStr::from_ptr(info.name) }.to_str().ok()
+        };
+
+        Self {
+            extent: Extent3D::new(info.extent.width, info.extent.height, info.extent.depth),
+            format: Format(info.format),
+            usage: ImageUsage::from_bits_retain(info.usage as u32),
+            image_type: ImageType(info.image_type),
+            view_type: ImageViewType(info.view_type),
+            flags: ImageFlags::from_bits_retain(info.flags as u32),
+            mip_levels: info.mip_levels,
+            array_layers: info.array_layers,
+            samples: Samples(info.samples),
+            location: MemoryLocation(info.location),
+            view_formats,
+            is_concurrent: info.is_concurrent,
+            name,
+        }
+    }
+
     /// The C info, naming `name`, which must outlive its use, and which borrows `view_formats`.
     pub(crate) fn to_raw(self, name: *const core::ffi::c_char) -> sys::GirImageInfo {
         sys::GirImageInfo {

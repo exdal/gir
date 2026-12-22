@@ -2588,6 +2588,9 @@ unsafe extern "C" {
     ) -> GirValueId;
 }
 unsafe extern "C" {
+    pub fn gir_image_info(module: *mut GirModule, image: GirValueId) -> GirImageInfo;
+}
+unsafe extern "C" {
     pub fn gir_generate_mips(module: *mut GirModule, image: GirValueId, base_level: u32_, level_count: u32_);
 }
 unsafe extern "C" {

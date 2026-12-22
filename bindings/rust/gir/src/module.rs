@@ -256,6 +256,18 @@ impl<'c> Module<'c> {
         )))
     }
 
+    /// What the image was made with. Anything but an image is a recording error and gives zeros.
+    ///
+    /// A view tells its own format, levels and layers and the extent of its first level. An import
+    /// tells no flags and may leave its counts [`REMAINING`](crate::REMAINING), a swapchain image
+    /// tells no usage. The name and view formats are the module's, so they borrow it.
+    pub fn image_info(&self, image: ValueId) -> ImageInfo<'_> {
+        let info = module_call!(gir_image_info(self.raw(), image.0));
+
+        // SAFETY: both point into the module, which keeps them until it changes, and the borrow holds it still
+        unsafe { ImageInfo::from_raw(&info) }
+    }
+
     /// Fills mips `base_level + 1..base_level + level_count` by blitting each from the one above.
     pub fn generate_mips(&mut self, image: ValueId, base_level: u32, level_count: u32) -> &mut Self {
         module_call!(gir_generate_mips(self.raw(), image.0, base_level, level_count));

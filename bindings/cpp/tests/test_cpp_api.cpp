@@ -128,6 +128,9 @@ auto exercise_api(const gir::Driver& driver) -> void {
   const gir::ValueId level = module.mip(image, 0);
   const gir::ValueId range = module.subrange(image, 0, 1, 0, 1);
   const gir::ValueId view = module.view(image, gir::Subresource::mip(0), gir::Format::RGBA8Srgb);
+  gir::ImageInfo like = module.image_info(level);
+  like.usage = gir::ImageUsage::Storage;
+  (void)module.transient_image(like);
   const gir::ValueId swapchain_image = module.acquire_next_image(
     gir::Swapchain{},
     gir::Format::BGRA8Unorm,

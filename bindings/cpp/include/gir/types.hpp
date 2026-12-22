@@ -624,5 +624,26 @@ struct ImageInfoC {
           .name = name.c_str_or_null(),
         } {}
 };
+
+// the other way, its name and view formats stay where info has them
+inline auto image_info(const GirImageInfo& info) -> ImageInfo {
+  static_assert(sizeof(Format) == sizeof(GirFormat));
+
+  return {
+    .extent = std::bit_cast<Extent3D>(info.extent),
+    .format = static_cast<Format>(info.format),
+    .usage = static_cast<ImageUsage>(info.usage),
+    .image_type = static_cast<ImageType>(info.image_type),
+    .view_type = static_cast<ImageViewType>(info.view_type),
+    .flags = static_cast<ImageFlags>(info.flags),
+    .mip_levels = info.mip_levels,
+    .array_layers = info.array_layers,
+    .samples = static_cast<Samples>(info.samples),
+    .location = static_cast<MemoryLocation>(info.location),
+    .view_formats = {reinterpret_cast<const Format*>(info.view_formats), info.view_formats_len},
+    .is_concurrent = info.is_concurrent != 0,
+    .name = info.name != nullptr ? std::string_view(info.name) : std::string_view(),
+  };
+}
 } // namespace detail
 } // namespace gir
