@@ -1,4 +1,4 @@
-//! Modules record a frame, and a pass borrows its module until the module is used again.
+//! Modules record a frame, and a pass borrows its module until it ends.
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -61,14 +61,6 @@ enum Owner<'c> {
     Standalone,
 }
 
-/// The pass gir has open, which the next call on the module ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpenPass {
-    None,
-    Render,
-    Compute,
-}
-
 /// A frame being recorded.
 ///
 /// From [`Context::begin`] it borrows the context and ends with [`Module::submit`]. From
@@ -82,7 +74,6 @@ pub struct Module<'c> {
     // boxed record closures, at addresses gir holds until the frame runs
     callbacks: Vec<NonNull<Callback<'c>>>,
     panic: Rc<PanicSlot>,
-    open_pass: Cell<OpenPass>,
     _callbacks: PhantomData<Box<Callback<'c>>>,
 }
 
@@ -96,7 +87,6 @@ impl<'c> Module<'c> {
             owner: Owner::Context(context),
             callbacks: Vec::new(),
             panic: Rc::default(),
-            open_pass: Cell::new(OpenPass::None),
             _callbacks: PhantomData,
         }
     }
@@ -111,26 +101,16 @@ impl<'c> Module<'c> {
             owner: Owner::Standalone,
             callbacks: Vec::new(),
             panic: Rc::default(),
-            open_pass: Cell::new(OpenPass::None),
             _callbacks: PhantomData,
         }
     }
 
-    /// Ends the open pass, so the module takes any call.
     pub fn as_raw(&self) -> *mut sys::GirModule {
-        self.raw()
+        self.raw.as_ptr()
     }
 
-    /// The module between passes. A pass borrows the module, so none is in use when this ends it.
     fn raw(&self) -> *mut sys::GirModule {
-        let module = self.raw.as_ptr();
-        match self.open_pass.replace(OpenPass::None) {
-            OpenPass::None => {},
-            OpenPass::Render => module_call!(gir_end_rendering(module)),
-            OpenPass::Compute => module_call!(gir_end_compute(module)),
-        }
-
-        module
+        self.raw.as_ptr()
     }
 
     pub(crate) fn push_callback(&mut self, f: impl FnMut(&mut Recorder<'_>) + 'c) {
@@ -141,7 +121,7 @@ impl<'c> Module<'c> {
         let callback = NonNull::from(Box::leak(callback));
         self.callbacks.push(callback);
         let user = callback.as_ptr().cast::<c_void>();
-        module_call!(gir_record(self.raw.as_ptr(), Some(trampoline), user, 0));
+        module_call!(gir_record(self.raw(), Some(trampoline), user, 0));
     }
 
     /// Resumes a callback's panic, then turns the result into a [`Submitted`].
@@ -166,8 +146,6 @@ impl<'c> Module<'c> {
     /// from [`Module::new`]. A frame whose work went out keeps its point in
     /// [`Context::last_sync_point`], even when this fails, such as with [`Error::OutOfDate`] from a present.
     pub fn submit(mut self) -> Result<Submitted> {
-        // ends the last pass
-        self.raw();
         let Owner::Context(context) = &mut self.owner else {
             return Err(Error::InvalidProgram);
         };
@@ -451,15 +429,13 @@ impl<'c> Module<'c> {
         self
     }
 
-    /// Opens a render pass over `attachments`, every resource the pass uses with its access. The
-    /// next call on the module ends it.
+    /// Opens a render pass over `attachments`, every resource the pass uses with its access. It
+    /// is open until [`RenderPass::end_rendering`], and until then nothing else records on the module.
     pub fn begin_rendering(&mut self, attachments: &[(ValueId, Access)]) -> &mut RenderPass<'c> {
         let module = self.raw();
         with_accesses(attachments, |data, len| {
             module_call!(gir_begin_rendering(module, data, len))
         });
-
-        self.open_pass.set(OpenPass::Render);
 
         RenderPass::of(self)
     }
@@ -481,19 +457,15 @@ impl<'c> Module<'c> {
             ))
         });
 
-        self.open_pass.set(OpenPass::Render);
-
         RenderPass::of(self)
     }
 
-    /// Opens a compute pass over `attachments`. The next call on the module ends it.
+    /// Opens a compute pass over `attachments`, which is open until [`ComputePass::end_compute`].
     pub fn begin_compute(&mut self, attachments: &[(ValueId, Access)]) -> &mut ComputePass<'c> {
         let module = self.raw();
         with_accesses(attachments, |data, len| {
             module_call!(gir_begin_compute(module, data, len))
         });
-
-        self.open_pass.set(OpenPass::Compute);
 
         ComputePass::of(self)
     }
@@ -509,7 +481,7 @@ impl Drop for Module<'_> {
     fn drop(&mut self) {
         if let Owner::Standalone = self.owner {
             // SAFETY: the module is ours and nothing runs it after this
-            unsafe { sys::gir_module_free(self.raw.as_ptr()) };
+            unsafe { sys::gir_module_free(self.raw()) };
         }
 
         // a context's module keeps the pointers, but its next gir_begin resets it before any run
@@ -588,14 +560,14 @@ impl fmt::Debug for Program {
     }
 }
 
-/// An open render pass, which is the module seen as one. The next call on the module ends it, so a
-/// chain is a pass of its own, and one kept in a variable goes on until the module is used again.
+/// An open render pass, which is the module seen as one. It has to be ended with
+/// [`RenderPass::end_rendering`], and one that is not is a recording error and is dropped.
 #[repr(transparent)]
 pub struct RenderPass<'c> {
     module: Module<'c>,
 }
 
-/// An open compute pass, which ends like a [`RenderPass`].
+/// An open compute pass, which has to be ended with [`ComputePass::end_compute`].
 #[repr(transparent)]
 pub struct ComputePass<'c> {
     module: Module<'c>,
@@ -609,9 +581,8 @@ macro_rules! pass_methods {
             unsafe { &mut *core::ptr::from_mut(module).cast() }
         }
 
-        // not Module::raw, which ends the pass
         fn raw(&self) -> *mut sys::GirModule {
-            self.module.raw.as_ptr()
+            self.module.raw()
         }
 
         /// Names the pass, for debug labels.
@@ -741,6 +712,13 @@ macro_rules! pass_methods {
 
 impl<'c> RenderPass<'c> {
     pass_methods!('c);
+
+    /// Ends the pass and gives the module back. Nothing records on the pass after.
+    pub fn end_rendering(&mut self) -> &mut Module<'c> {
+        module_call!(gir_end_rendering(self.raw()));
+
+        &mut self.module
+    }
 
     pub fn bind_graphics_pipeline(&mut self, pipeline: PipelineId) -> &mut Self {
         module_call!(gir_bind_graphics_pipeline(self.raw(), pipeline.0));
@@ -997,6 +975,13 @@ impl<'c> RenderPass<'c> {
 
 impl<'c> ComputePass<'c> {
     pass_methods!('c);
+
+    /// Ends the pass and gives the module back. Nothing records on the pass after.
+    pub fn end_compute(&mut self) -> &mut Module<'c> {
+        module_call!(gir_end_compute(self.raw()));
+
+        &mut self.module
+    }
 
     pub fn bind_compute_pipeline(&mut self, pipeline: PipelineId) -> &mut Self {
         module_call!(gir_bind_compute_pipeline(self.raw(), pipeline.0));

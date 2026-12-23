@@ -15,7 +15,8 @@
 //!     .begin_rendering(&[(image, Access::COLOR_RW)])
 //!     .with_name("triangle")
 //!     .bind_graphics_pipeline(pipeline)
-//!     .draw(3, 1);
+//!     .draw(3, 1)
+//!     .end_rendering();
 //! module.export(image, Access::FRAGMENT_SAMPLED, Domain::GRAPHICS);
 //! let submitted = module.submit()?;
 //! context.driver().wait(submitted.sync_point, gir::WAIT_FOREVER)?;

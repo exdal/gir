@@ -42,9 +42,16 @@ fn main() {
         "src/base/gir_os_linux.c"
     };
 
+    // strict c11 hides the POSIX calls the OS layer makes, and MSVC knows no gnu11
+    let standard = if std::env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc" {
+        "c11"
+    } else {
+        "gnu11"
+    };
+
     let mut build = cc::Build::new();
     build
-        .std("c11")
+        .std(standard)
         .include(root.join("include"))
         .include(root.join("src"))
         .include(root.join("third_party/vulkan-headers/include"))

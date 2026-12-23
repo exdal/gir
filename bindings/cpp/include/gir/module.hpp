@@ -391,7 +391,7 @@ public:
     return *this;
   }
 
-  // opens a render pass over every resource it uses with its access, the guard ends it
+  // opens a render pass over every resource it uses with its access, end_rendering closes it
   auto begin_rendering(std::span<const ResourceAccess> attachments) -> RenderPass;
   auto begin_rendering(std::initializer_list<ResourceAccess> attachments) -> RenderPass;
   // begin_rendering with an explicit area, layer count and multiview mask
@@ -404,7 +404,7 @@ public:
     u32 layer_count = 1,
     u32 view_mask = 0
   ) -> RenderPass;
-  // opens a compute pass over every resource it uses with its access, the guard ends it
+  // opens a compute pass over every resource it uses with its access, end_compute closes it
   auto begin_compute(std::span<const ResourceAccess> attachments) -> ComputePass;
   auto begin_compute(std::initializer_list<ResourceAccess> attachments) -> ComputePass;
 
@@ -467,6 +467,7 @@ private:
 // the builders render and compute passes share
 // each hands the pass on the way it came, so a chain off begin_rendering moves into a variable, and one
 // off a variable leaves it there
+// a pass that is never ended is a recording error, which drops it, and so is using one after its end
 class PassCommands {
 public:
   PassCommands(const PassCommands&) = delete;
@@ -602,30 +603,22 @@ public:
 
 protected:
   explicit PassCommands(Module& module) : module_(&module) {}
-  PassCommands(PassCommands&& other) noexcept : module_(std::exchange(other.module_, nullptr)) {}
+  PassCommands(PassCommands&&) noexcept = default;
   ~PassCommands() = default;
 
   auto raw() const -> GirModule* { return module_->raw(); }
 
-  // the module's own module, null once the module submitted or moved
-  auto open_module() const -> GirModule* { return module_ == nullptr ? nullptr : module_->raw_; }
-
   Module* module_ = nullptr;
 };
 
-// an open render pass, which ends when the guard does, so a chain ending in ; is one pass
+// an open render pass, which end_rendering closes
 class RenderPass : public PassCommands {
 public:
-  RenderPass(RenderPass&& other) noexcept = default;
-  ~RenderPass() { end(); }
+  // ends the pass and gives the module back, nothing records on the pass after
+  auto end_rendering() -> Module& {
+    gir_end_rendering(raw());
 
-  // ends the pass before the guard does
-  auto end() -> void {
-    if (GirModule* module = open_module(); module != nullptr) {
-      gir_end_rendering(module);
-    }
-
-    module_ = nullptr;
+    return *module_;
   }
 
   template <typename Self>
@@ -902,19 +895,14 @@ private:
   explicit RenderPass(Module& module) : PassCommands(module) {}
 };
 
-// an open compute pass, which ends when the guard does
+// an open compute pass, which end_compute closes
 class ComputePass : public PassCommands {
 public:
-  ComputePass(ComputePass&& other) noexcept = default;
-  ~ComputePass() { end(); }
+  // ends the pass and gives the module back, nothing records on the pass after
+  auto end_compute() -> Module& {
+    gir_end_compute(raw());
 
-  // ends the pass before the guard does
-  auto end() -> void {
-    if (GirModule* module = open_module(); module != nullptr) {
-      gir_end_compute(module);
-    }
-
-    module_ = nullptr;
+    return *module_;
   }
 
   template <typename Self>

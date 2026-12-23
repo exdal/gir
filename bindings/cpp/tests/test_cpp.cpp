@@ -122,7 +122,7 @@ auto test_standalone_without_driver() -> void {
   CHECK(module.submit() == std::unexpected(gir::Error::InvalidProgram));
   const gir::ValueId buffer = module.transient_buffer({.size = 64, .usage = gir::BufferUsage::Storage});
   CHECK(gir::is_valid(buffer));
-  module.begin_compute({{buffer, gir::Access::ComputeRW}}).dispatch(1);
+  module.begin_compute({{buffer, gir::Access::ComputeRW}}).dispatch(1).end_compute();
 
   gir::Module moved = std::move(module);
   bool threw = false;
@@ -502,7 +502,8 @@ auto record_add(gir::Module& module, const gir::Buffer& buffer, gir::PipelineId 
     .bind_compute_pipeline(pipeline)
     .bind_buffer(0, 0, values)
     .push_constants(std::array<u32, 2>{add, count})
-    .dispatch((count + 63) / 64);
+    .dispatch((count + 63) / 64)
+    .end_compute();
   module.export_to(values, gir::Access::HostRead, gir::DomainFlag::Host);
 }
 
@@ -601,7 +602,8 @@ auto test_render_pass_draws_into_a_transient_image(const Gpu& gpu) -> void {
       .bind_graphics_pipeline(triangle)
       .bind_vertex_buffer(0, vertices)
       .push_constants(RED)
-      .draw(3, 1);
+      .draw(3, 1)
+      .end_rendering();
     module.copy_image_to_buffer(target, pixels);
     module.export_to(pixels, gir::Access::HostRead, gir::DomainFlag::Host);
     const gir::Submitted submitted = expect(module.submit(), "submit");
@@ -633,20 +635,23 @@ auto test_a_pass_kept_from_a_chain_draws_until_it_ends(const Gpu& gpu) -> void {
     const gir::ValueId vertices = module.import_buffer(vertex_buffer, gir::Access::HostWrite);
     const gir::ValueId pixels = module.import_buffer(readback, gir::Access::None);
     module.clear(target, gir::ClearValue::color(BLUE));
-    {
-      auto pass = module.begin_rendering({{target, gir::Access::ColorRW}, {vertices, gir::Access::AttributeRead}})
-                    .with_name("triangles")
-                    .bind_graphics_pipeline(triangle)
-                    .bind_vertex_buffer(0, vertices)
-                    .push_constants(RED);
-      static_assert(std::is_same_v<decltype(pass), gir::RenderPass>);
-      static_assert(std::is_same_v<decltype(pass.draw(3, 1)), gir::RenderPass&>);
-      for (const u32 first_vertex : {0u, 3u}) {
-        pass.draw_range(3, 1, first_vertex, 0);
-      }
+    auto pass = module.begin_rendering({{target, gir::Access::ColorRW}, {vertices, gir::Access::AttributeRead}})
+                  .with_name("triangles")
+                  .bind_graphics_pipeline(triangle)
+                  .bind_vertex_buffer(0, vertices)
+                  .push_constants(RED);
+    static_assert(std::is_same_v<decltype(pass), gir::RenderPass>);
+    static_assert(std::is_same_v<decltype(pass.draw(3, 1)), gir::RenderPass&>);
+    for (const u32 first_vertex : {0u, 3u}) {
+      pass.draw_range(3, 1, first_vertex, 0);
     }
 
-    module.copy_image_to_buffer(target, pixels);
+    pass.end_rendering();
+    // the end gives the module back, so its calls can follow
+    module.begin_rendering({{target, gir::Access::ColorRW}})
+      .with_name("empty")
+      .end_rendering()
+      .copy_image_to_buffer(target, pixels);
     module.export_to(pixels, gir::Access::HostRead, gir::DomainFlag::Host);
     const gir::Submitted submitted = expect(module.submit(), "submit");
     expect(driver.wait(submitted.sync_point), "wait");
@@ -661,6 +666,29 @@ auto test_a_pass_kept_from_a_chain_draws_until_it_ends(const Gpu& gpu) -> void {
   driver.destroy_pipeline(triangle);
   persistent.free(vertex_buffer);
   persistent.free(readback);
+}
+
+auto test_a_pass_never_ended_is_a_recording_error(const Gpu& gpu) -> void {
+  gir::vulkan::VulkanContext vulkan = gpu.context();
+  const gir::Driver driver = vulkan.driver();
+
+  {
+    gir::Context context = expect(gir::Context::create(driver), "Context::create");
+    gir::Module module = expect(context.begin(), "begin");
+    const gir::ValueId scratch = module.transient_buffer({.size = 64, .usage = gir::BufferUsage::TransferDst});
+    int calls = 0;
+    module.fill_buffer(scratch, 0).keep(scratch);
+    {
+      // leaving the scope ends nothing
+      auto pass = module.begin_compute({{scratch, gir::Access::ComputeRW}});
+      pass.record([&calls](gir::Recorder&) { calls++; });
+    }
+
+    const gir::Submitted submitted = expect(module.submit(), "submit");
+    expect(driver.wait(submitted.sync_point), "wait");
+    CHECK(calls == 0);
+    CHECK(context.stats().record_errors == 1);
+  }
 }
 
 auto test_record_lambda_draws_through_the_recorder(const Gpu& gpu) -> void {
@@ -698,7 +726,8 @@ auto test_record_lambda_draws_through_the_recorder(const Gpu& gpu) -> void {
         for (const auto& [first, vertex_count] : draws) {
           recorder.draw(vertex_count, 1, first, 0);
         }
-      });
+      })
+      .end_rendering();
     module.copy_image_to_buffer(target, pixels);
     module.export_to(pixels, gir::Access::HostRead, gir::DomainFlag::Host);
     const gir::Submitted submitted = expect(module.submit(), "submit");
@@ -738,7 +767,8 @@ auto test_exception_in_record_surfaces_from_submit(const Gpu& gpu) -> void {
         .bind_buffer(0, 0, values)
         .push_constants(std::array<u32, 2>{1, count})
         .record([](gir::Recorder&) { throw std::runtime_error("boom from a callback"); })
-        .record([&later](gir::Recorder&) { later++; });
+        .record([&later](gir::Recorder&) { later++; })
+        .end_compute();
       module.export_to(values, gir::Access::HostRead, gir::DomainFlag::Host);
       (void)module.submit();
     } catch (const std::runtime_error& error) {
@@ -794,7 +824,8 @@ auto test_frames_of_one_shape_reuse_their_plan(const Gpu& gpu) -> void {
           const std::optional<gir::Buffer> buffer = recorder.buffer(values);
           seen = buffer ? std::optional<u64>(buffer->size) : std::nullopt;
         })
-        .record([owned, &heap_calls](gir::Recorder&) { heap_calls += static_cast<u32>(owned.size()); });
+        .record([owned, &heap_calls](gir::Recorder&) { heap_calls += static_cast<u32>(owned.size()); })
+        .end_compute();
       module.export_to(values, gir::Access::HostRead, gir::DomainFlag::Host);
       const gir::Submitted submitted = expect(module.submit(), "submit");
       expect(driver.wait(submitted.sync_point), "wait");
@@ -871,7 +902,8 @@ auto test_frame_data_feeds_a_compute_pass_and_a_draw_across_frames(const Gpu& gp
         .bind_compute_pipeline(add)
         .bind_buffer(0, 0, values)
         .push_constants(std::array<u32, 2>{frame + 1, count})
-        .dispatch((count + 63) / 64);
+        .dispatch((count + 63) / 64)
+        .end_compute();
       const gir::ValueId out = module.import_buffer(results[frame], gir::Access::None);
       module.copy_buffer(values, out);
       module.export_to(out, gir::Access::HostRead, gir::DomainFlag::Host);
@@ -889,7 +921,8 @@ auto test_frame_data_feeds_a_compute_pass_and_a_draw_across_frames(const Gpu& gp
         .bind_graphics_pipeline(triangle)
         .bind_vertex_buffer(0, vertices)
         .push_constants(RED)
-        .draw(3, 1);
+        .draw(3, 1)
+        .end_rendering();
       module.copy_image_to_buffer(target, pixels);
       module.export_to(pixels, gir::Access::HostRead, gir::DomainFlag::Host);
       const gir::Submitted submitted = expect(module.submit(), "submit");
@@ -1003,7 +1036,8 @@ auto test_persistent_buffer_freed_right_after_submit(const Gpu& gpu) -> void {
         .bind_compute_pipeline(add)
         .bind_buffer(0, 0, values)
         .push_constants(std::array<u32, 2>{1, count})
-        .dispatch((count + 63) / 64);
+        .dispatch((count + 63) / 64)
+        .end_compute();
       const gir::ValueId out = module.import_buffer(readbacks[frame], gir::Access::None);
       module.copy_buffer(values, out);
       module.export_to(out, gir::Access::HostRead, gir::DomainFlag::Host);
@@ -1107,7 +1141,8 @@ auto test_persistent_allocations_from_threads_while_frames_render(const Gpu& gpu
         .bind_compute_pipeline(add)
         .bind_buffer(0, 0, values)
         .push_constants(std::array<u32, 2>{1, count})
-        .dispatch((count + 63) / 64);
+        .dispatch((count + 63) / 64)
+        .end_compute();
       const gir::ValueId out = module.import_buffer(results[frame], gir::Access::None);
       module.copy_buffer(values, out);
       module.export_to(out, gir::Access::HostRead, gir::DomainFlag::Host);
@@ -1174,7 +1209,9 @@ auto test_standalone_module_compiles_and_executes(const Gpu& gpu) -> void {
     const gir::ValueId scratch = module.transient_buffer({.size = 64, .usage = gir::BufferUsage::TransferDst});
     // a pass whose writes are kept, so its callback runs though nothing reads them
     module.fill_buffer(scratch, 0);
-    module.begin_compute({{scratch, gir::Access::ComputeRW}}).record([&calls](gir::Recorder&) { calls++; });
+    module.begin_compute({{scratch, gir::Access::ComputeRW}})
+      .record([&calls](gir::Recorder&) { calls++; })
+      .end_compute();
     module.keep(scratch);
     const gir::Program program = expect(module.compile(driver), "compile");
     for (int i = 0; i < 3; i++) {
@@ -1216,7 +1253,7 @@ auto test_reentry_is_refused(const Gpu& gpu) -> void {
     gir::Module module = expect(context.begin(), "begin");
     const gir::ValueId values = module.transient_buffer({.size = 64, .usage = gir::BufferUsage::TransferDst});
     module.fill_buffer(values, 0);
-    module.begin_compute({{values, gir::Access::ComputeRW}}).record(callback);
+    module.begin_compute({{values, gir::Access::ComputeRW}}).record(callback).end_compute();
     module.keep(values);
     try {
       (void)module.submit();
@@ -1235,9 +1272,9 @@ auto test_reentry_is_refused(const Gpu& gpu) -> void {
   gir::Module standalone;
   const gir::ValueId scratch = standalone.transient_buffer({.size = 64, .usage = gir::BufferUsage::TransferDst});
   standalone.fill_buffer(scratch, 0);
-  standalone.begin_compute({{scratch, gir::Access::ComputeRW}}).record([&standalone](gir::Recorder&) {
-    (void)standalone.raw();
-  });
+  standalone.begin_compute({{scratch, gir::Access::ComputeRW}})
+    .record([&standalone](gir::Recorder&) { (void)standalone.raw(); })
+    .end_compute();
   standalone.keep(scratch);
   const gir::Program program = expect(standalone.compile(driver), "compile");
   bool threw = false;
@@ -1318,7 +1355,8 @@ auto main(int argc, char** argv) -> int {
   const NamedTest tests[] = {
     {"compute_writes_an_imported_buffer", test_compute_writes_an_imported_buffer},
     {"render_pass_draws_into_a_transient_image", test_render_pass_draws_into_a_transient_image},
-    {"record_lambda_draws_through_the_recorder", test_a_pass_kept_from_a_chain_draws_until_it_ends},
+    {"a_pass_kept_from_a_chain_draws_until_it_ends", test_a_pass_kept_from_a_chain_draws_until_it_ends},
+    {"a_pass_never_ended_is_a_recording_error", test_a_pass_never_ended_is_a_recording_error},
     {"record_lambda_draws_through_the_recorder", test_record_lambda_draws_through_the_recorder},
     {"exception_in_record_surfaces_from_submit", test_exception_in_record_surfaces_from_submit},
     {"frames_of_one_shape_reuse_their_plan", test_frames_of_one_shape_reuse_their_plan},

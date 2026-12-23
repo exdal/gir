@@ -194,8 +194,12 @@ auto exercise_api(const gir::Driver& driver) -> void {
       calls++;
       exercise_recorder(recorder, buffer, image);
     })
-    .record([captured](gir::Recorder& recorder) { recorder.dispatch(static_cast<u32>(captured.size())); });
-  module.begin_compute({{buffer, gir::Access::RayTracingRW}}).bind_ray_tracing_pipeline(id).trace_rays(64, 64);
+    .record([captured](gir::Recorder& recorder) { recorder.dispatch(static_cast<u32>(captured.size())); })
+    .end_compute();
+  module.begin_compute({{buffer, gir::Access::RayTracingRW}})
+    .bind_ray_tracing_pipeline(id)
+    .trace_rays(64, 64)
+    .end_compute();
 
   {
     gir::RenderPass pass = module.begin_rendering_area(
@@ -232,10 +236,10 @@ auto exercise_api(const gir::Driver& driver) -> void {
       .draw_mesh_tasks(1, 1, 1)
       .draw_mesh_tasks_indirect(buffer, 1)
       .draw_mesh_tasks_indirect_count(buffer, 0, buffer, 64, 1);
-    pass.end();
+    pass.end_rendering();
   }
 
-  module.begin_rendering({{swapchain_image, gir::Access::ColorWrite}}).draw(3, 1);
+  module.begin_rendering({{swapchain_image, gir::Access::ColorWrite}}).draw(3, 1).end_rendering();
   module.present(swapchain_image).export_to(buffer, gir::Access::HostRead, gir::DomainFlag::Host);
   const gir::Result<gir::Submitted> submitted = module.submit();
   if (submitted) {
@@ -244,7 +248,7 @@ auto exercise_api(const gir::Driver& driver) -> void {
 
   context.flush();
   gir::Module standalone;
-  standalone.begin_compute({}).dispatch(1);
+  standalone.begin_compute({}).dispatch(1).end_compute();
   gir::Result<gir::Program> program = standalone.compile(driver);
   if (program) {
     (void)program->execute(standalone);

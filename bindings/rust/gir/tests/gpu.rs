@@ -72,7 +72,8 @@ fn record_add(module: &mut Module<'_>, buffer: &Buffer, pipeline: gir::PipelineI
         .bind_compute_pipeline(pipeline)
         .bind_buffer(0, 0, values)
         .push_constants(0, &[add, count])
-        .dispatch(count.div_ceil(64), 1, 1);
+        .dispatch(count.div_ceil(64), 1, 1)
+        .end_compute();
     module.export(values, Access::HOST_READ, Domain::HOST);
 }
 
@@ -86,7 +87,8 @@ fn record_add_copy(
         .bind_compute_pipeline(pipeline)
         .bind_buffer(0, 0, values)
         .push_constants(0, &[add, count])
-        .dispatch(count.div_ceil(64), 1, 1);
+        .dispatch(count.div_ceil(64), 1, 1)
+        .end_compute();
     let out = module.import_buffer(result, Access::NONE);
     module.copy_buffer(values, out);
     module.export(out, Access::HOST_READ, Domain::HOST);
@@ -182,7 +184,8 @@ fn a_render_pass_draws_into_a_transient_image() {
         .bind_graphics_pipeline(triangle)
         .bind_vertex_buffer(0, vertices, 0)
         .push_constants(0, &RED)
-        .draw(3, 1);
+        .draw(3, 1)
+        .end_rendering();
     module.copy_image_to_buffer(target, pixels);
     module.export(pixels, Access::HOST_READ, Domain::HOST);
     let submitted = module.submit().unwrap();
@@ -204,7 +207,7 @@ fn a_render_pass_draws_into_a_transient_image() {
 }
 
 #[test]
-fn a_pass_kept_from_a_chain_draws_until_the_module_is_used() {
+fn a_pass_kept_from_a_chain_draws_until_it_ends() {
     let Some(gpu) = Gpu::new() else {
         return;
     };
@@ -232,9 +235,13 @@ fn a_pass_kept_from_a_chain_draws_until_the_module_is_used() {
         pass.draw_range(3, 1, first_vertex, 0);
     }
 
-    // a pass right after another, then a copy, each ends the one before
-    module.begin_rendering(&[(target, Access::COLOR_RW)]).with_name("empty");
-    module.copy_image_to_buffer(target, pixels);
+    pass.end_rendering();
+    // the end gives the module back, so its calls can follow
+    module
+        .begin_rendering(&[(target, Access::COLOR_RW)])
+        .with_name("empty")
+        .end_rendering()
+        .copy_image_to_buffer(target, pixels);
     module.export(pixels, Access::HOST_READ, Domain::HOST);
     let submitted = module.submit().unwrap();
     driver.wait(submitted.sync_point, WAIT_FOREVER).unwrap();
@@ -255,7 +262,7 @@ fn a_pass_kept_from_a_chain_draws_until_the_module_is_used() {
 }
 
 #[test]
-fn a_submit_ends_the_last_pass() {
+fn a_pass_never_ended_is_a_recording_error() {
     let Some(gpu) = Gpu::new() else {
         return;
     };
@@ -275,8 +282,8 @@ fn a_submit_ends_the_last_pass() {
     let submitted = module.submit().unwrap();
     driver.wait(submitted.sync_point, WAIT_FOREVER).unwrap();
 
-    assert_eq!(calls, 1);
-    assert_eq!(context.stats().record_errors, 0);
+    assert_eq!(calls, 0);
+    assert_eq!(context.stats().record_errors, 1);
 
     drop(context);
     persistent.free_buffer(buffer);
@@ -319,7 +326,8 @@ fn a_record_closure_borrows_a_local_and_draws_through_the_recorder() {
             for &(first, count) in &draws {
                 recorder.draw(count, 1, first, 0);
             }
-        });
+        })
+        .end_rendering();
     module.copy_image_to_buffer(target, pixels);
     module.export(pixels, Access::HOST_READ, Domain::HOST);
     let submitted = module.submit().unwrap();
@@ -367,7 +375,8 @@ fn a_panicking_record_closure_surfaces_from_submit() {
             .bind_buffer(0, 0, values)
             .push_constants(0, &[1u32, count])
             .record(|_| panic!("boom from a callback"))
-            .record(|_| later += 1);
+            .record(|_| later += 1)
+            .end_compute();
         module.export(values, Access::HOST_READ, Domain::HOST);
         module.submit()
     }));
@@ -422,7 +431,8 @@ fn frames_of_one_shape_reuse_their_plan() {
             .push_constants(0, &[frame * 10, count])
             .dispatch(frame, 1, 1)
             // a fresh closure each frame, capturing this frame's values
-            .record(|recorder| seen = recorder.buffer(values).map(|buffer| buffer.size()));
+            .record(|recorder| seen = recorder.buffer(values).map(|buffer| buffer.size()))
+            .end_compute();
         module.export(values, Access::HOST_READ, Domain::HOST);
         let submitted = module.submit().unwrap();
         driver.wait(submitted.sync_point, WAIT_FOREVER).unwrap();
@@ -476,7 +486,8 @@ fn record_triangle(
         .bind_graphics_pipeline(pipeline)
         .bind_vertex_buffer(0, vertices, 0)
         .push_constants(0, &RED)
-        .draw(3, 1);
+        .draw(3, 1)
+        .end_rendering();
     module.copy_image_to_buffer(target, pixels);
     module.export(pixels, Access::HOST_READ, Domain::HOST);
 }

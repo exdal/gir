@@ -27,8 +27,8 @@
   - A `Module` dropped without `submit` records nothing, and the next `begin`, or the context's drop, aborts its frame.
 - **Passes borrow the module:**
   - `module.begin_rendering(&[(id, Access::COLOR_RW)])` returns a `&mut RenderPass` that carries the pass-only methods (binds, state, push constants, draws, `record`). It points into the module, so a whole chain can be kept: `let pass = module.begin_rendering(..).with_name(..).bind_graphics_pipeline(..);`.
-  - The next call on the module ends the pass, `submit` included. The borrow checker keeps the pass from being used after that.
-  - `begin_compute` returns a `&mut ComputePass` the same way.
+  - `end_rendering()` closes the chain and gives the module back: `.draw(3, 1).end_rendering();`. A pass that is never ended is a recording error, and so is using one after its end.
+  - `begin_compute` returns a `&mut ComputePass` the same way, and `end_compute` ends it.
   - Calls that are only valid between passes live on `Module`.
 - **`record(closure)`:**
   - The closure is `FnMut(&mut Recorder) + 'c`, so it may borrow anything that outlives the module.
