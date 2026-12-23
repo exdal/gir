@@ -45,6 +45,7 @@ macro_rules! assert_layout {
 }
 
 mod allocator;
+mod attachments;
 mod context;
 mod driver;
 mod generated;
@@ -57,6 +58,7 @@ pub mod vulkan;
 pub use gir_sys as sys;
 
 pub use allocator::Allocator;
+pub use attachments::{Attachments, PassIds};
 pub use context::{Context, ContextStats, Submitted};
 pub use driver::Driver;
 pub use generated::{

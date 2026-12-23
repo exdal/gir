@@ -1,7 +1,8 @@
 //! The binding's plain types, which need no GPU.
 
 use gir::{
-    Access, ClearValue, Extent3D, Format, ImageFlags, ImageInfo, ImageUsage, Module, Rect2D, Rect2DSpec, SpecValue,
+    Access, BufferInfo, BufferUsage, ClearValue, Extent2D, Extent3D, Format, ImageFlags, ImageInfo, ImageUsage, Module,
+    Rect2D, Rect2DSpec, SpecValue,
 };
 
 #[test]
@@ -54,6 +55,47 @@ fn buffers_slice_within_their_range() {
     // a wrapped buffer has no mapping, and its slices neither
     assert_eq!(inner.mapped_ptr(), None);
     assert!(std::panic::catch_unwind(|| buffer.slice(200, 100)).is_err());
+}
+
+#[test]
+fn ends_give_the_ids_back() {
+    let mut module = Module::new();
+    let image = module.transient_image(&ImageInfo {
+        extent: Extent3D::new(16, 16, 1),
+        format: Format::RGBA8_UNORM,
+        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+        ..Default::default()
+    });
+    let buffer = module.transient_buffer(&BufferInfo {
+        size: 64,
+        usage: BufferUsage::STORAGE,
+        ..Default::default()
+    });
+
+    let [sampled, written] = module
+        .begin_compute(&[(image, Access::COMPUTE_SAMPLED), (buffer, Access::COMPUTE_WRITE)])
+        .dispatch(1, 1, 1)
+        .end_compute();
+    assert_eq!([sampled, written], [image, buffer]);
+
+    // a later pass gives its own ids, not the ones before it
+    let pass = module.begin_rendering(&[(image, Access::COLOR_RW)]).with_name("kept");
+    assert_eq!(pass.end_rendering(), [image]);
+
+    let [read, target] = module
+        .begin_rendering_area(
+            &[(buffer, Access::VERTEX_READ), (image, Access::COLOR_RW)],
+            &Extent2D::new(8, 8),
+            1,
+            0,
+        )
+        .end_rendering();
+    assert_eq!([read, target], [buffer, image]);
+
+    // only an array's length is known to the compiler
+    let list = vec![(buffer, Access::COMPUTE_RW)];
+    let () = module.begin_compute(&list).end_compute();
+    let () = module.begin_compute(list.as_slice()).end_compute();
 }
 
 #[test]

@@ -116,6 +116,42 @@ auto test_values() -> void {
   CHECK(tail.read(6, bytes) == std::unexpected(gir::Error::OutOfBounds));
 }
 
+// an end gives back what its pass was opened with, and only an array's length is known to the compiler
+auto test_ends_give_the_ids_back() -> void {
+  gir::Module module;
+  const gir::ValueId image = module.transient_image({
+    .extent = {.width = 16, .height = 16, .depth = 1},
+    .format = gir::Format::RGBA8Unorm,
+    .usage = gir::ImageUsage::ColorAttachment | gir::ImageUsage::Sampled | gir::ImageUsage::Storage,
+  });
+  const gir::ValueId buffer = module.transient_buffer({.size = 64, .usage = gir::BufferUsage::Storage});
+
+  const auto [sampled, written] = module
+                                    .begin_compute(
+                                      {{image, gir::Access::ComputeSampled}, {buffer, gir::Access::ComputeWrite}}
+                                    )
+                                    .dispatch(1)
+                                    .end_compute();
+  CHECK(sampled == image && written == buffer);
+
+  auto pass = module.begin_rendering({{image, gir::Access::ColorRW}}).with_name("kept");
+  const std::array<gir::ValueId, 1> drawn = pass.end_rendering();
+  CHECK(drawn[0] == image);
+
+  const auto [read, target] = module
+                                .begin_rendering_area(
+                                  {{buffer, gir::Access::VertexRead}, {image, gir::Access::ColorRW}},
+                                  {.width = 8, .height = 8}
+                                )
+                                .end_rendering();
+  CHECK(read == buffer && target == image);
+
+  const std::vector<gir::ResourceAccess> list = {{buffer, gir::Access::ComputeRW}};
+  auto over_list = module.begin_compute(list);
+  static_assert(std::is_void_v<decltype(over_list.end_compute())>);
+  over_list.end_compute();
+}
+
 auto test_standalone_without_driver() -> void {
   gir::Module module;
   CHECK(module.is_standalone());
@@ -640,18 +676,16 @@ auto test_a_pass_kept_from_a_chain_draws_until_it_ends(const Gpu& gpu) -> void {
                   .bind_graphics_pipeline(triangle)
                   .bind_vertex_buffer(0, vertices)
                   .push_constants(RED);
-    static_assert(std::is_same_v<decltype(pass), gir::RenderPass>);
-    static_assert(std::is_same_v<decltype(pass.draw(3, 1)), gir::RenderPass&>);
+    static_assert(std::is_same_v<decltype(pass), gir::RenderPass<2>>);
+    static_assert(std::is_same_v<decltype(pass.draw(3, 1)), gir::RenderPass<2>&>);
     for (const u32 first_vertex : {0u, 3u}) {
       pass.draw_range(3, 1, first_vertex, 0);
     }
 
     pass.end_rendering();
-    // the end gives the module back, so its calls can follow
-    module.begin_rendering({{target, gir::Access::ColorRW}})
-      .with_name("empty")
-      .end_rendering()
-      .copy_image_to_buffer(target, pixels);
+    // the end gives the ids back, and they stand for what the pass left in them
+    const auto [drawn] = module.begin_rendering({{target, gir::Access::ColorRW}}).with_name("empty").end_rendering();
+    module.copy_image_to_buffer(drawn, pixels);
     module.export_to(pixels, gir::Access::HostRead, gir::DomainFlag::Host);
     const gir::Submitted submitted = expect(module.submit(), "submit");
     expect(driver.wait(submitted.sync_point), "wait");
@@ -1350,6 +1384,7 @@ auto main(int argc, char** argv) -> int {
   (void)argv;
   test_flags();
   test_values();
+  test_ends_give_the_ids_back();
   test_standalone_without_driver();
 
   const NamedTest tests[] = {

@@ -236,12 +236,12 @@ fn a_pass_kept_from_a_chain_draws_until_it_ends() {
     }
 
     pass.end_rendering();
-    // the end gives the module back, so its calls can follow
-    module
+    // the end gives the ids back, and they stand for what the pass left in them
+    let [drawn] = module
         .begin_rendering(&[(target, Access::COLOR_RW)])
         .with_name("empty")
-        .end_rendering()
-        .copy_image_to_buffer(target, pixels);
+        .end_rendering();
+    module.copy_image_to_buffer(drawn, pixels);
     module.export(pixels, Access::HOST_READ, Domain::HOST);
     let submitted = module.submit().unwrap();
     driver.wait(submitted.sync_point, WAIT_FOREVER).unwrap();

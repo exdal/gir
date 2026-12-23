@@ -1,13 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <concepts>
 #include <cstddef>
-#include <initializer_list>
 #include <memory>
 #include <new>
 #include <optional>
 #include <ranges>
+#include <span>
 
 #include "gir/base.hpp"
 #include "gir/driver.hpp"
@@ -19,7 +20,9 @@ namespace gir {
 class Module;
 class Program;
 class PassCommands;
+template <usize N>
 class RenderPass;
+template <usize N>
 class ComputePass;
 
 namespace detail {
@@ -41,6 +44,26 @@ struct ContextState {
 };
 
 inline auto domain(DomainFlag value) -> GirDomainFlag { return static_cast<GirDomainFlag>(std::to_underlying(value)); }
+
+// the ids a pass was opened with, which its end gives back
+template <usize N>
+struct PassIds {
+  explicit PassIds(std::span<const ResourceAccess, N> attachments) {
+    std::ranges::transform(attachments, ids.begin(), &ResourceAccess::resource);
+  }
+
+  auto get() const -> std::array<ValueId, N> { return ids; }
+
+  std::array<ValueId, N> ids = {};
+};
+
+// how many a span has is only known at run time, so there is nothing to unpack
+template <>
+struct PassIds<std::dynamic_extent> {
+  explicit PassIds(std::span<const ResourceAccess>) {}
+
+  auto get() const -> void {}
+};
 } // namespace detail
 
 // a frame being recorded
@@ -392,21 +415,23 @@ public:
   }
 
   // opens a render pass over every resource it uses with its access, end_rendering closes it
-  auto begin_rendering(std::span<const ResourceAccess> attachments) -> RenderPass;
-  auto begin_rendering(std::initializer_list<ResourceAccess> attachments) -> RenderPass;
+  // written out in braces, the end gives their ids back, and over a span it gives nothing
+  template <usize N>
+  auto begin_rendering(const ResourceAccess (&attachments)[N]) -> RenderPass<N>;
+  auto begin_rendering(std::span<const ResourceAccess> attachments) -> RenderPass<std::dynamic_extent>;
   // begin_rendering with an explicit area, layer count and multiview mask
+  template <usize N>
+  auto begin_rendering_area(
+    const ResourceAccess (&attachments)[N], const Extent2D& render_area, u32 layer_count = 1, u32 view_mask = 0
+  ) -> RenderPass<N>;
   auto begin_rendering_area(
     std::span<const ResourceAccess> attachments, const Extent2D& render_area, u32 layer_count = 1, u32 view_mask = 0
-  ) -> RenderPass;
-  auto begin_rendering_area(
-    std::initializer_list<ResourceAccess> attachments,
-    const Extent2D& render_area,
-    u32 layer_count = 1,
-    u32 view_mask = 0
-  ) -> RenderPass;
+  ) -> RenderPass<std::dynamic_extent>;
   // opens a compute pass over every resource it uses with its access, end_compute closes it
-  auto begin_compute(std::span<const ResourceAccess> attachments) -> ComputePass;
-  auto begin_compute(std::initializer_list<ResourceAccess> attachments) -> ComputePass;
+  // it gives the ids back the way end_rendering does
+  template <usize N>
+  auto begin_compute(const ResourceAccess (&attachments)[N]) -> ComputePass<N>;
+  auto begin_compute(std::span<const ResourceAccess> attachments) -> ComputePass<std::dynamic_extent>;
 
   // keeps data alive until the frame's submit returns, or a standalone module is destroyed
   auto retain(std::shared_ptr<const void> data) -> Module& {
@@ -420,8 +445,6 @@ private:
   friend class Context;
   friend class Program;
   friend class PassCommands;
-  friend class RenderPass;
-  friend class ComputePass;
 
   Module(GirModule* raw, detail::ContextState* context) : raw_(raw), context_(context), frame_(&context->frame) {}
 
@@ -612,13 +635,16 @@ protected:
 };
 
 // an open render pass, which end_rendering closes
+template <usize N>
 class RenderPass : public PassCommands {
 public:
-  // ends the pass and gives the module back, nothing records on the pass after
-  auto end_rendering() -> Module& {
+  // ends the pass and gives back the ids it was opened with, in the same order
+  //   const auto [lit, albedo] = module.begin_rendering({...}).draw(3, 1).end_rendering();
+  // an id never changes, from here on it means the resource as this pass leaves it
+  auto end_rendering() -> decltype(auto) {
     gir_end_rendering(raw());
 
-    return *module_;
+    return ids_.get();
   }
 
   template <typename Self>
@@ -892,17 +918,24 @@ public:
 private:
   friend class Module;
 
-  explicit RenderPass(Module& module) : PassCommands(module) {}
+  RenderPass(Module& module, std::span<const ResourceAccess, N> attachments)
+      : PassCommands(module),
+        ids_(attachments) {}
+
+  detail::PassIds<N> ids_;
 };
 
 // an open compute pass, which end_compute closes
+template <usize N>
 class ComputePass : public PassCommands {
 public:
-  // ends the pass and gives the module back, nothing records on the pass after
-  auto end_compute() -> Module& {
+  // ends the pass and gives back the ids it was opened with, in the same order
+  //   const auto [depth, hiz] = module.begin_compute({...}).dispatch(1).end_compute();
+  // an id never changes, from here on it means the resource as this pass leaves it
+  auto end_compute() -> decltype(auto) {
     gir_end_compute(raw());
 
-    return *module_;
+    return ids_.get();
   }
 
   template <typename Self>
@@ -977,7 +1010,11 @@ public:
 private:
   friend class Module;
 
-  explicit ComputePass(Module& module) : PassCommands(module) {}
+  ComputePass(Module& module, std::span<const ResourceAccess, N> attachments)
+      : PassCommands(module),
+        ids_(attachments) {}
+
+  detail::PassIds<N> ids_;
 };
 
 // a compiled module, which keeps the driver's pipelines it was compiled against
@@ -1096,46 +1133,50 @@ inline auto Module::compile(const Driver& driver) const -> Result<Program> {
   return Program(program, driver);
 }
 
-inline auto Module::begin_rendering(std::span<const ResourceAccess> attachments) -> RenderPass {
+template <usize N>
+auto Module::begin_rendering(const ResourceAccess (&attachments)[N]) -> RenderPass<N> {
+  begin_rendering(std::span<const ResourceAccess>(attachments));
+
+  return RenderPass<N>(*this, attachments);
+}
+
+inline auto Module::begin_rendering(std::span<const ResourceAccess> attachments) -> RenderPass<std::dynamic_extent> {
   const detail::SmallArray<GirResourceAccess> raw_attachments(attachments);
   gir_begin_rendering(raw(), raw_attachments.data(), raw_attachments.size());
 
-  return RenderPass(*this);
+  return RenderPass<std::dynamic_extent>(*this, attachments);
 }
 
-inline auto Module::begin_rendering(std::initializer_list<ResourceAccess> attachments) -> RenderPass {
-  return begin_rendering(std::span<const ResourceAccess>(attachments.begin(), attachments.size()));
+template <usize N>
+auto Module::begin_rendering_area(
+  const ResourceAccess (&attachments)[N], const Extent2D& render_area, u32 layer_count, u32 view_mask
+) -> RenderPass<N> {
+  begin_rendering_area(std::span<const ResourceAccess>(attachments), render_area, layer_count, view_mask);
+
+  return RenderPass<N>(*this, attachments);
 }
 
 inline auto Module::begin_rendering_area(
   std::span<const ResourceAccess> attachments, const Extent2D& render_area, u32 layer_count, u32 view_mask
-) -> RenderPass {
+) -> RenderPass<std::dynamic_extent> {
   const detail::SmallArray<GirResourceAccess> raw_attachments(attachments);
   const auto raw_area = std::bit_cast<GirExtent2D>(render_area);
   gir_begin_rendering_area(raw(), raw_attachments.data(), raw_attachments.size(), &raw_area, layer_count, view_mask);
 
-  return RenderPass(*this);
+  return RenderPass<std::dynamic_extent>(*this, attachments);
 }
 
-inline auto Module::begin_rendering_area(
-  std::initializer_list<ResourceAccess> attachments, const Extent2D& render_area, u32 layer_count, u32 view_mask
-) -> RenderPass {
-  return begin_rendering_area(
-    std::span<const ResourceAccess>(attachments.begin(), attachments.size()),
-    render_area,
-    layer_count,
-    view_mask
-  );
+template <usize N>
+auto Module::begin_compute(const ResourceAccess (&attachments)[N]) -> ComputePass<N> {
+  begin_compute(std::span<const ResourceAccess>(attachments));
+
+  return ComputePass<N>(*this, attachments);
 }
 
-inline auto Module::begin_compute(std::span<const ResourceAccess> attachments) -> ComputePass {
+inline auto Module::begin_compute(std::span<const ResourceAccess> attachments) -> ComputePass<std::dynamic_extent> {
   const detail::SmallArray<GirResourceAccess> raw_attachments(attachments);
   gir_begin_compute(raw(), raw_attachments.data(), raw_attachments.size());
 
-  return ComputePass(*this);
-}
-
-inline auto Module::begin_compute(std::initializer_list<ResourceAccess> attachments) -> ComputePass {
-  return begin_compute(std::span<const ResourceAccess>(attachments.begin(), attachments.size()));
+  return ComputePass<std::dynamic_extent>(*this, attachments);
 }
 } // namespace gir

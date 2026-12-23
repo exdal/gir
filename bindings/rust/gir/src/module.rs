@@ -11,11 +11,11 @@ use gir_sys as sys;
 
 use crate::recorder::{Callback, PanicSlot, trampoline};
 use crate::{
-    Access, Allocator, BlendPreset, BufferCopy, BufferImageCopy, BufferInfo, BufferView, ClearValue, ColorBlendState,
-    Context, DepthState, Domain, Driver, DynamicState, Error, Extent2D, Filter, Format, ImageCopy, ImageInfo,
-    ImageViewType, IndexType, PipelineId, PrimitiveTopology, RasterizationState, Recorder, Rect2DSpec, Result, Sampler,
-    Samples, SpecValue, StencilState, Submitted, Subresource, Swapchain, SyncPoint, ValueId, Viewport, with_cstr,
-    with_opt_cstr,
+    Access, Allocator, Attachments, BlendPreset, BufferCopy, BufferImageCopy, BufferInfo, BufferView, ClearValue,
+    ColorBlendState, Context, DepthState, Domain, Driver, DynamicState, Error, Extent2D, Filter, Format, ImageCopy,
+    ImageInfo, ImageViewType, IndexType, PassIds, PipelineId, PrimitiveTopology, RasterizationState, Recorder,
+    Rect2DSpec, Result, Sampler, Samples, SpecValue, StencilState, Submitted, Subresource, Swapchain, SyncPoint,
+    ValueId, Viewport, with_cstr, with_opt_cstr,
 };
 
 /// Calls a module function on a module that is live for the borrow, and gir copies what it reads.
@@ -73,6 +73,8 @@ pub struct Module<'c> {
     owner: Owner<'c>,
     // boxed record closures, at addresses gir holds until the frame runs
     callbacks: Vec<NonNull<Callback<'c>>>,
+    // what the last opened pass declared, which its end gives back
+    pass_ids: Vec<ValueId>,
     panic: Rc<PanicSlot>,
     _callbacks: PhantomData<Box<Callback<'c>>>,
 }
@@ -86,6 +88,7 @@ impl<'c> Module<'c> {
             raw,
             owner: Owner::Context(context),
             callbacks: Vec::new(),
+            pass_ids: Vec::new(),
             panic: Rc::default(),
             _callbacks: PhantomData,
         }
@@ -100,6 +103,7 @@ impl<'c> Module<'c> {
             raw: NonNull::new(raw).expect("gir_module_new failed to allocate"),
             owner: Owner::Standalone,
             callbacks: Vec::new(),
+            pass_ids: Vec::new(),
             panic: Rc::default(),
             _callbacks: PhantomData,
         }
@@ -431,22 +435,22 @@ impl<'c> Module<'c> {
 
     /// Opens a render pass over `attachments`, every resource the pass uses with its access. It
     /// is open until [`RenderPass::end_rendering`], and until then nothing else records on the module.
-    pub fn begin_rendering(&mut self, attachments: &[(ValueId, Access)]) -> &mut RenderPass<'c> {
+    pub fn begin_rendering<A: Attachments + ?Sized>(&mut self, attachments: &A) -> &mut RenderPass<'c, A::Ids> {
         let module = self.raw();
-        with_accesses(attachments, |data, len| {
+        with_accesses(attachments.as_attachments(), |data, len| {
             module_call!(gir_begin_rendering(module, data, len))
         });
 
-        RenderPass::of(self)
+        RenderPass::open(self, attachments.as_attachments())
     }
 
     /// [`Module::begin_rendering`] with an explicit area, layer count and multiview mask.
-    pub fn begin_rendering_area(
-        &mut self, attachments: &[(ValueId, Access)], render_area: &Extent2D, layer_count: u32, view_mask: u32,
-    ) -> &mut RenderPass<'c> {
+    pub fn begin_rendering_area<A: Attachments + ?Sized>(
+        &mut self, attachments: &A, render_area: &Extent2D, layer_count: u32, view_mask: u32,
+    ) -> &mut RenderPass<'c, A::Ids> {
         let module = self.raw();
         let area = mirror(render_area);
-        with_accesses(attachments, |data, len| {
+        with_accesses(attachments.as_attachments(), |data, len| {
             module_call!(gir_begin_rendering_area(
                 module,
                 data,
@@ -457,17 +461,17 @@ impl<'c> Module<'c> {
             ))
         });
 
-        RenderPass::of(self)
+        RenderPass::open(self, attachments.as_attachments())
     }
 
     /// Opens a compute pass over `attachments`, which is open until [`ComputePass::end_compute`].
-    pub fn begin_compute(&mut self, attachments: &[(ValueId, Access)]) -> &mut ComputePass<'c> {
+    pub fn begin_compute<A: Attachments + ?Sized>(&mut self, attachments: &A) -> &mut ComputePass<'c, A::Ids> {
         let module = self.raw();
-        with_accesses(attachments, |data, len| {
+        with_accesses(attachments.as_attachments(), |data, len| {
             module_call!(gir_begin_compute(module, data, len))
         });
 
-        ComputePass::of(self)
+        ComputePass::open(self, attachments.as_attachments())
     }
 }
 
@@ -563,20 +567,25 @@ impl fmt::Debug for Program {
 /// An open render pass, which is the module seen as one. It has to be ended with
 /// [`RenderPass::end_rendering`], and one that is not is a recording error and is dropped.
 #[repr(transparent)]
-pub struct RenderPass<'c> {
+pub struct RenderPass<'c, I> {
     module: Module<'c>,
+    _ids: PhantomData<I>,
 }
 
 /// An open compute pass, which has to be ended with [`ComputePass::end_compute`].
 #[repr(transparent)]
-pub struct ComputePass<'c> {
+pub struct ComputePass<'c, I> {
     module: Module<'c>,
+    _ids: PhantomData<I>,
 }
 
 /// The builders both passes have.
 macro_rules! pass_methods {
     ($c:lifetime) => {
-        fn of<'m>(module: &'m mut Module<$c>) -> &'m mut Self {
+        fn open<'m>(module: &'m mut Module<$c>, attachments: &[(ValueId, Access)]) -> &'m mut Self {
+            module.pass_ids.clear();
+            module.pass_ids.extend(attachments.iter().map(|&(id, _)| id));
+
             // SAFETY: the pass is a transparent Module, borrowed for as long
             unsafe { &mut *core::ptr::from_mut(module).cast() }
         }
@@ -710,14 +719,18 @@ macro_rules! pass_methods {
     };
 }
 
-impl<'c> RenderPass<'c> {
+impl<'c, I: PassIds> RenderPass<'c, I> {
     pass_methods!('c);
 
-    /// Ends the pass and gives the module back. Nothing records on the pass after.
-    pub fn end_rendering(&mut self) -> &mut Module<'c> {
+    /// Ends the pass and gives back the ids it was opened with, in the same order:
+    /// `let [lit, albedo] = module.begin_rendering(&[..])...end_rendering();`.
+    /// See [`Attachments`] for which passes give ids.
+    ///
+    /// An id never changes. From here on it means the resource as this pass leaves it.
+    pub fn end_rendering(&mut self) -> I {
         module_call!(gir_end_rendering(self.raw()));
 
-        &mut self.module
+        I::from_ids(&self.module.pass_ids)
     }
 
     pub fn bind_graphics_pipeline(&mut self, pipeline: PipelineId) -> &mut Self {
@@ -973,14 +986,18 @@ impl<'c> RenderPass<'c> {
     }
 }
 
-impl<'c> ComputePass<'c> {
+impl<'c, I: PassIds> ComputePass<'c, I> {
     pass_methods!('c);
 
-    /// Ends the pass and gives the module back. Nothing records on the pass after.
-    pub fn end_compute(&mut self) -> &mut Module<'c> {
+    /// Ends the pass and gives back the ids it was opened with, in the same order:
+    /// `let [depth, hiz] = module.begin_compute(&[..])...end_compute();`.
+    /// See [`Attachments`] for which passes give ids.
+    ///
+    /// An id never changes. From here on it means the resource as this pass leaves it.
+    pub fn end_compute(&mut self) -> I {
         module_call!(gir_end_compute(self.raw()));
 
-        &mut self.module
+        I::from_ids(&self.module.pass_ids)
     }
 
     pub fn bind_compute_pipeline(&mut self, pipeline: PipelineId) -> &mut Self {
@@ -1035,13 +1052,13 @@ impl<'c> ComputePass<'c> {
     }
 }
 
-impl fmt::Debug for RenderPass<'_> {
+impl<I> fmt::Debug for RenderPass<'_, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RenderPass").field("module", &self.module).finish()
     }
 }
 
-impl fmt::Debug for ComputePass<'_> {
+impl<I> fmt::Debug for ComputePass<'_, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ComputePass").field("module", &self.module).finish()
     }

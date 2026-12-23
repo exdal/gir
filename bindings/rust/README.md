@@ -27,7 +27,8 @@
   - A `Module` dropped without `submit` records nothing, and the next `begin`, or the context's drop, aborts its frame.
 - **Passes borrow the module:**
   - `module.begin_rendering(&[(id, Access::COLOR_RW)])` returns a `&mut RenderPass` that carries the pass-only methods (binds, state, push constants, draws, `record`). It points into the module, so a whole chain can be kept: `let pass = module.begin_rendering(..).with_name(..).bind_graphics_pipeline(..);`.
-  - `end_rendering()` closes the chain and gives the module back: `.draw(3, 1).end_rendering();`. A pass that is never ended is a recording error, and so is using one after its end.
+  - `end_rendering()` closes the chain: `.draw(3, 1).end_rendering();`. A pass that is never ended is a recording error, and so is using one after its end.
+  - An end gives back the ids the pass was opened with, in the same order: `let [lit, albedo] = module.begin_rendering(&[..])...end_rendering();`. They are the same ids, which from there on mean the resources as the pass leaves them, so using them or the old names is the same. A pass opened over a slice or a `Vec` gives `()`, since its length is only known at run time.
   - `begin_compute` returns a `&mut ComputePass` the same way, and `end_compute` ends it.
   - Calls that are only valid between passes live on `Module`.
 - **`record(closure)`:**
