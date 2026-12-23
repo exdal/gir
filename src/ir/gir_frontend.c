@@ -438,8 +438,10 @@ gir_view(
 
     const GirValueId id = gir_ssa_view(module, tip, range, format, view_type);
 
+    // adding can move the handles, so they are only read after it
+    const u32 index = gir_frontend_add(module, id, root, 0);
+    GirHandle *view = &module->handles.data[index];
     // the view is what the handle lowers to while the tip stays
-    GirHandle *view = &module->handles.data[gir_frontend_add(module, id, root, 0)];
     view->lowered_tip = tip;
     view->lowered = id;
 

@@ -2175,12 +2175,36 @@ test_what_is_no_image_has_no_image_info(void) {
     gir_module_free(module);
 }
 
+// a view that makes the handles grow has to be written where they moved to
+static void
+test_views_are_kept_as_the_handles_grow(void) {
+    GirModule *module = gir_module_new();
+    const GirImageInfo info = {
+        .extent = {64, 64, 1},
+        .format = GIR_FORMAT_R32_FLOAT,
+        .usage = GIR_IMAGE_USAGE_STORAGE,
+        .mip_levels = 7,
+    };
+    const GirValueId image = gir_transient_image(module, &info);
+    for (u32 i = 0; i < 100; i++) {
+        const GirValueId mip = gir_mip(module, image, i % 7);
+        const GirHandle *handle = &module->handles.data[module->handle_of.data[mip]];
+        CHECK(handle->id == mip && handle->lowered == mip && handle->lowered_tip == image);
+    }
+
+    const GirConstructImage *construct = &gir_module_get(module, image)->construct_image;
+    CHECK(gir_module_resolve_access(module, construct->initial_access) == GIR_ACCESS_NONE);
+    CHECK(module->errors == 0);
+    gir_module_free(module);
+}
+
 int
 main(void) {
     test_a_transient_image_tells_what_it_was_made_with();
     test_a_view_tells_its_own_part_of_the_image();
     test_imports_and_swapchain_images_tell_what_they_know();
     test_what_is_no_image_has_no_image_info();
+    test_views_are_kept_as_the_handles_grow();
     test_a_domain_after_a_copy_or_fill_moves_it();
     test_a_dropped_call_leaves_the_copy_before_it();
     test_a_skipped_copy_leaves_the_copy_before_it();
