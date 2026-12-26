@@ -109,6 +109,8 @@ struct Env {
     // VK_KHR_ray_tracing_pipeline too, on the same envs
     GIR_BOOL has_ray_tracing;
     u32 max_recursion_depth;
+    // VK_EXT_mesh_shader with task shaders and count draws, on the same envs
+    GIR_BOOL has_mesh;
 };
 
 static VkDebugUtilsMessengerCreateInfoEXT
@@ -176,7 +178,7 @@ has_device_extension(VkPhysicalDevice device, const char *name) {
 static GIR_BOOL
 pick_device(
     Env *env, GIR_BOOL *has_bda, GIR_BOOL *has_maintenance4, GIR_BOOL *has_acceleration,
-    GIR_BOOL *has_ray_tracing
+    GIR_BOOL *has_ray_tracing, GIR_BOOL *has_mesh
 ) {
     u32 len = 0;
     vkEnumeratePhysicalDevices(env->instance, &len, GIR_NULLPTR);
@@ -196,6 +198,7 @@ pick_device(
         GIR_BOOL is_maintenance4 = false;
         GIR_BOOL is_acceleration = false;
         GIR_BOOL is_ray_tracing = false;
+        GIR_BOOL is_mesh = false;
         if (env->is_legacy) {
             // Vulkan 1.1 only has the feature structs of its own version and of extensions
             VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
@@ -215,8 +218,12 @@ pick_device(
                 is_capable = timeline.timelineSemaphore;
             }
         } else if (properties.apiVersion >= VK_API_VERSION_1_3) {
+            VkPhysicalDeviceMeshShaderFeaturesEXT mesh = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+            };
             VkPhysicalDeviceRayTracingPipelineFeaturesKHR ray_tracing = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
+                .pNext = &mesh,
             };
             VkPhysicalDeviceRayQueryFeaturesKHR ray_query = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
@@ -253,6 +260,8 @@ pick_device(
             is_ray_tracing =
                 is_acceleration && ray_tracing.rayTracingPipeline &&
                 has_device_extension(devices[i], VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+            is_mesh = features12.drawIndirectCount && mesh.meshShader && mesh.taskShader &&
+                      has_device_extension(devices[i], VK_EXT_MESH_SHADER_EXTENSION_NAME);
         }
 
         if (!is_capable) {
@@ -306,6 +315,7 @@ pick_device(
         *has_maintenance4 = is_maintenance4;
         *has_acceleration = is_acceleration;
         *has_ray_tracing = is_ray_tracing;
+        *has_mesh = is_mesh;
     }
 
     free(devices);
@@ -412,7 +422,15 @@ env_init(Env *env, EnvKind kind) {
     GIR_BOOL has_maintenance4 = false;
     GIR_BOOL has_acceleration = false;
     GIR_BOOL has_ray_tracing = false;
-    if (!pick_device(env, &has_bda, &has_maintenance4, &has_acceleration, &has_ray_tracing)) {
+    GIR_BOOL has_mesh = false;
+    if (!pick_device(
+            env,
+            &has_bda,
+            &has_maintenance4,
+            &has_acceleration,
+            &has_ray_tracing,
+            &has_mesh
+        )) {
         return 1;
     }
 
@@ -484,9 +502,15 @@ env_init(Env *env, EnvKind kind) {
         .pNext = &ray_query_features,
         .accelerationStructure = VK_TRUE,
     };
+    VkPhysicalDeviceMeshShaderFeaturesEXT mesh_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+        .pNext = has_acceleration ? (void *)&acceleration_features : GIR_NULLPTR,
+        .taskShader = VK_TRUE,
+        .meshShader = VK_TRUE,
+    };
     VkPhysicalDeviceVulkan13Features features13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .pNext = has_acceleration ? (void *)&acceleration_features : GIR_NULLPTR,
+        .pNext = has_mesh ? (void *)&mesh_features : mesh_features.pNext,
         .synchronization2 = has_sync2 ? VK_TRUE : VK_FALSE,
         .dynamicRendering = has_dynamic_rendering ? VK_TRUE : VK_FALSE,
         // LocalSizeId, which specialized local sizes compile to
@@ -495,6 +519,7 @@ env_init(Env *env, EnvKind kind) {
     VkPhysicalDeviceVulkan12Features features12 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &features13,
+        .drawIndirectCount = has_mesh ? VK_TRUE : VK_FALSE,
         .timelineSemaphore = has_timeline ? VK_TRUE : VK_FALSE,
         .bufferDeviceAddress = has_bda ? VK_TRUE : VK_FALSE,
     };
@@ -502,7 +527,7 @@ env_init(Env *env, EnvKind kind) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         .timelineSemaphore = VK_TRUE,
     };
-    const char *device_extensions[6];
+    const char *device_extensions[7];
     u32 device_extensions_len = 0;
     if (is_legacy && has_timeline) {
         device_extensions[device_extensions_len++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
@@ -520,6 +545,10 @@ env_init(Env *env, EnvKind kind) {
 
     if (has_ray_tracing) {
         device_extensions[device_extensions_len++] = VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME;
+    }
+
+    if (has_mesh) {
+        device_extensions[device_extensions_len++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
     }
 
     const VkDeviceCreateInfo device_info = {
@@ -562,6 +591,11 @@ env_init(Env *env, EnvKind kind) {
 
     if (has_bda) {
         env->features |= GIR_VULKAN_FEATURE_BUFFER_DEVICE_ADDRESS;
+    }
+
+    if (has_mesh) {
+        env->has_mesh = true;
+        env->features |= GIR_VULKAN_FEATURE_MESH_SHADER;
     }
 
     if (has_acceleration) {
@@ -1546,6 +1580,8 @@ struct Gfx {
     GirVulkanContext *context;
     GirDriver driver;
     GirPipelineId pipeline;
+    // a mesh pipeline has a task and a mesh stage instead of the vertex one
+    Blob task;
     Blob vertex;
     Blob fragment;
     GirBuffer readback;
@@ -1562,6 +1598,7 @@ gfx_free(Gfx *gfx) {
         gfx->driver.destroy_pipeline(gfx->driver.user, gfx->pipeline);
     }
 
+    free(gfx->task.code);
     free(gfx->vertex.code);
     free(gfx->fragment.code);
     if (gfx->context) {
@@ -1583,6 +1620,33 @@ gfx_shader(GirShaderStage stage, const Blob *blob, const GfxShader *shader) {
             .push_constant_size = shader->push_constant_size,
         },
     };
+}
+
+// the pipeline and the buffer that pictures are read back from
+static GIR_BOOL
+gfx_create(Gfx *gfx, const GirPipelineInfo *info) {
+    const GirResult result = gfx->driver.create_pipeline(gfx->driver.user, info, &gfx->pipeline);
+    CHECK(result == GIR_SUCCESS);
+    if (result != GIR_SUCCESS) {
+        fprintf(stderr, "%s: create_pipeline failed: GirResult %d\n", info->name, (int)result);
+        gfx->pipeline = GIR_INVALID_PIPELINE;
+
+        return false;
+    }
+
+    if (!make_buffer(
+            gfx->context,
+            TARGET_SIZE * TARGET_SIZE * 4,
+            GIR_BUFFER_USAGE_TRANSFER_DST,
+            GIR_MEMORY_LOCATION_GPU_TO_CPU,
+            &gfx->readback
+        )) {
+        return false;
+    }
+
+    gfx->pixels = gfx->readback.mapped;
+
+    return true;
 }
 
 // a pipeline of the two shaders, one vec3 position per vertex laid out from the vertex inputs
@@ -1612,28 +1676,8 @@ gfx_new(
         .shaders_len = ARRAY_LEN(shaders),
         .shaders = shaders,
     };
-    const GirResult result = gfx->driver.create_pipeline(gfx->driver.user, &info, &gfx->pipeline);
-    CHECK(result == GIR_SUCCESS);
-    if (result != GIR_SUCCESS) {
-        fprintf(stderr, "%s: create_pipeline failed: GirResult %d\n", fragment->name, (int)result);
-        gfx->pipeline = GIR_INVALID_PIPELINE;
 
-        return false;
-    }
-
-    if (!make_buffer(
-            gfx->context,
-            TARGET_SIZE * TARGET_SIZE * 4,
-            GIR_BUFFER_USAGE_TRANSFER_DST,
-            GIR_MEMORY_LOCATION_GPU_TO_CPU,
-            &gfx->readback
-        )) {
-        return false;
-    }
-
-    gfx->pixels = gfx->readback.mapped;
-
-    return true;
+    return gfx_create(gfx, &info);
 }
 
 // copies the rendered image to the readback buffer and returns the value that keeps it
@@ -2536,6 +2580,139 @@ case_static_viewport(
     }
 
     gfx_free(&gfx);
+}
+
+// checks the middle of every cell of the 8 by 8 grid, a row of bits says which are filled
+static void
+cell_pixels(const u8 *pixels, const u8 filled[8], const char *what) {
+    PixelCheck checks[64];
+    for (u32 i = 0; i < 64; i++) {
+        const GIR_BOOL is_filled = ((filled[i / 8] >> (i % 8)) & 1) != 0;
+        checks[i] = (PixelCheck){i % 8 * 8 + 4, i / 8 * 8 + 4, is_filled ? RED : CLEAR_COLOR};
+    }
+
+    verify_pixels(pixels, checks, ARRAY_LEN(checks), what);
+}
+
+typedef enum MeshDraw { MESH_DRAW_DIRECT, MESH_DRAW_INDIRECT, MESH_DRAW_COUNT } MeshDraw;
+
+// every task workgroup fills the cell of its id
+static void
+case_mesh_tasks(const Env *env, MeshDraw draw) {
+    static const char *const names[] = {"direct", "indirect", "indirect count"};
+    char what[128];
+    snprintf(what, sizeof(what), "%s: mesh tasks, %s", env->label, names[draw]);
+    snprintf(current_env, sizeof(current_env), "%s", what);
+    Gfx gfx = {.pipeline = GIR_INVALID_PIPELINE};
+    gfx.context = new_context(env, env->model);
+    if (!gfx.context) {
+        return;
+    }
+
+    static const GfxShader CELLS_TASK = {.name = "cells.task"};
+    static const GfxShader CELLS_MESH = {.name = "cells.mesh", .push_constant_size = sizeof(Push)};
+    gfx.driver = gir_vulkan_driver(gfx.context);
+    gfx.task = load_shader(CELLS_TASK.name);
+    gfx.vertex = load_shader(CELLS_MESH.name);
+    gfx.fragment = load_shader(COLOR_FRAG.name);
+    const GirShaderInfo shaders[] = {
+        gfx_shader(GIR_SHADER_STAGE_TASK, &gfx.task, &CELLS_TASK),
+        gfx_shader(GIR_SHADER_STAGE_MESH, &gfx.vertex, &CELLS_MESH),
+        gfx_shader(GIR_SHADER_STAGE_FRAGMENT, &gfx.fragment, &COLOR_FRAG),
+    };
+    const GirPipelineInfo info = {
+        .name = CELLS_MESH.name,
+        .shaders_len = ARRAY_LEN(shaders),
+        .shaders = shaders,
+    };
+    // the count draw may start two commands at the second one, but its count buffer says one
+    const u32 commands[9] = {8, 8, 1, 3, 1, 1, 1, 4, 1};
+    const u32 counts[2] = {2, 1};
+    GirBuffer commands_whole = {0};
+    GirBuffer commands_view = {0};
+    GirBuffer counts_whole = {0};
+    GirBuffer counts_view = {0};
+    if (gfx_create(&gfx, &info) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_INDIRECT,
+            commands,
+            sizeof(commands),
+            256,
+            &commands_whole,
+            &commands_view
+        ) &&
+        upload(
+            gfx.context,
+            GIR_BUFFER_USAGE_INDIRECT,
+            counts,
+            sizeof(counts),
+            256,
+            &counts_whole,
+            &counts_view
+        )) {
+        const u32 stride = GIR_DRAW_MESH_TASKS_INDIRECT_STRIDE;
+        GirModule *module = gir_module_new();
+        const GirValueId draws =
+            gir_ssa_import_buffer(module, &commands_view, GIR_ACCESS_HOST_WRITE);
+        const GirValueId count = gir_ssa_import_buffer(module, &counts_view, GIR_ACCESS_HOST_WRITE);
+        begin_color_pass(
+            &gfx,
+            module,
+            cleared_color(module, color_target(module)),
+            GIR_FRONT_FACE_CLOCKWISE
+        );
+        const Push constants = make_push(RED_F, 0, 0);
+        push(module, &constants);
+        u8 filled[8] = {0};
+        switch (draw) {
+        case MESH_DRAW_DIRECT:
+            gir_draw_mesh_tasks(module, 4, 2, 1);
+            filled[0] = 0xF;
+            filled[1] = 0xF;
+            break;
+        case MESH_DRAW_INDIRECT:
+            gir_ssa_draw_mesh_tasks_indirect(module, draws, 1, (u64)stride * 2, stride);
+            filled[0] = 0x1;
+            filled[1] = 0x1;
+            filled[2] = 0x1;
+            filled[3] = 0x1;
+            break;
+        case MESH_DRAW_COUNT:
+            gir_ssa_draw_mesh_tasks_indirect_count(module, draws, stride, count, 4, 2, stride);
+            filled[0] = 0x7;
+            break;
+        }
+
+        GirValueId rendered;
+        gir_ssa_end_rendering(module, &rendered);
+        if (gfx_run(&gfx, module, gfx_copy(&gfx, module, rendered), what)) {
+            cell_pixels(gfx.pixels, filled, what);
+        }
+
+        gir_module_free(module);
+    }
+
+    free_upload(gfx.context, &commands_whole);
+    free_upload(gfx.context, &counts_whole);
+    gfx_free(&gfx);
+}
+
+static void
+test_mesh_tasks(const Env *env) {
+    if (!env->has_mesh) {
+        printf(
+            "note: %s: needs a Vulkan 1.3 env on a device with VK_EXT_mesh_shader, "
+            "skipping mesh tasks\n",
+            env->label
+        );
+
+        return;
+    }
+
+    case_mesh_tasks(env, MESH_DRAW_DIRECT);
+    case_mesh_tasks(env, MESH_DRAW_INDIRECT);
+    case_mesh_tasks(env, MESH_DRAW_COUNT);
 }
 
 static void
@@ -7038,6 +7215,7 @@ test_env(const Env *env) {
     test_storage_image(env);
     test_bindless(env);
     test_graphics(env);
+    test_mesh_tasks(env);
     case_cross_queue(env, GIR_DOMAIN_COMPUTE, GIR_DOMAIN_GRAPHICS);
     case_cross_queue(env, GIR_DOMAIN_GRAPHICS, GIR_DOMAIN_COMPUTE);
     case_back_to_back(env, 2);

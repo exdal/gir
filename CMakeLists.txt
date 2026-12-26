@@ -119,7 +119,7 @@ endif()
 
 find_package(Vulkan COMPONENTS glslc)
 if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
-    file(GLOB GIR_TEST_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.comp ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.vert ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.frag ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rgen ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rmiss ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rchit ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rint ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rcall)
+    file(GLOB GIR_TEST_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.comp ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.vert ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.frag ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.task ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.mesh ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rgen ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rmiss ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rchit ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rint ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/*.rcall)
     set(GIR_TEST_SPIRV)
     foreach(shader ${GIR_TEST_SHADERS})
         get_filename_component(shader_name ${shader} NAME)
@@ -127,8 +127,8 @@ if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
         # Vulkan 1.1 devices only take SPIR-V 1.3, and LocalSizeId needs SPIR-V 1.5
         if(shader_name MATCHES "^add_spec")
             set(shader_env vulkan1.3)
-        elseif(shader_name MATCHES "^(ray_query|rt)")
-            # GL_EXT_ray_query and GL_EXT_ray_tracing need SPIR-V 1.4
+        elseif(shader_name MATCHES "^(ray_query|rt|cells)")
+            # GL_EXT_ray_query, GL_EXT_ray_tracing and GL_EXT_mesh_shader need SPIR-V 1.4
             set(shader_env vulkan1.2)
         else()
             set(shader_env vulkan1.1)

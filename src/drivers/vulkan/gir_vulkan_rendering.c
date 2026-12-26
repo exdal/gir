@@ -717,6 +717,60 @@ gir_vulkan_cmd_draw_indirect(
     }
 }
 
+// the functions are null without GIR_VULKAN_FEATURE_MESH_SHADER
+static void
+gir_vulkan_cmd_draw_mesh_tasks(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z) {
+    const VkCommandBuffer buffer = gir_vulkan_rendering_buffer(frame, list);
+    if (!buffer) {
+        return;
+    }
+
+    const GirVulkanFunctions *fn = &frame->context->fn;
+    if (!fn->vkCmdDrawMeshTasksEXT) {
+        gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+
+        return;
+    }
+
+    fn->vkCmdDrawMeshTasksEXT(buffer, x, y, z);
+}
+
+static void
+gir_vulkan_cmd_draw_mesh_tasks_indirect(
+    GirDriverFrame *frame, GirCommandList list, const GirIndirectDraw *draw
+) {
+    const VkCommandBuffer buffer = gir_vulkan_rendering_buffer(frame, list);
+    if (!buffer) {
+        return;
+    }
+
+    const GirVulkanFunctions *fn = &frame->context->fn;
+    const GIR_BOOL is_supported = draw->has_count_buffer
+                                      ? fn->vkCmdDrawMeshTasksIndirectCountEXT != GIR_NULLPTR
+                                      : fn->vkCmdDrawMeshTasksIndirectEXT != GIR_NULLPTR;
+    if (!is_supported) {
+        gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
+
+        return;
+    }
+
+    const VkBuffer commands = gir_vulkan_buffer_handle(&draw->buffer);
+    const u64 offset = draw->buffer.offset + draw->offset;
+    if (draw->has_count_buffer) {
+        fn->vkCmdDrawMeshTasksIndirectCountEXT(
+            buffer,
+            commands,
+            offset,
+            gir_vulkan_buffer_handle(&draw->count_buffer),
+            draw->count_buffer.offset + draw->count_offset,
+            draw->max_count,
+            draw->stride
+        );
+    } else {
+        fn->vkCmdDrawMeshTasksIndirectEXT(buffer, commands, offset, draw->count, draw->stride);
+    }
+}
+
 void
 gir_vulkan_rendering_ops(const GirVulkanContext *context, GirDriver *driver) {
     const GIR_BOOL is_render_pass =
@@ -732,4 +786,6 @@ gir_vulkan_rendering_ops(const GirVulkanContext *context, GirDriver *driver) {
     driver->cmd_draw = gir_vulkan_cmd_draw;
     driver->cmd_draw_indexed = gir_vulkan_cmd_draw_indexed;
     driver->cmd_draw_indirect = gir_vulkan_cmd_draw_indirect;
+    driver->cmd_draw_mesh_tasks = gir_vulkan_cmd_draw_mesh_tasks;
+    driver->cmd_draw_mesh_tasks_indirect = gir_vulkan_cmd_draw_mesh_tasks_indirect;
 }

@@ -1,0 +1,28 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+// fills one cell of an 8 by 8 grid over the target
+layout(local_size_x = 1) in;
+layout(triangles, max_vertices = 4, max_primitives = 2) out;
+
+struct Payload {
+    uvec2 cell;
+};
+
+taskPayloadSharedEXT Payload payload;
+
+layout(push_constant) uniform Push {
+    vec4 color;
+    vec4 offset;
+} push;
+
+void main() {
+    SetMeshOutputsEXT(4, 2);
+    for (uint i = 0; i < 4; i++) {
+        const vec2 corner = vec2(payload.cell + uvec2(i & 1, i >> 1));
+        gl_MeshVerticesEXT[i].gl_Position = vec4(corner * 0.25 - 1.0 + push.offset.xy, 0.0, 1.0);
+    }
+
+    gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0, 1, 2);
+    gl_PrimitiveTriangleIndicesEXT[1] = uvec3(2, 1, 3);
+}

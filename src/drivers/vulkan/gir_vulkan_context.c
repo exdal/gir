@@ -76,6 +76,15 @@ gir_vulkan_load_features(GirVulkanContext *context) {
         }
     }
 
+    if (features & GIR_VULKAN_FEATURE_MESH_SHADER) {
+        GIR_VK_DEVICE(fn, device, vkCmdDrawMeshTasksEXT);
+        GIR_VK_DEVICE(fn, device, vkCmdDrawMeshTasksIndirectEXT);
+        GIR_VK_DEVICE(fn, device, vkCmdDrawMeshTasksIndirectCountEXT);
+        if (!fn->vkCmdDrawMeshTasksEXT || !fn->vkCmdDrawMeshTasksIndirectEXT) {
+            return false;
+        }
+    }
+
     GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndirectCount, vkCmdDrawIndirectCountKHR);
     GIR_VK_DEVICE_OR(fn, device, vkCmdDrawIndexedIndirectCount, vkCmdDrawIndexedIndirectCountKHR);
 

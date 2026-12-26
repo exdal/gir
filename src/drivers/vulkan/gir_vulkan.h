@@ -125,6 +125,11 @@ struct GirVulkanFunctions {
     PFN_vkCreateRayTracingPipelinesKHR vkCreateRayTracingPipelinesKHR;
     PFN_vkGetRayTracingShaderGroupHandlesKHR vkGetRayTracingShaderGroupHandlesKHR;
     PFN_vkCmdTraceRaysKHR vkCmdTraceRaysKHR;
+    // GIR_VULKAN_FEATURE_MESH_SHADER
+    PFN_vkCmdDrawMeshTasksEXT vkCmdDrawMeshTasksEXT;
+    PFN_vkCmdDrawMeshTasksIndirectEXT vkCmdDrawMeshTasksIndirectEXT;
+    // needs what vkCmdDrawIndirectCount does on top
+    PFN_vkCmdDrawMeshTasksIndirectCountEXT vkCmdDrawMeshTasksIndirectCountEXT;
     // Vulkan 1.2 or VK_KHR_draw_indirect_count, which the device may lack
     PFN_vkCmdDrawIndirectCount vkCmdDrawIndirectCount;
     PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCount;

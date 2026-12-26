@@ -2312,24 +2312,6 @@ gir_vulkan_abort_frame(GirDriverFrame *frame) {
     gir_vulkan_close_frame(frame);
 }
 
-static void
-gir_vulkan_unsupported_groups(GirDriverFrame *frame, GirCommandList list, u32 x, u32 y, u32 z) {
-    (void)list;
-    (void)x;
-    (void)y;
-    (void)z;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
-static void
-gir_vulkan_unsupported_mesh_indirect(
-    GirDriverFrame *frame, GirCommandList list, const GirIndirectDraw *draw
-) {
-    (void)list;
-    (void)draw;
-    gir_vulkan_fail(frame, GIR_ERROR_UNSUPPORTED);
-}
-
 void
 gir_vulkan_driver_ops(GirDriver *driver) {
     driver->create_ring = gir_vulkan_create_ring;
@@ -2363,8 +2345,6 @@ gir_vulkan_driver_ops(GirDriver *driver) {
     driver->cmd_bind_pipeline = gir_vulkan_cmd_bind_pipeline;
     driver->cmd_set_descriptors = gir_vulkan_cmd_set_descriptors;
     driver->cmd_push_constants = gir_vulkan_cmd_push_constants;
-    driver->cmd_draw_mesh_tasks = gir_vulkan_unsupported_groups;
-    driver->cmd_draw_mesh_tasks_indirect = gir_vulkan_unsupported_mesh_indirect;
     driver->cmd_dispatch = gir_vulkan_cmd_dispatch;
     driver->cmd_dispatch_indirect = gir_vulkan_cmd_dispatch_indirect;
     driver->cmd_trace_rays = gir_vulkan_cmd_trace_rays;
