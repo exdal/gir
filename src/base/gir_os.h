@@ -19,6 +19,8 @@ void gir_decommit_memory(void *ptr, u64 size);
 void gir_release_memory(void *ptr, u64 size);
 
 u64 gir_time_ns(void);
+// may return early or late
+void gir_sleep_ns(u64 ns);
 
 // null when out of memory
 typedef struct GirMutex GirMutex;

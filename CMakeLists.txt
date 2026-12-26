@@ -10,6 +10,11 @@ option(GIR_REQUIRE_VULKAN_TESTS "Fail when test_vulkan cannot build or finds no 
 option(GIR_BUILD_CPP "Add the gir_cpp target and its tests, which need a C++23 compiler" ON)
 option(GIR_BUILD_EXAMPLES "Build the examples in examples/, which fetch GLFW" OFF)
 
+# browsers have WebGPU alone, and the C++ API needs the Vulkan driver
+if(EMSCRIPTEN)
+    set(GIR_BUILD_CPP OFF)
+endif()
+
 if(WIN32)
     set(GIR_OS_SOURCE src/base/gir_os_windows.c)
 elseif(UNIX)
@@ -62,21 +67,54 @@ if(UNIX)
     find_package(Threads REQUIRED)
     target_link_libraries(gir PUBLIC Threads::Threads)
 endif()
+if(EMSCRIPTEN)
+    # the compiler overflows the default stack of 64 KiB
+    target_link_options(gir PUBLIC -sSTACK_SIZE=1MB -sALLOW_MEMORY_GROWTH=1)
+endif()
 
-add_library(gir_vulkan STATIC
-    src/drivers/vulkan/gir_vulkan_context.c
-    src/drivers/vulkan/gir_vulkan_descriptor.c
-    src/drivers/vulkan/gir_vulkan_driver.c
-    src/drivers/vulkan/gir_vulkan_memory.c
-    src/drivers/vulkan/gir_vulkan_pipeline.c
-    src/drivers/vulkan/gir_vulkan_rendering.c
-    src/drivers/vulkan/gir_vulkan_swapchain.c
-    src/drivers/vulkan/gir_vulkan_acceleration.c
-    src/drivers/vulkan/gir_vulkan_translate.c
+if(NOT EMSCRIPTEN)
+    add_library(gir_vulkan STATIC
+        src/drivers/vulkan/gir_vulkan_context.c
+        src/drivers/vulkan/gir_vulkan_descriptor.c
+        src/drivers/vulkan/gir_vulkan_driver.c
+        src/drivers/vulkan/gir_vulkan_memory.c
+        src/drivers/vulkan/gir_vulkan_pipeline.c
+        src/drivers/vulkan/gir_vulkan_rendering.c
+        src/drivers/vulkan/gir_vulkan_swapchain.c
+        src/drivers/vulkan/gir_vulkan_acceleration.c
+        src/drivers/vulkan/gir_vulkan_translate.c
+        )
+    target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include PRIVATE src)
+    target_link_libraries(gir_vulkan PUBLIC gir)
+    target_compile_options(gir_vulkan PRIVATE ${GIR_WARNINGS})
+endif()
+
+# the webgpu.h of the implementation the application links, where it differs from the standard one
+set(GIR_WEBGPU_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webgpu-headers/include
+    CACHE PATH "Directory that webgpu/webgpu.h is included from")
+
+add_library(gir_webgpu STATIC
+    src/drivers/webgpu/gir_webgpu_context.c
+    src/drivers/webgpu/gir_webgpu_driver.c
+    src/drivers/webgpu/gir_webgpu_memory.c
+    src/drivers/webgpu/gir_webgpu_pipeline.c
+    src/drivers/webgpu/gir_webgpu_rendering.c
+    src/drivers/webgpu/gir_webgpu_swapchain.c
+    src/drivers/webgpu/gir_webgpu_transfer.c
+    src/drivers/webgpu/gir_webgpu_translate.c
+    src/drivers/webgpu/gir_wgsl.c
     )
-target_include_directories(gir_vulkan PUBLIC third_party/vulkan-headers/include PRIVATE src)
-target_link_libraries(gir_vulkan PUBLIC gir)
-target_compile_options(gir_vulkan PRIVATE ${GIR_WARNINGS})
+target_include_directories(gir_webgpu PRIVATE src)
+if(EMSCRIPTEN)
+    # Dawn's port is the browser's implementation, and brings its own webgpu.h
+    target_compile_options(gir_webgpu PUBLIC --use-port=emdawnwebgpu)
+    # the port is C++ inside, which emcc only links when told to
+    target_link_options(gir_webgpu PUBLIC --use-port=emdawnwebgpu -sDEFAULT_TO_CXX)
+else()
+    target_include_directories(gir_webgpu PUBLIC ${GIR_WEBGPU_INCLUDE_DIR})
+endif()
+target_link_libraries(gir_webgpu PUBLIC gir)
+target_compile_options(gir_webgpu PRIVATE ${GIR_WARNINGS})
 
 if(GIR_BUILD_CPP)
     enable_language(CXX)
@@ -174,6 +212,19 @@ elseif(GIR_REQUIRE_VULKAN_TESTS)
     message(FATAL_ERROR "Vulkan or glslc not found, and GIR_REQUIRE_VULKAN_TESTS is on")
 else()
     message(STATUS "Vulkan or glslc not found, skipping test_vulkan")
+endif()
+
+# wgpu-native is the implementation the tests run on
+find_library(GIR_WGPU_NATIVE_LIBRARY wgpu_native)
+if(GIR_WGPU_NATIVE_LIBRARY)
+    add_executable(test_webgpu tests/test_webgpu.c)
+    target_include_directories(test_webgpu PRIVATE src)
+    target_link_libraries(test_webgpu PRIVATE gir_webgpu gir ${GIR_WGPU_NATIVE_LIBRARY})
+    target_compile_options(test_webgpu PRIVATE ${GIR_TEST_WARNINGS})
+    add_test(NAME test_webgpu COMMAND test_webgpu)
+    set_tests_properties(test_webgpu PROPERTIES TIMEOUT 120)
+else()
+    message(STATUS "wgpu-native not found, skipping test_webgpu")
 endif()
 
 if(GIR_BUILD_EXAMPLES)

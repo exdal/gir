@@ -29,6 +29,15 @@ target("gir_vulkan")
     add_packages("vulkan-headers", {public = true})
 target_end()
 
+-- links no implementation of webgpu.h, which is the application's to choose
+target("gir_webgpu")
+    set_kind("static")
+    add_deps("gir")
+    add_files("src/drivers/webgpu/*.c")
+    add_includedirs("src")
+    add_includedirs("third_party/webgpu-headers/include", {public = true})
+target_end()
+
 -- the header-only C++23 API, which consumers build with C++23
 target("gir_cpp")
     set_kind("headeronly")

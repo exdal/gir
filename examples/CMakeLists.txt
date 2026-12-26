@@ -1,3 +1,12 @@
+find_program(GIR_SLANGC slangc HINTS $ENV{VULKAN_SDK}/Bin $ENV{VULKAN_SDK}/bin)
+
+# the others open a window and draw with Vulkan
+if(EMSCRIPTEN)
+    add_subdirectory(web)
+
+    return()
+endif()
+
 include(FetchContent)
 
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -11,7 +20,6 @@ FetchContent_Declare(glfw
 FetchContent_MakeAvailable(glfw)
 
 find_package(Vulkan REQUIRED COMPONENTS glslc)
-find_program(GIR_SLANGC slangc HINTS $ENV{VULKAN_SDK}/Bin $ENV{VULKAN_SDK}/bin)
 
 set(GIR_GLSL_EXTENSIONS .vert .frag .comp .geom .tesc .tese .mesh .task .rgen .rmiss .rchit .rahit .rint .rcall)
 

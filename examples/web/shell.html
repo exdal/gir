@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gir triangle</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 16px sans-serif; }
+canvas { display: block; width: 100%; height: 100%; }
+#message { position: fixed; inset: 0; display: grid; place-items: center; padding: 1em; text-align: center; }
+#message:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="message" role="alert"></div>
+<script>
+var Module = {
+    canvas: document.getElementById('canvas'),
+    printErr: function (text) {
+        console.error(text);
+        document.getElementById('message').textContent = text;
+    },
+};
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
