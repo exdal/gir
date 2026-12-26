@@ -66,6 +66,12 @@ gir_time_ns(void) {
     return ticks / rate * 1000000000ull + ticks % rate * 1000000000ull / rate;
 }
 
+// Sleep counts milliseconds, so a shorter wait only yields
+void
+gir_sleep_ns(u64 ns) {
+    Sleep((DWORD)(ns / 1000000));
+}
+
 struct GirMutex {
     SRWLOCK lock;
 };
