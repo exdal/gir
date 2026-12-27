@@ -138,7 +138,7 @@ struct Swapchain {
   auto operator==(const Swapchain&) const -> bool = default;
 };
 
-// a sampler the application owns, a VkSampler under Vulkan
+// a sampler the application owns, a VkSampler under Vulkan and a WGPUSampler under WebGPU
 struct Sampler {
   u64 handle = 0;
 

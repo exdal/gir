@@ -1,7 +1,7 @@
 #pragma once
 
 // gir's C++ API over its C API, whose headers stay reachable as gir/gir.h
-// gir/vulkan.hpp adds the Vulkan driver
+// gir/vulkan.hpp adds the Vulkan driver, and gir/webgpu.hpp the WebGPU one
 
 #include "gir/allocator.hpp"
 #include "gir/base.hpp"

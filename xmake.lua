@@ -46,13 +46,21 @@ target("gir_cpp")
     add_headerfiles("bindings/cpp/include/(gir/*.hpp)")
 target_end()
 
+-- the same headers over the WebGPU driver, for gir/webgpu.hpp in place of gir/vulkan.hpp
+target("gir_cpp_webgpu")
+    set_kind("headeronly")
+    add_deps("gir", "gir_webgpu", {public = true})
+    add_includedirs("bindings/cpp/include", {public = true})
+    add_headerfiles("bindings/cpp/include/(gir/*.hpp)")
+target_end()
+
 -- the C++ API's GPU tests, which need the Vulkan SDK: xmake build test_cpp, then xmake run test_cpp
 target("test_cpp")
     set_kind("binary")
     set_default(false)
     set_languages("gnu11", "c++23")
     add_deps("gir_cpp")
-    add_files("bindings/cpp/tests/*.cpp")
+    add_files("bindings/cpp/tests/test_cpp.cpp", "bindings/cpp/tests/test_cpp_api.cpp")
     -- the rule writes the SPIR-V to its default directory, which the define below names
     add_rules("utils.glsl2spv", {targetenv = "vulkan1.1"})
     add_files("tests/shaders/add.comp", "tests/shaders/tri.vert", "tests/shaders/color.frag")

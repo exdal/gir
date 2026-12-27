@@ -8,6 +8,8 @@ links = "gir"
 build = "build.rs"
 
 [features]
+# the WebGPU driver, on the webgpu.h implementation the program links
+webgpu = []
 # regenerates src/bindings.rs from the headers, needs libclang
 generate = ["dep:bindgen"]
 

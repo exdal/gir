@@ -1,5 +1,6 @@
 //! Pipeline declarations and the graphics state passes set.
 
+use core::ffi::c_void;
 use core::fmt;
 use std::ffi::CString;
 
@@ -151,24 +152,72 @@ impl ShaderReflection<'_> {
     }
 }
 
+/// A shader's code as its driver takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShaderCode<'a> {
+    /// What the Vulkan driver takes.
+    SpirV(&'a [u32]),
+    /// What the WebGPU driver takes.
+    Wgsl(&'a str),
+}
+
+impl ShaderCode<'_> {
+    /// The code's address and its size in bytes.
+    fn as_raw(self) -> (*const c_void, usize) {
+        match self {
+            Self::SpirV(words) => (words.as_ptr().cast(), size_of_val(words)),
+            Self::Wgsl(text) => (text.as_ptr().cast(), text.len()),
+        }
+    }
+}
+
+impl<'a> From<&'a [u32]> for ShaderCode<'a> {
+    fn from(words: &'a [u32]) -> Self {
+        Self::SpirV(words)
+    }
+}
+
+impl<'a, const N: usize> From<&'a [u32; N]> for ShaderCode<'a> {
+    fn from(words: &'a [u32; N]) -> Self {
+        Self::SpirV(words)
+    }
+}
+
+impl<'a> From<&'a Vec<u32>> for ShaderCode<'a> {
+    fn from(words: &'a Vec<u32>) -> Self {
+        Self::SpirV(words)
+    }
+}
+
+impl<'a> From<&'a str> for ShaderCode<'a> {
+    fn from(text: &'a str) -> Self {
+        Self::Wgsl(text)
+    }
+}
+
+impl<'a> From<&'a String> for ShaderCode<'a> {
+    fn from(text: &'a String) -> Self {
+        Self::Wgsl(text)
+    }
+}
+
 /// One stage of a pipeline. The driver copies the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShaderInfo<'a> {
     pub stage: ShaderStage,
-    /// SPIR-V code.
-    pub code: &'a [u32],
+    pub code: ShaderCode<'a>,
     /// `None` is `"main"`.
     pub entry_point: Option<&'a str>,
-    /// The stage's interface, as gir never parses SPIR-V.
+    /// The stage's interface, as gir never takes it from the code.
     pub reflection: ShaderReflection<'a>,
 }
 
 impl<'a> ShaderInfo<'a> {
-    /// A shader with an empty reflection.
-    pub fn new(stage: ShaderStage, code: &'a [u32]) -> Self {
+    /// A shader with an empty reflection, of SPIR-V words or WGSL text.
+    pub fn new(stage: ShaderStage, code: impl Into<ShaderCode<'a>>) -> Self {
         Self {
             stage,
-            code,
+            code: code.into(),
             entry_point: None,
             reflection: ShaderReflection::default(),
         }
@@ -227,12 +276,16 @@ impl PipelineInfo<'_> {
             .shaders
             .iter()
             .zip(&entry_points)
-            .map(|(shader, entry_point)| sys::GirShaderInfo {
-                stage: shader.stage.bits() as sys::GirShaderStage,
-                code: shader.code.as_ptr().cast(),
-                code_size: size_of_val(shader.code),
-                entry_point: entry_point.as_ref().map_or(core::ptr::null(), |s| s.as_ptr()),
-                reflection: shader.reflection.as_raw(),
+            .map(|(shader, entry_point)| {
+                let (code, code_size) = shader.code.as_raw();
+
+                sys::GirShaderInfo {
+                    stage: shader.stage.bits() as sys::GirShaderStage,
+                    code,
+                    code_size,
+                    entry_point: entry_point.as_ref().map_or(core::ptr::null(), |s| s.as_ptr()),
+                    reflection: shader.reflection.as_raw(),
+                }
             })
             .collect();
         let bindless = self.bindless.unwrap_or_default();

@@ -1,4 +1,4 @@
-//! Safe bindings to gir, a render graph library over Vulkan.
+//! Safe bindings to gir, a render graph library over Vulkan and WebGPU.
 //!
 //! The API mirrors gir's C API and its immediate model: each frame calls [`Context::begin`], records
 //! calls with real values on the [`Module`] it returns, and ends with [`Module::submit`]. gir caches a
@@ -27,8 +27,9 @@
 //! Buffers and images come from an [`Allocator`]: [`Allocator::persistent`] for memory that lives until freed,
 //! [`Module::frame_allocator`] for memory that lives until the frame's work is done.
 //!
-//! Everything Vulkan lives in [`vulkan`]. Each [`ShaderInfo`] of a [`PipelineInfo`] carries the stage's interface as
-//! its compiler reports it in a [`ShaderReflection`], and gir merges the stages. gir never parses SPIR-V.
+//! Everything Vulkan lives in [`vulkan`], and everything WebGPU in `webgpu`, which the `webgpu` feature adds. Each
+//! [`ShaderInfo`] of a [`PipelineInfo`] carries the stage's interface as its compiler reports it in a
+//! [`ShaderReflection`], and gir merges the stages. gir never takes it from the shader's code.
 
 use core::ffi::c_char;
 use std::ffi::CString;
@@ -54,6 +55,8 @@ mod pipeline;
 mod recorder;
 mod types;
 pub mod vulkan;
+#[cfg(feature = "webgpu")]
+pub mod webgpu;
 
 pub use gir_sys as sys;
 
@@ -70,8 +73,8 @@ pub use generated::{
 pub use module::{ComputePass, Module, Program, RenderPass};
 pub use pipeline::{
     BindlessSet, ColorBlendState, DepthState, DescriptorBinding, PipelineId, PipelineInfo, RasterizationState,
-    ShaderInfo, ShaderReflection, SpecValue, StencilFaceState, StencilState, VertexAttribute, VertexBinding,
-    VertexInput, Viewport,
+    ShaderCode, ShaderInfo, ShaderReflection, SpecValue, StencilFaceState, StencilState, VertexAttribute,
+    VertexBinding, VertexInput, Viewport,
 };
 pub use recorder::Recorder;
 pub use types::{

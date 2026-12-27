@@ -1,7 +1,10 @@
 #pragma once
 
+#include <concepts>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 
 #include "gir/base.hpp"
 #include "gir/generated.hpp"
@@ -87,14 +90,46 @@ struct ShaderReflection {
   std::array<std::optional<u32>, 3> local_size_spec_ids = {};
 };
 
+// a shader's code as its driver takes it, a view that must live until the pipeline is made
+class ShaderCode {
+public:
+  constexpr ShaderCode() = default;
+
+  // SPIR-V words, for the Vulkan driver
+  template <typename Words>
+    requires std::convertible_to<const Words&, std::span<const u32>>
+  constexpr ShaderCode(const Words& words) {
+    const std::span<const u32> code = words;
+    data_ = code.data();
+    size_ = code.size_bytes();
+  }
+
+  // WGSL text, for the WebGPU driver
+  template <typename Text>
+    requires std::convertible_to<const Text&, std::string_view>
+  constexpr ShaderCode(const Text& text) {
+    const std::string_view code = text;
+    data_ = code.data();
+    size_ = code.size();
+  }
+
+  constexpr auto data() const -> const void* { return data_; }
+
+  constexpr auto size_bytes() const -> usize { return size_; }
+
+private:
+  const void* data_ = nullptr;
+  usize size_ = 0;
+};
+
 // one stage of a pipeline, the driver copies the code
 struct ShaderInfo {
   ShaderStage stage = ShaderStage::None;
-  // SPIR-V words under Vulkan
-  std::span<const u32> code = {};
+  // SPIR-V words under Vulkan, WGSL text under WebGPU
+  ShaderCode code = {};
   // empty is "main"
   std::string_view entry_point = {};
-  // the stage's interface, gir never parses SPIR-V
+  // the stage's interface, gir never takes it from the code
   ShaderReflection reflection = {};
 };
 

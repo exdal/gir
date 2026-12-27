@@ -33,6 +33,21 @@ const SOURCES: &[&str] = &[
     "src/drivers/vulkan/gir_vulkan_translate.c",
 ];
 
+const WEBGPU_SOURCES: &[&str] = &[
+    "src/drivers/webgpu/gir_webgpu_context.c",
+    "src/drivers/webgpu/gir_webgpu_driver.c",
+    "src/drivers/webgpu/gir_webgpu_memory.c",
+    "src/drivers/webgpu/gir_webgpu_pipeline.c",
+    "src/drivers/webgpu/gir_webgpu_rendering.c",
+    "src/drivers/webgpu/gir_webgpu_swapchain.c",
+    "src/drivers/webgpu/gir_webgpu_transfer.c",
+    "src/drivers/webgpu/gir_webgpu_translate.c",
+    "src/drivers/webgpu/gir_wgsl.c",
+];
+
+/// The directory of a wgpu-native library to link, where the program does not link one itself.
+const WGPU_NATIVE_DIR: &str = "GIR_WGPU_NATIVE_LIB_DIR";
+
 fn main() {
     // the crate sits in bindings/rust/gir-sys of the gir tree
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../..");
@@ -60,6 +75,13 @@ fn main() {
         build.file(root.join(source));
     }
 
+    if cfg!(feature = "webgpu") {
+        build.include(root.join("third_party/webgpu-headers/include"));
+        for source in WEBGPU_SOURCES {
+            build.file(root.join(source));
+        }
+    }
+
     if !build.get_compiler().is_like_msvc() {
         build.flag("-fvisibility=hidden");
     }
@@ -67,11 +89,37 @@ fn main() {
     // bindgen reads only the headers, so the bindings come out even when the sources do not build
     generate(&root);
     build.compile("gir");
-    for dir in ["include", "src", "third_party/vulkan-headers/include"] {
+    if cfg!(feature = "webgpu") {
+        link_wgpu_native();
+    }
+
+    for dir in [
+        "include",
+        "src",
+        "third_party/vulkan-headers/include",
+        "third_party/webgpu-headers/include",
+    ] {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
     }
 
     println!("cargo:include={}", root.join("include").display());
+}
+
+// after gir itself, which is what needs it
+fn link_wgpu_native() {
+    println!("cargo:rerun-if-env-changed={WGPU_NATIVE_DIR}");
+    let Ok(dir) = std::env::var(WGPU_NATIVE_DIR) else {
+        return;
+    };
+
+    // the import library of the DLL, next to the static one of the plain name
+    let name = if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
+        "wgpu_native.dll"
+    } else {
+        "wgpu_native"
+    };
+    println!("cargo:rustc-link-search=native={dir}");
+    println!("cargo:rustc-link-lib=dylib={name}");
 }
 
 #[cfg(not(feature = "generate"))]
@@ -143,4 +191,47 @@ fn generate(root: &Path) {
 
     let bindings = builder.generate().expect("bindgen failed");
     bindings.write_to_file(manifest.join("src/bindings.rs")).unwrap();
+    generate_webgpu(root, &manifest);
+}
+
+// gir's own types are in bindings.rs, and have every trait the structs that hold them derive
+#[cfg(feature = "generate")]
+#[derive(Debug)]
+struct CoreTypes;
+
+#[cfg(feature = "generate")]
+impl bindgen::callbacks::ParseCallbacks for CoreTypes {
+    fn blocklisted_type_implements_trait(
+        &self, _name: &str, _trait: bindgen::callbacks::DeriveTrait,
+    ) -> Option<bindgen::callbacks::ImplementsTrait> {
+        Some(bindgen::callbacks::ImplementsTrait::Yes)
+    }
+}
+
+// all of webgpu.h comes along, since no crate has its types the way ash has Vulkan's
+#[cfg(feature = "generate")]
+fn generate_webgpu(root: &Path, manifest: &Path) {
+    let bindings = bindgen::Builder::default()
+        .header(manifest.join("wrapper_webgpu.h").to_str().unwrap())
+        .clang_arg(format!("-I{}", root.join("include").display()))
+        .clang_arg(format!("-I{}", root.join("third_party/webgpu-headers/include").display()))
+        .clang_arg("-std=c11")
+        .allowlist_function("gir_webgpu_.*|wgpu.*")
+        .allowlist_type("GirWebgpu.*|WGPU.*")
+        .allowlist_var("WGPU.*")
+        .blocklist_type("WGPUProc.+")
+        // SIZE_MAX comes out as -1, lib.rs has them
+        .blocklist_var("WGPU_STRLEN|WGPU_WHOLE_MAP_SIZE")
+        .blocklist_file(r".*[/\\]gir_[^w][^/\\]*\.h")
+        .parse_callbacks(Box::new(CoreTypes))
+        .default_enum_style(bindgen::EnumVariation::Consts)
+        .prepend_enum_name(false)
+        .derive_default(true)
+        .generate_comments(false)
+        .use_core()
+        .raw_line("#![allow(non_camel_case_types, non_upper_case_globals, non_snake_case, clippy::all)]")
+        .raw_line("use crate::bindings::*;")
+        .generate()
+        .expect("bindgen failed");
+    bindings.write_to_file(manifest.join("src/bindings_webgpu.rs")).unwrap();
 }

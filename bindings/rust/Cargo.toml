@@ -4,7 +4,7 @@ members = ["gir-sys", "gir"]
 
 [workspace.package]
 edition = "2024"
-license = "MIT"
+license = "Apache-2.0"
 
 [workspace.dependencies]
 gir-sys = { path = "gir-sys" }

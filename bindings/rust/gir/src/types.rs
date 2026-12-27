@@ -841,7 +841,7 @@ impl fmt::Debug for Swapchain {
     }
 }
 
-/// A sampler handle the application owns, a `VkSampler` under Vulkan.
+/// A sampler handle the application owns, a `VkSampler` under Vulkan and a `WGPUSampler` under WebGPU.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Sampler(pub u64);

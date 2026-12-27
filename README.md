@@ -47,7 +47,9 @@ cmake --build build
 cd build && ctest
 ```
 
-The Vulkan driver is the `gir_vulkan` target and the WebGPU driver `gir_webgpu`. Point `GIR_WEBGPU_INCLUDE_DIR` at your WebGPU implementation's headers if they differ from the standard one in `third_party`. `test_webgpu` runs on [wgpu-native](https://github.com/gfx-rs/wgpu-native) and is skipped without it, `-DGIR_WGPU_NATIVE_LIBRARY=<path>` names the library.
+The Vulkan driver is the `gir_vulkan` target and the WebGPU driver `gir_webgpu`. Point `GIR_WEBGPU_INCLUDE_DIR` at your WebGPU implementation's headers if they differ from the standard one in `third_party`. `test_webgpu` and `test_cpp_webgpu` run on [wgpu-native](https://github.com/gfx-rs/wgpu-native) and are skipped without it, `-DGIR_WGPU_NATIVE_LIBRARY=<path>` names the library.
+
+The C++23 API in [bindings/cpp](bindings/cpp) is `gir_cpp` with the Vulkan driver, for `gir/vulkan.hpp`, and `gir_cpp_webgpu` with the WebGPU one, for `gir/webgpu.hpp`. The Rust crates are in [bindings/rust](bindings/rust), where WebGPU is behind the `webgpu` feature.
 
 The WebGPU driver takes shaders as WGSL only. Write them in Slang to have one source for both drivers, `slangc -target wgsl` for WebGPU and `-target spirv` for Vulkan. It runs in browsers when built with Emscripten, see [examples/web](examples/web).
 
