@@ -428,6 +428,7 @@ gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **out)
     context->device = info->device;
     context->features = info->features;
     context->execution_model = execution_model;
+    context->profiler = info->profiler;
     context->free_pipeline = GIR_INVALID_PIPELINE;
     if (!gir_vulkan_load(context, info->get_instance_proc_addr)) {
         arena_release(context->memory_arena);

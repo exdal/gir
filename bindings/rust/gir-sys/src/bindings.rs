@@ -5,6 +5,7 @@ pub type VkInstance = ash::vk::Instance;
 pub type VkPhysicalDevice = ash::vk::PhysicalDevice;
 pub type VkDevice = ash::vk::Device;
 pub type VkQueue = ash::vk::Queue;
+pub type VkCommandBuffer = ash::vk::CommandBuffer;
 pub type VkBuffer = ash::vk::Buffer;
 pub type VkImage = ash::vk::Image;
 pub type VkQueryPool = ash::vk::QueryPool;
@@ -3140,6 +3141,41 @@ impl Default for GirVulkanQueue {
     }
 }
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GirVulkanProfiler {
+    pub user: *mut ::core::ffi::c_void,
+    pub begin_pass: ::core::option::Option<
+        unsafe extern "C" fn(
+            user: *mut ::core::ffi::c_void,
+            queue: VkQueue,
+            commands: VkCommandBuffer,
+            name: *const ::core::ffi::c_char,
+        ),
+    >,
+    pub end_pass: ::core::option::Option<
+        unsafe extern "C" fn(user: *mut ::core::ffi::c_void, queue: VkQueue, commands: VkCommandBuffer),
+    >,
+    pub end_frame: ::core::option::Option<unsafe extern "C" fn(user: *mut ::core::ffi::c_void, is_submitted: bool)>,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of GirVulkanProfiler"][::core::mem::size_of::<GirVulkanProfiler>() - 32usize];
+    ["Alignment of GirVulkanProfiler"][::core::mem::align_of::<GirVulkanProfiler>() - 8usize];
+    ["Offset of field: GirVulkanProfiler::user"][::core::mem::offset_of!(GirVulkanProfiler, user) - 0usize];
+    ["Offset of field: GirVulkanProfiler::begin_pass"][::core::mem::offset_of!(GirVulkanProfiler, begin_pass) - 8usize];
+    ["Offset of field: GirVulkanProfiler::end_pass"][::core::mem::offset_of!(GirVulkanProfiler, end_pass) - 16usize];
+    ["Offset of field: GirVulkanProfiler::end_frame"][::core::mem::offset_of!(GirVulkanProfiler, end_frame) - 24usize];
+};
+impl Default for GirVulkanProfiler {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
 pub struct GirVulkanContextInfo {
     pub instance: VkInstance,
     pub physical_device: VkPhysicalDevice,
@@ -3151,10 +3187,11 @@ pub struct GirVulkanContextInfo {
     pub features: GirVulkanFeature,
     pub execution_model: GirExecutionModel,
     pub frames_in_flight: u32_,
+    pub profiler: GirVulkanProfiler,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of GirVulkanContextInfo"][::core::mem::size_of::<GirVulkanContextInfo>() - 96usize];
+    ["Size of GirVulkanContextInfo"][::core::mem::size_of::<GirVulkanContextInfo>() - 128usize];
     ["Alignment of GirVulkanContextInfo"][::core::mem::align_of::<GirVulkanContextInfo>() - 8usize];
     ["Offset of field: GirVulkanContextInfo::instance"]
         [::core::mem::offset_of!(GirVulkanContextInfo, instance) - 0usize];
@@ -3175,6 +3212,8 @@ const _: () = {
         [::core::mem::offset_of!(GirVulkanContextInfo, execution_model) - 84usize];
     ["Offset of field: GirVulkanContextInfo::frames_in_flight"]
         [::core::mem::offset_of!(GirVulkanContextInfo, frames_in_flight) - 88usize];
+    ["Offset of field: GirVulkanContextInfo::profiler"]
+        [::core::mem::offset_of!(GirVulkanContextInfo, profiler) - 96usize];
 };
 impl Default for GirVulkanContextInfo {
     fn default() -> Self {

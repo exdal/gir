@@ -1,6 +1,7 @@
 //! gir's Vulkan driver, and conversions between ash and gir types.
 
 use core::cell::Cell;
+use core::ffi::{CStr, c_char, c_void};
 use core::fmt;
 use core::ptr::NonNull;
 use std::collections::HashMap;
@@ -89,11 +90,62 @@ pub struct SwapchainInfo {
     pub usage: ImageUsage,
 }
 
+/// Hears of passes as a submit records them, which is where a profiler writes its timestamps.
+///
+/// Called on the submitting thread, and may not call into gir. A panic aborts the process.
+pub trait Profiler {
+    /// Before every pass that has a name, outside of rendering. Passes do not nest, and `queue` is the
+    /// one `commands` is submitted to.
+    fn begin_pass(&self, queue: vk::Queue, commands: vk::CommandBuffer, name: &CStr);
+
+    /// After the pass, outside of rendering too.
+    fn end_pass(&self, queue: vk::Queue, commands: vk::CommandBuffer);
+
+    /// After the last pass of a frame, `is_submitted` is false when none of them will run. A frame that
+    /// fails inside a pass comes here without its `end_pass`.
+    fn end_frame(&self, is_submitted: bool);
+}
+
+/// Frees what [`VulkanContext::create`] leaked, which nothing may use after.
+fn free_profiler(profiler: Option<NonNull<Box<dyn Profiler>>>) {
+    if let Some(profiler) = profiler {
+        // SAFETY: it came from a leaked box, and is freed once
+        drop(unsafe { Box::from_raw(profiler.as_ptr()) });
+    }
+}
+
+/// # Safety
+///
+/// `user` is the profiler of a live context.
+unsafe fn profiler_of<'a>(user: *mut c_void) -> &'a dyn Profiler {
+    // SAFETY: the context made it from a box that it frees after gir's context
+    unsafe { (*user.cast::<Box<dyn Profiler>>()).as_ref() }
+}
+
+unsafe extern "C" fn on_begin_pass(
+    user: *mut c_void, queue: vk::Queue, commands: vk::CommandBuffer, name: *const c_char,
+) {
+    // SAFETY: gir calls it with the context's user and a name that lives through the call
+    unsafe { profiler_of(user).begin_pass(queue, commands, CStr::from_ptr(name)) };
+}
+
+unsafe extern "C" fn on_end_pass(user: *mut c_void, queue: vk::Queue, commands: vk::CommandBuffer) {
+    // SAFETY: gir calls it with the context's user
+    unsafe { profiler_of(user).end_pass(queue, commands) };
+}
+
+unsafe extern "C" fn on_end_frame(user: *mut c_void, is_submitted: bool) {
+    // SAFETY: gir calls it with the context's user
+    unsafe { profiler_of(user).end_frame(is_submitted) };
+}
+
 /// gir's Vulkan driver over a device the application owns. Not thread-safe, as gir is not.
 pub struct VulkanContext {
     raw: NonNull<sys::GirVulkanContext>,
     // boxed so drivers can point at it while the context lives
     driver: NonNull<sys::GirDriver>,
+    // boxed twice, so gir holds a thin pointer to it
+    profiler: Option<NonNull<Box<dyn Profiler>>>,
     busy: Cell<bool>,
     formats: HashMap<vk::Format, Format>,
 }
@@ -110,6 +162,29 @@ impl VulkanContext {
     /// The handles must be valid, the features and queues must be what the device was created with,
     /// and the device must outlive the context and every resource made through it.
     pub unsafe fn new(info: &VulkanContextInfo) -> Result<Rc<Self>> {
+        // SAFETY: the caller's promise is the same
+        unsafe { Self::create(info, None) }
+    }
+
+    /// As [`VulkanContext::new`], with a profiler that lives as long as the context.
+    ///
+    /// # Safety
+    ///
+    /// As for [`VulkanContext::new`], and what the profiler records must be valid in the command buffers
+    /// it is given.
+    pub unsafe fn with_profiler(info: &VulkanContextInfo, profiler: Box<dyn Profiler>) -> Result<Rc<Self>> {
+        // SAFETY: the caller's promise is the same
+        unsafe { Self::create(info, Some(profiler)) }
+    }
+
+    unsafe fn create(info: &VulkanContextInfo, profiler: Option<Box<dyn Profiler>>) -> Result<Rc<Self>> {
+        let profiler = profiler.map(|profiler| NonNull::from(Box::leak(Box::new(profiler))));
+        let hooks = profiler.map_or_else(sys::GirVulkanProfiler::default, |user| sys::GirVulkanProfiler {
+            user: user.as_ptr().cast(),
+            begin_pass: Some(on_begin_pass),
+            end_pass: Some(on_end_pass),
+            end_frame: Some(on_end_frame),
+        });
         let raw_info = sys::GirVulkanContextInfo {
             instance: info.instance,
             physical_device: info.physical_device,
@@ -121,17 +196,27 @@ impl VulkanContext {
             features: info.features.bits() as sys::GirVulkanFeature,
             execution_model: info.execution_model.bits() as sys::GirExecutionModel,
             frames_in_flight: info.frames_in_flight,
+            profiler: hooks,
         };
         let mut raw = core::ptr::null_mut();
         // SAFETY: the caller vouches for the handles, and gir copies the info
-        Error::check(unsafe { sys::gir_vulkan_context_new(&raw_info, &mut raw) })?;
-        let raw = NonNull::new(raw).ok_or(Error::Driver)?;
+        let created = Error::check(unsafe { sys::gir_vulkan_context_new(&raw_info, &mut raw) })
+            .and_then(|_| NonNull::new(raw).ok_or(Error::Driver));
+        let raw = match created {
+            Ok(raw) => raw,
+            Err(error) => {
+                free_profiler(profiler);
+
+                return Err(error);
+            },
+        };
         // SAFETY: the context is live, and the driver it returns points into it
         let driver = Box::new(unsafe { sys::gir_vulkan_driver(raw.as_ptr()) });
 
         let mut context = Self {
             raw,
             driver: NonNull::from(Box::leak(driver)),
+            profiler,
             busy: Cell::new(false),
             formats: HashMap::new(),
         };
@@ -238,6 +323,7 @@ impl Drop for VulkanContext {
         unsafe { sys::gir_vulkan_context_free(self.raw.as_ptr()) };
         // SAFETY: leaked from a Box in new, and nothing points at it any more
         drop(unsafe { Box::from_raw(self.driver.as_ptr()) });
+        free_profiler(self.profiler.take());
     }
 }
 

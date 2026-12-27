@@ -35,6 +35,20 @@ struct GirVulkanQueue {
     u32 family;
 };
 
+// hears of passes as a submit records them, which is where a profiler writes its timestamps
+// called on the submitting thread, may not call into gir, and any hook may be null
+typedef struct GirVulkanProfiler GirVulkanProfiler;
+struct GirVulkanProfiler {
+    void *user;
+    // around every pass that has a name, both outside of rendering
+    // passes do not nest, and queue is the one commands is submitted to
+    void (*begin_pass)(void *user, VkQueue queue, VkCommandBuffer commands, const char *name);
+    void (*end_pass)(void *user, VkQueue queue, VkCommandBuffer commands);
+    // after the last pass of a frame, is_submitted is false when none of them will run
+    // a frame that fails inside a pass comes here without its end_pass
+    void (*end_frame)(void *user, GIR_BOOL is_submitted);
+};
+
 typedef struct GirVulkanContextInfo GirVulkanContextInfo;
 struct GirVulkanContextInfo {
     VkInstance instance;
@@ -50,6 +64,8 @@ struct GirVulkanContextInfo {
     GirExecutionModel execution_model;
     // 0 means 2
     u32 frames_in_flight;
+    // what user points at must outlive the context
+    GirVulkanProfiler profiler;
 };
 
 GirResult gir_vulkan_context_new(const GirVulkanContextInfo *info, GirVulkanContext **context);

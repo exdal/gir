@@ -15,6 +15,7 @@
 #include "gir/gir_context.h"
 #include "gir/gir_driver.h"
 #include "gir/gir_module.h"
+#include "gir/gir_recorder.h"
 #include "gir/gir_vulkan.h"
 #include "ir/gir_ssa.h"
 
@@ -7204,6 +7205,117 @@ test_kept_views(const Env *env) {
     gir_vulkan_context_free(vulkan);
 }
 
+typedef struct PassLog PassLog;
+struct PassLog {
+    char text[256];
+    VkQueue queue;
+    VkCommandBuffer commands;
+};
+
+static void
+log_text(PassLog *log, const char *text) {
+    const size_t len = strlen(log->text);
+    snprintf(log->text + len, sizeof(log->text) - len, "%s", text);
+}
+
+static void
+log_begin_pass(void *user, VkQueue queue, VkCommandBuffer commands, const char *name) {
+    PassLog *log = user;
+    log->queue = queue;
+    log->commands = commands;
+    log_text(log, name);
+    log_text(log, "(");
+}
+
+static void
+log_end_pass(void *user, VkQueue queue, VkCommandBuffer commands) {
+    PassLog *log = user;
+    CHECK(queue == log->queue && commands == log->commands && commands != VK_NULL_HANDLE);
+    log_text(log, ")");
+}
+
+static void
+log_end_frame(void *user, GIR_BOOL is_submitted) {
+    log_text(user, is_submitted ? " ran;" : " dropped;");
+}
+
+// constants without a pipeline to take them fail the frame
+static void
+fail_frame(void *user, GirRecorder *recorder) {
+    (void)user;
+    const u32 constant = 0;
+    gir_recorder_push_constant_bytes(recorder, 0, &constant, sizeof(constant));
+}
+
+static void
+record_named_passes(GirModule *module, const GirBuffer *written, GIR_BOOL is_failing) {
+    const GirValueId buffer = gir_import_buffer(module, written, GIR_ACCESS_NONE);
+    const GirResourceAccess access = {buffer, GIR_ACCESS_COMPUTE_RW};
+    const char *names[] = {"first", GIR_NULLPTR, "last"};
+    for (u32 i = 0; i < ARRAY_LEN(names); i++) {
+        gir_begin_compute(module, &access, 1);
+        if (names[i]) {
+            gir_with_name(module, names[i]);
+        }
+
+        if (is_failing && i + 1 == ARRAY_LEN(names)) {
+            gir_record(module, fail_frame, GIR_NULLPTR, 0);
+        }
+
+        gir_end_compute(module);
+    }
+
+    gir_export_to(module, buffer, GIR_ACCESS_HOST_READ, GIR_DOMAIN_HOST);
+}
+
+static void
+test_profiler(const Env *env) {
+    PassLog log = {0};
+    GirVulkanContextInfo info = context_info(env, env->model);
+    info.profiler = (GirVulkanProfiler){
+        .user = &log,
+        .begin_pass = log_begin_pass,
+        .end_pass = log_end_pass,
+        .end_frame = log_end_frame,
+    };
+    GirVulkanContext *vulkan = GIR_NULLPTR;
+    CHECK(gir_vulkan_context_new(&info, &vulkan) == GIR_SUCCESS);
+    if (!vulkan) {
+        return;
+    }
+
+    GirBuffer buffer = {0};
+    u32 *values = GIR_NULLPTR;
+    if (!make_u32_buffer(vulkan, 16, GIR_BUFFER_USAGE_NONE, &buffer, &values)) {
+        gir_vulkan_context_free(vulkan);
+
+        return;
+    }
+
+    const GirDriver driver = gir_vulkan_driver(vulkan);
+    GirContext *context = gir_context_new(&driver);
+    record_named_passes(begin_module(context), &buffer, false);
+    CHECK(gir_submit(context, GIR_NULLPTR) == GIR_SUCCESS);
+    CHECK(strcmp(log.text, "first()last() ran;") == 0);
+    CHECK(log.queue == env->queue);
+
+    // one that fails inside a pass never ends it
+    log.text[0] = 0;
+    record_named_passes(begin_module(context), &buffer, true);
+    CHECK(gir_submit(context, GIR_NULLPTR) != GIR_SUCCESS);
+    CHECK(strcmp(log.text, "first()last( dropped;") == 0);
+
+    // and one that was never submitted has no passes to tell of
+    log.text[0] = 0;
+    record_named_passes(begin_module(context), &buffer, false);
+    begin_module(context);
+    CHECK(strcmp(log.text, " dropped;") == 0);
+
+    gir_context_free(context);
+    destroy_persistent_buffer(vulkan, &buffer);
+    gir_vulkan_context_free(vulkan);
+}
+
 static void
 test_env(const Env *env) {
     snprintf(current_env, sizeof(current_env), "%s", env->label);
@@ -7228,6 +7340,7 @@ test_env(const Env *env) {
     test_kept_views(env);
     test_acceleration(env);
     test_ray_tracing(env);
+    test_profiler(env);
 }
 
 int

@@ -39,6 +39,19 @@ struct Queue {
   auto operator==(const Queue&) const -> bool = default;
 };
 
+// hears of passes as a submit records them, which is where a profiler writes its timestamps
+// called on the submitting thread, may not call into gir or throw, and any hook may be null
+struct Profiler {
+  void* user = nullptr;
+  // around every pass that has a name, both outside of rendering
+  // passes do not nest, and queue is the one commands is submitted to
+  void (*begin_pass)(void* user, VkQueue queue, VkCommandBuffer commands, const char* name) = nullptr;
+  void (*end_pass)(void* user, VkQueue queue, VkCommandBuffer commands) = nullptr;
+  // after the last pass of a frame, is_submitted is false when none of them will run
+  // a frame that fails inside a pass comes here without its end_pass
+  void (*end_frame)(void* user, bool is_submitted) = nullptr;
+};
+
 // needs Vulkan 1.1, and dynamicRendering under the default execution model
 // optional core features programs use are not checked, the device must enable them
 struct VulkanContextInfo {
@@ -55,6 +68,8 @@ struct VulkanContextInfo {
   ExecutionModel execution_model = ExecutionModel::None;
   // 0 means 2
   u32 frames_in_flight = 0;
+  // what user points at must outlive the context
+  Profiler profiler = {};
 };
 
 struct SwapchainInfo {
@@ -71,6 +86,12 @@ GIR_CPP_SAME_LAYOUT(Queue, GirVulkanQueue);
 GIR_CPP_SAME_OFFSET(Queue, queue, GirVulkanQueue, queue);
 GIR_CPP_SAME_OFFSET(Queue, family, GirVulkanQueue, family);
 
+GIR_CPP_SAME_LAYOUT(Profiler, GirVulkanProfiler);
+GIR_CPP_SAME_OFFSET(Profiler, user, GirVulkanProfiler, user);
+GIR_CPP_SAME_OFFSET(Profiler, begin_pass, GirVulkanProfiler, begin_pass);
+GIR_CPP_SAME_OFFSET(Profiler, end_pass, GirVulkanProfiler, end_pass);
+GIR_CPP_SAME_OFFSET(Profiler, end_frame, GirVulkanProfiler, end_frame);
+
 GIR_CPP_SAME_LAYOUT(VulkanContextInfo, GirVulkanContextInfo);
 GIR_CPP_SAME_OFFSET(VulkanContextInfo, instance, GirVulkanContextInfo, instance);
 GIR_CPP_SAME_OFFSET(VulkanContextInfo, physical_device, GirVulkanContextInfo, physical_device);
@@ -82,6 +103,7 @@ GIR_CPP_SAME_OFFSET(VulkanContextInfo, transfer, GirVulkanContextInfo, transfer)
 GIR_CPP_SAME_OFFSET(VulkanContextInfo, features, GirVulkanContextInfo, features);
 GIR_CPP_SAME_OFFSET(VulkanContextInfo, execution_model, GirVulkanContextInfo, execution_model);
 GIR_CPP_SAME_OFFSET(VulkanContextInfo, frames_in_flight, GirVulkanContextInfo, frames_in_flight);
+GIR_CPP_SAME_OFFSET(VulkanContextInfo, profiler, GirVulkanContextInfo, profiler);
 
 GIR_CPP_SAME_LAYOUT(SwapchainInfo, GirVulkanSwapchainInfo);
 GIR_CPP_SAME_OFFSET(SwapchainInfo, swapchain, GirVulkanSwapchainInfo, swapchain);

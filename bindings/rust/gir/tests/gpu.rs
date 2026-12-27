@@ -2,11 +2,15 @@
 
 mod common;
 
+use std::cell::RefCell;
+use std::ffi::CStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
+use ash::vk;
+
 use common::{Gpu, add_pipeline, triangle_pipeline};
-use gir::vulkan::VulkanContext;
+use gir::vulkan::{Profiler, VulkanContext};
 use gir::{
     Access, Allocator, Buffer, BufferInfo, BufferUsage, ClearValue, Context, Domain, Driver, Extent3D, Format,
     ImageInfo, ImageUsage, MemoryLocation, Module, WAIT_FOREVER, WHOLE_SIZE,
@@ -896,5 +900,68 @@ fn a_standalone_module_compiles_and_executes() {
     unsafe { driver.destroy_pipeline(add) };
 
     drop((driver, vulkan));
+    gpu.assert_clean();
+}
+
+struct PassLog(Rc<RefCell<String>>);
+
+impl Profiler for PassLog {
+    fn begin_pass(&self, queue: vk::Queue, commands: vk::CommandBuffer, name: &CStr) {
+        assert!(queue != vk::Queue::null() && commands != vk::CommandBuffer::null());
+        *self.0.borrow_mut() += &format!("{}(", name.to_str().unwrap());
+    }
+
+    fn end_pass(&self, _queue: vk::Queue, _commands: vk::CommandBuffer) {
+        *self.0.borrow_mut() += ")";
+    }
+
+    fn end_frame(&self, is_submitted: bool) {
+        *self.0.borrow_mut() += if is_submitted { " ran;" } else { " dropped;" };
+    }
+}
+
+#[test]
+fn a_profiler_hears_of_passes_and_dropped_frames() {
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+
+    let log = Rc::new(RefCell::new(String::new()));
+    let vulkan = gpu.profiled_context(Box::new(PassLog(log.clone())));
+    let driver = vulkan.driver();
+    let persistent = Allocator::persistent(&driver);
+    let buffer = host_buffer(&driver, 256, BufferUsage::STORAGE, "values");
+
+    let mut context = Context::new(&driver).unwrap();
+    let mut module = context.begin().unwrap();
+    let values = module.import_buffer(&buffer, Access::NONE);
+    module
+        .begin_compute(&[(values, Access::COMPUTE_RW)])
+        .with_name("named")
+        .end_compute();
+    module.export(values, Access::HOST_READ, Domain::HOST);
+    module.submit().unwrap();
+    assert_eq!(log.take(), "named() ran;");
+
+    // constants without a pipeline to take them fail the frame inside its pass
+    let mut module = context.begin().unwrap();
+    let values = module.import_buffer(&buffer, Access::NONE);
+    module
+        .begin_compute(&[(values, Access::COMPUTE_RW)])
+        .with_name("failing")
+        .record(|recorder| {
+            recorder.push_constants(0, &0_u32);
+        })
+        .end_compute();
+    module.export(values, Access::HOST_READ, Domain::HOST);
+    assert!(module.submit().is_err());
+    assert_eq!(log.take(), "failing( dropped;");
+
+    vulkan.wait_idle().unwrap();
+    drop(context);
+    persistent.free_buffer(buffer);
+    drop((driver, vulkan));
+    // the context was the last to hold the profiler
+    assert_eq!(Rc::strong_count(&log), 1);
     gpu.assert_clean();
 }

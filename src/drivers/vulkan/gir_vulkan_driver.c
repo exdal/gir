@@ -1574,25 +1574,50 @@ gir_vulkan_buffer_address(GirDriverFrame *frame, const GirBuffer *buffer) {
     return context->fn.vkGetBufferDeviceAddress(context->device, &info) + buffer->offset;
 }
 
+static VkQueue
+gir_vulkan_list_queue(const GirDriverFrame *frame, GirCommandList list) {
+    return frame->context->queues[frame->lists.data[list].queue].queue;
+}
+
 static void
 gir_vulkan_cmd_begin_label(GirDriverFrame *frame, GirCommandList list, const char *name) {
     GirVulkanContext *context = frame->context;
-    if (!context->fn.vkCmdBeginDebugUtilsLabelEXT) {
-        return;
+    const VkCommandBuffer commands = gir_vulkan_command_buffer(frame, list);
+    if (context->fn.vkCmdBeginDebugUtilsLabelEXT) {
+        const VkDebugUtilsLabelEXT label = {
+            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+            .pLabelName = name,
+        };
+        context->fn.vkCmdBeginDebugUtilsLabelEXT(commands, &label);
     }
 
-    const VkDebugUtilsLabelEXT label = {
-        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
-        .pLabelName = name,
-    };
-    context->fn.vkCmdBeginDebugUtilsLabelEXT(gir_vulkan_command_buffer(frame, list), &label);
+    const GirVulkanProfiler *profiler = &context->profiler;
+    if (profiler->begin_pass) {
+        const VkQueue queue = gir_vulkan_list_queue(frame, list);
+        profiler->begin_pass(profiler->user, queue, commands, name);
+    }
 }
 
 static void
 gir_vulkan_cmd_end_label(GirDriverFrame *frame, GirCommandList list) {
     GirVulkanContext *context = frame->context;
+    const VkCommandBuffer commands = gir_vulkan_command_buffer(frame, list);
+    const GirVulkanProfiler *profiler = &context->profiler;
+    if (profiler->end_pass) {
+        const VkQueue queue = gir_vulkan_list_queue(frame, list);
+        profiler->end_pass(profiler->user, queue, commands);
+    }
+
     if (context->fn.vkCmdEndDebugUtilsLabelEXT) {
-        context->fn.vkCmdEndDebugUtilsLabelEXT(gir_vulkan_command_buffer(frame, list));
+        context->fn.vkCmdEndDebugUtilsLabelEXT(commands);
+    }
+}
+
+static void
+gir_vulkan_profiler_end_frame(const GirVulkanContext *context, GIR_BOOL is_submitted) {
+    const GirVulkanProfiler *profiler = &context->profiler;
+    if (profiler->end_frame) {
+        profiler->end_frame(profiler->user, is_submitted);
     }
 }
 
@@ -2299,6 +2324,8 @@ gir_vulkan_submit_frame(
 ) {
     const GirResult result =
         gir_vulkan_submit_work(frame, submits, submits_len, waits, waits_len, sync_point);
+    // set when the work went out, even if something after it failed, such as a present
+    gir_vulkan_profiler_end_frame(frame->context, sync_point->value != 0);
     gir_vulkan_close_frame(frame);
     gir_vulkan_reap(frame->context, false);
 
@@ -2308,6 +2335,7 @@ gir_vulkan_submit_frame(
 static void
 gir_vulkan_abort_frame(GirDriverFrame *frame) {
     frame->is_recording = false;
+    gir_vulkan_profiler_end_frame(frame->context, false);
     gir_vulkan_present_unpresented(frame);
     gir_vulkan_close_frame(frame);
 }

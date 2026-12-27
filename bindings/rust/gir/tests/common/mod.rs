@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use ash::vk;
-use gir::vulkan::{Queue, VulkanContext, VulkanContextInfo, VulkanFeature};
+use gir::vulkan::{Profiler, Queue, VulkanContext, VulkanContextInfo, VulkanFeature};
 use gir::{
     Access, DescriptorBinding, DescriptorType, DescriptorUsage, ExecutionModel, Format, PipelineId, PipelineInfo,
     ShaderInfo, ShaderReflection, ShaderStage, VertexInput,
@@ -193,15 +193,20 @@ impl Gpu {
 
     /// A gir context over the device: dynamic rendering, descriptor sets, everything the device has.
     pub fn context(&self) -> Rc<VulkanContext> {
-        self.context_with(VulkanFeature::TIMELINE_SEMAPHORE)
+        self.context_with(VulkanFeature::TIMELINE_SEMAPHORE, None)
+    }
+
+    /// As [`Gpu::context`], with a profiler.
+    pub fn profiled_context(&self, profiler: Box<dyn Profiler>) -> Rc<VulkanContext> {
+        self.context_with(VulkanFeature::TIMELINE_SEMAPHORE, Some(profiler))
     }
 
     /// As [`Gpu::context`], but gir paces frames with fences, as without timeline semaphores.
     pub fn fence_context(&self) -> Rc<VulkanContext> {
-        self.context_with(VulkanFeature::empty())
+        self.context_with(VulkanFeature::empty(), None)
     }
 
-    fn context_with(&self, timeline: VulkanFeature) -> Rc<VulkanContext> {
+    fn context_with(&self, timeline: VulkanFeature, profiler: Option<Box<dyn Profiler>>) -> Rc<VulkanContext> {
         let mut features = VulkanFeature::SYNCHRONIZATION_2
             | VulkanFeature::RENDER_PASS_2
             | VulkanFeature::BUFFER_DEVICE_ADDRESS
@@ -228,7 +233,14 @@ impl Gpu {
 
         // SAFETY: the handles are live, the features are what the device has, and tests drop the
         // context before the Gpu
-        unsafe { VulkanContext::new(&info) }.expect("gir_vulkan_context_new failed")
+        let created = unsafe {
+            match profiler {
+                Some(profiler) => VulkanContext::with_profiler(&info, profiler),
+                None => VulkanContext::new(&info),
+            }
+        };
+
+        created.expect("gir_vulkan_context_new failed")
     }
 
     pub fn validation_errors(&self) -> Vec<String> {

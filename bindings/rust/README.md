@@ -13,6 +13,7 @@
 - **Generated code:** `gir/generate.py` writes the enum and flag types into `gir/src/generated.rs` from `gir-sys/src/bindings.rs`. Rerun it after regenerating `gir-sys`.
 - **Ownership:**
   - `vulkan::VulkanContext` (`Rc`, `!Send`, because recording is not thread-safe) owns the `GirVulkanContext` and hands out a `Driver`. The `Driver` keeps the `VulkanContext` alive. It keeps the Vulkan interop only: `wrap_buffer`/`wrap_image`, the raw handles, and swapchains.
+  - `VulkanContext::with_profiler(&info, Box<dyn Profiler>)` also owns a `Profiler`, which hears of every named pass as a submit records it, to write timestamps around it.
   - `Context::new(&Driver)` owns a `GirContext`.
   - `Program` and a standalone `Module::new()` free themselves on drop.
 - **Allocation:** an `Allocator` is a `Copy` handle that is `Send + Sync`, since gir's allocation calls are thread-safe.

@@ -101,6 +101,7 @@ fn generate(root: &Path) {
         ("VkPhysicalDevice", "PhysicalDevice"),
         ("VkDevice", "Device"),
         ("VkQueue", "Queue"),
+        ("VkCommandBuffer", "CommandBuffer"),
         ("VkBuffer", "Buffer"),
         ("VkImage", "Image"),
         ("VkQueryPool", "QueryPool"),

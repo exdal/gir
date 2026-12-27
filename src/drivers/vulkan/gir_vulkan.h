@@ -439,6 +439,7 @@ struct GirVulkanContext {
     GirVulkanFunctions fn;
     GirVulkanFeature features;
     GirExecutionModel execution_model;
+    GirVulkanProfiler profiler;
     VkPhysicalDeviceLimits limits;
     VkPhysicalDeviceMemoryProperties memory_properties;
     u64 scratch_alignment;

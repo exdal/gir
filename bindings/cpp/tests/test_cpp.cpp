@@ -280,7 +280,7 @@ public:
   }
 
   // a gir context over the device: dynamic rendering, descriptor sets, everything the device has
-  auto context() const -> gir::vulkan::VulkanContext {
+  auto context(const gir::vulkan::Profiler& profiler = {}) const -> gir::vulkan::VulkanContext {
     gir::VulkanFeature features = gir::VulkanFeature::Synchronization2 | gir::VulkanFeature::RenderPass2 |
                                   gir::VulkanFeature::TimelineSemaphore | gir::VulkanFeature::BufferDeviceAddress;
     if (messenger_ != VK_NULL_HANDLE) {
@@ -296,6 +296,7 @@ public:
         .graphics = {.queue = queue_, .family = family_},
         .features = features,
         .frames_in_flight = 2,
+        .profiler = profiler,
       }),
       "VulkanContext::create"
     );
@@ -1351,6 +1352,49 @@ auto test_formats_and_host_access(const Gpu& gpu) -> void {
   persistent.free(buffer);
 }
 
+auto test_profiler_hears_of_passes_and_dropped_frames(const Gpu& gpu) -> void {
+  std::string log = {};
+  const gir::vulkan::VulkanContext vulkan = gpu.context({
+    .user = &log,
+    .begin_pass =
+      [](void* user, VkQueue queue, VkCommandBuffer commands, const char* name) {
+        CHECK(queue != VK_NULL_HANDLE && commands != VK_NULL_HANDLE);
+        *static_cast<std::string*>(user) += std::string(name) + "(";
+      },
+    .end_pass = [](void* user, VkQueue, VkCommandBuffer) { *static_cast<std::string*>(user) += ")"; },
+    .end_frame =
+      [](void* user, bool is_submitted) { *static_cast<std::string*>(user) += is_submitted ? " ran;" : " dropped;"; },
+  });
+  const gir::Driver driver = vulkan.driver();
+  const gir::Allocator persistent = vulkan.allocator();
+  const gir::PipelineId add = add_pipeline(driver);
+  const gir::Buffer buffer = host_buffer(persistent, 256, gir::BufferUsage::Storage, "values");
+
+  {
+    gir::Context context = expect(gir::Context::create(driver), "Context::create");
+    gir::Module module = expect(context.begin(), "begin");
+    record_add(module, buffer, add, 1, 64);
+    expect(module.submit(), "submit");
+    CHECK(log == "add() ran;");
+
+    // constants without a pipeline to take them fail the frame inside its pass
+    log.clear();
+    gir::Module failing = expect(context.begin(), "begin");
+    const gir::ValueId values = failing.import_buffer(buffer, gir::Access::HostWrite);
+    failing.begin_compute({{values, gir::Access::ComputeRW}})
+      .with_name("failing")
+      .record([](gir::Recorder& recorder) { recorder.push_constants(u32{0}); })
+      .end_compute();
+    failing.export_to(values, gir::Access::HostRead, gir::DomainFlag::Host);
+    CHECK(!failing.submit().has_value());
+    CHECK(log == "failing( dropped;");
+    expect(vulkan.wait_idle(), "wait_idle");
+  }
+
+  driver.destroy_pipeline(add);
+  persistent.free(buffer);
+}
+
 struct NamedTest {
   const char* name;
   void (*run)(const Gpu& gpu);
@@ -1405,6 +1449,7 @@ auto main(int argc, char** argv) -> int {
     {"standalone_module_compiles_and_executes", test_standalone_module_compiles_and_executes},
     {"reentry_is_refused", test_reentry_is_refused},
     {"formats_and_host_access", test_formats_and_host_access},
+    {"profiler_hears_of_passes_and_dropped_frames", test_profiler_hears_of_passes_and_dropped_frames},
   };
   for (const NamedTest& test : tests) {
     if (!run_gpu_test(test)) {
