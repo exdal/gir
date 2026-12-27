@@ -15,9 +15,22 @@ GIR_EXTERN_C_BEGIN
 // var<immediate>, which the driver backs with a storage buffer in an unused group
 // a combined image sampler at binding b is a texture at b and a sampler at b + 1, as Slang emits
 //
-// what WebGPU has no equivalent of fails with GIR_ERROR_UNSUPPORTED: bindless sets, ray tracing,
-// geometry, tessellation and mesh shaders, buffer addresses, texel buffers, input attachments,
-// multiview, layered rendering, triangle fans, 8 bit indices and draws with a count buffer
+// what WebGPU has no equivalent of fails with GIR_ERROR_UNSUPPORTED:
+// - bindless sets, descriptor arrays, buffer addresses, texel buffers and input attachments
+// - ray tracing, and geometry, tessellation and mesh shaders
+// - multiview, layered rendering, more than one viewport and passes without attachments
+// - triangle fans, 8 bit indices, vertex strides that are not a multiple of 4 and draws with a
+//   count buffer
+// - polygon modes but fill, line widths but 1, culling both faces, rasterizer discard and
+//   conservative rasterization, and depth clamp on a device without depth-clip-control
+// - stencil masks and references that differ between the faces, unless one of them is culled
+// - sample counts but 1 and 4, and views in another format but for being sRGB or not
+// - fills and buffer copies at offsets that are not a multiple of 4, or of such a size, but for a
+//   copy that reaches the end of its destination
+// - copies from a buffer to 32 bit depth
+// - resolves of a part of a level, or of integers
+// - blits that scale or convert 3D or multisampled images, or depth together with stencil
+// - a second image of a swapchain in a frame that has not presented the first
 //
 // WebGPU reports what it finds invalid, a shader that does not compile included, to the device's
 // uncaptured error callback and not to the call that caused it

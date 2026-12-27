@@ -36,6 +36,7 @@ jobs:
             id: GNU
             generator: Ninja
             vulkan: true
+            webgpu: true
             packages: g++-14
           # clang 18, the noble default, cannot use libstdc++'s <expected>
           - name: linux clang
@@ -45,6 +46,7 @@ jobs:
             id: Clang
             generator: Ninja
             vulkan: true
+            webgpu: true
             packages: clang-19
           # the windows-2025 image carries Visual Studio 2026, only windows-2022 still has 2022
           - name: windows msvc 2022
@@ -96,6 +98,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libvulkan-dev glslc mesa-vulkan-drivers vulkan-validationlayers ${{ matrix.config.packages }}
 
+      # test_webgpu runs on wgpu-native over lavapipe, and presents to a window on Xvfb
+      - name: Install wgpu-native
+        if: matrix.config.webgpu
+        env:
+          WGPU_VERSION: v29.0.1.1
+          WGPU_SHA256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+        run: |
+          sudo apt-get install -y --no-install-recommends libx11-6 unzip xauth xvfb
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wgpu.zip" \
+            "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-x86_64-release.zip"
+          echo "$WGPU_SHA256  $RUNNER_TEMP/wgpu.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/wgpu.zip" -d "$RUNNER_TEMP/wgpu"
+
       - name: Configure
         env:
           CC: ${{ matrix.config.cc }}
@@ -110,6 +125,11 @@ jobs:
 
           if [ "${{ matrix.config.vulkan }}" = "true" ]; then
             args+=(-DGIR_REQUIRE_VULKAN_TESTS=ON)
+          fi
+
+          if [ "${{ matrix.config.webgpu }}" = "true" ]; then
+            args+=(-DGIR_REQUIRE_WEBGPU_TESTS=ON
+                  -DGIR_WGPU_NATIVE_LIBRARY="$RUNNER_TEMP/wgpu/lib/libwgpu_native.so")
           fi
 
           if [ "${{ matrix.config.no_cpp }}" = "true" ]; then
@@ -146,7 +166,13 @@ jobs:
           cmake "${args[@]}"
 
       - name: Test
-        run: ctest --test-dir build -C ${{ matrix.build_type }} --verbose --no-tests=error --timeout 300
+        run: |
+          run=()
+          if [ "${{ matrix.config.webgpu }}" = "true" ]; then
+            run=(xvfb-run -a)
+          fi
+
+          "${run[@]}" ctest --test-dir build -C ${{ matrix.build_type }} --verbose --no-tests=error --timeout 300
 
   # the libraries as xmake clients build them, through xmake.lua
   xmake:

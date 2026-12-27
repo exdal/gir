@@ -9,10 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#endif
+
 #define ARRAY_LEN(a) ((u32)(sizeof(a) / sizeof((a)[0])))
 
 #define ELEMENTS 1000u
 #define SIZE     64u
+// what CTest takes for a skipped test, unless GIR_REQUIRE_WEBGPU_TESTS makes it a failed one
+#define SKIPPED 77
 
 static int webgpu_errors;
 // what is under test, named in WebGPU's messages
@@ -2282,11 +2288,376 @@ test_wrapped(const Env *env) {
     wgpuTextureRelease(texture);
 }
 
+// presenting
+
+#if defined(__linux__)
+
+// libX11 is loaded as the test runs, so building it takes no X11
+typedef struct Xlib Xlib;
+struct Xlib {
+    void *(*open_display)(const char *name);
+    int (*close_display)(void *display);
+    unsigned long (*root)(void *display);
+    unsigned long (*create)(
+        void *display, unsigned long parent, int x, int y, unsigned width, unsigned height,
+        unsigned border_width, unsigned long border, unsigned long background
+    );
+    int (*resize)(void *display, unsigned long window, unsigned width, unsigned height);
+    int (*destroy)(void *display, unsigned long window);
+    int (*sync)(void *display, int is_discarding);
+};
+
+static GIR_BOOL
+xlib_load(Xlib *x) {
+    void *library = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        return false;
+    }
+
+    const struct {
+        const char *name;
+        void *function;
+    } functions[] = {
+        {"XOpenDisplay", &x->open_display},
+        {"XCloseDisplay", &x->close_display},
+        {"XDefaultRootWindow", &x->root},
+        {"XCreateSimpleWindow", &x->create},
+        {"XResizeWindow", &x->resize},
+        {"XDestroyWindow", &x->destroy},
+        {"XSync", &x->sync},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(functions); i++) {
+        void *symbol = dlsym(library, functions[i].name);
+        if (!symbol) {
+            return false;
+        }
+
+        memcpy(functions[i].function, &symbol, sizeof(symbol));
+    }
+
+    return true;
+}
+
+// a window that is never shown, and the surface and swapchain on it
+typedef struct Screen Screen;
+struct Screen {
+    Xlib x;
+    void *display;
+    unsigned long window;
+    WGPUSurface surface;
+    WGPUTextureFormat surface_format;
+    GirFormat format;
+    GirExtent2D extent;
+    GirExternalSwapchain swapchain;
+    // what the last frame drew, as rows without padding
+    GirBuffer pixels;
+};
+
+static GIR_BOOL
+screen_pick_format(Screen *screen, const Env *env) {
+    WGPUSurfaceCapabilities capabilities = {0};
+    if (wgpuSurfaceGetCapabilities(screen->surface, env->adapter, &capabilities) !=
+        WGPUStatus_Success) {
+        return false;
+    }
+
+    // the colors drawn are the same in all of them, but for the order of the channels
+    const GirFormat formats[] = {
+        GIR_FORMAT_BGRA8_UNORM,
+        GIR_FORMAT_RGBA8_UNORM,
+        GIR_FORMAT_BGRA8_SRGB,
+        GIR_FORMAT_RGBA8_SRGB,
+    };
+    GIR_BOOL is_found = false;
+    for (u32 i = 0; i < ARRAY_LEN(formats) && !is_found; i++) {
+        for (usize j = 0; j < capabilities.formatCount && !is_found; j++) {
+            is_found = capabilities.formats[j] == gir_webgpu_format(formats[i]);
+            screen->format = formats[i];
+            screen->surface_format = capabilities.formats[j];
+        }
+    }
+
+    is_found = is_found && (capabilities.usages & WGPUTextureUsage_CopySrc) != 0;
+    wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+
+    return is_found;
+}
+
+// false without a window system, or when the adapter does not present to it
+static GIR_BOOL
+screen_open(Screen *screen, const Env *env) {
+    *screen = (Screen){0};
+    if (!xlib_load(&screen->x)) {
+        return false;
+    }
+
+    screen->display = screen->x.open_display(GIR_NULLPTR);
+    if (!screen->display) {
+        return false;
+    }
+
+    screen->window =
+        screen->x
+            .create(screen->display, screen->x.root(screen->display), 0, 0, SIZE, SIZE, 0, 0, 0);
+    screen->x.sync(screen->display, 0);
+    const WGPUSurfaceSourceXlibWindow source = {
+        .chain = {.sType = WGPUSType_SurfaceSourceXlibWindow},
+        .display = screen->display,
+        .window = screen->window,
+    };
+    const WGPUSurfaceDescriptor info = {.nextInChain = (WGPUChainedStruct *)&source.chain};
+    screen->surface = wgpuInstanceCreateSurface(env->instance, &info);
+
+    return screen->surface && screen_pick_format(screen, env);
+}
+
+static void
+screen_close(Screen *screen) {
+    if (screen->surface) {
+        wgpuSurfaceRelease(screen->surface);
+    }
+
+    if (screen->display) {
+        screen->x.destroy(screen->display, screen->window);
+        screen->x.close_display(screen->display);
+    }
+}
+
+static void
+screen_resize_window(const Screen *screen, u32 width, u32 height) {
+    screen->x.resize(screen->display, screen->window, width, height);
+    screen->x.sync(screen->display, 0);
+}
+
+static void
+screen_configure(Screen *screen, Rig *rig, u32 width, u32 height) {
+    screen->extent = (GirExtent2D){width, height};
+    const WGPUSurfaceConfiguration configuration = {
+        .device = rig->env->device,
+        .format = screen->surface_format,
+        .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc,
+        .width = width,
+        .height = height,
+        .alphaMode = WGPUCompositeAlphaMode_Auto,
+        .presentMode = WGPUPresentMode_Fifo,
+    };
+    wgpuSurfaceConfigure(screen->surface, &configuration);
+    const GirWebgpuSwapchainInfo info = {
+        .surface = screen->surface,
+        .format = screen->format,
+        .extent = screen->extent,
+        .usage = GIR_IMAGE_USAGE_COLOR_ATTACHMENT | GIR_IMAGE_USAGE_TRANSFER_SRC,
+    };
+    CHECK(gir_webgpu_import_swapchain(rig->webgpu, &info, &screen->swapchain) == GIR_SUCCESS);
+    screen->pixels = rig_buffer(
+        rig,
+        (u64)width * height * sizeof(u32),
+        GIR_BUFFER_USAGE_TRANSFER_DST,
+        GIR_MEMORY_LOCATION_GPU_TO_CPU
+    );
+}
+
+static void
+screen_release(Screen *screen, Rig *rig) {
+    gir_webgpu_release_swapchain(rig->webgpu, &screen->swapchain);
+    rig_free_buffer(rig, &screen->pixels);
+}
+
+enum FrameEnd {
+    FRAME_END_PRESENT,
+    // goes out, but shows nothing
+    FRAME_END_KEEP,
+    // draws what WebGPU lacks, so it never goes out
+    FRAME_END_FAIL,
+};
+typedef enum FrameEnd FrameEnd;
+
+// the left half is in color and the right half black
+static GirResult
+screen_frame(
+    const Screen *screen, Rig *rig, GirPipelineId pipeline, u32 color, FrameEnd end,
+    GirSyncPoint *point
+) {
+    GirModule *module = rig_begin(rig);
+    const GirValueId image = gir_acquire_next_image(
+        module,
+        &screen->swapchain,
+        screen->format,
+        GIR_SAMPLES_1,
+        &screen->extent
+    );
+    gir_clear(module, image, &(GirClearValue){.color_f32 = {0.0f, 0.0f, 0.0f, 1.0f}});
+    begin_color(module, image);
+    gir_bind_graphics_pipeline(module, pipeline);
+    if (end == FRAME_END_FAIL) {
+        gir_set_primitive_topology(module, GIR_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
+    }
+
+    draw_rect(module, rect(-1.0f, -1.0f, 0.0f, 1.0f, color, 0.0f));
+    gir_end_rendering(module);
+    gir_copy_image_to_buffer(
+        module,
+        image,
+        gir_import_buffer(module, &screen->pixels, GIR_ACCESS_NONE)
+    );
+    if (end != FRAME_END_KEEP) {
+        gir_present(module, image);
+    }
+
+    return gir_submit(rig->context, point);
+}
+
+static u32
+screen_color(const Screen *screen, u32 color) {
+    const GIR_BOOL is_bgra =
+        screen->format == GIR_FORMAT_BGRA8_UNORM || screen->format == GIR_FORMAT_BGRA8_SRGB;
+
+    return is_bgra ? (color & 0xFF00FF00u) | (color & 0xFF) << 16 | ((color >> 16) & 0xFF) : color;
+}
+
+// a surface may turn suboptimal at any time, and its frames still count
+static void
+screen_run(const Screen *screen, Rig *rig, GirPipelineId pipeline, u32 color, FrameEnd end) {
+    GirSyncPoint point;
+    const GirResult result = screen_frame(screen, rig, pipeline, color, end, &point);
+    CHECK(result == GIR_SUCCESS || result == GIR_SUBOPTIMAL);
+    CHECK(point.value != 0);
+    CHECK(gir_wait(&rig->driver, point, GIR_WAIT_FOREVER) == GIR_SUCCESS);
+
+    const u32 *pixels = screen->pixels.mapped;
+    const u32 width = screen->extent.width;
+    u32 wrong = 0;
+    for (u32 i = 0; i < width * screen->extent.height; i++) {
+        wrong += pixels[i] != screen_color(screen, i % width < width / 2 ? color : BLACK);
+    }
+
+    CHECK(wrong == 0);
+}
+
+// more than a surface has textures, so one that is lost for good stops the test
+#define SCREEN_FRAMES 8u
+
+// a frame that shows nothing leaves its texture to the next one
+static void
+test_unpresented(const Screen *screen, Rig *rig, GirPipelineId pipeline) {
+    for (u32 i = 0; i < SCREEN_FRAMES; i++) {
+        screen_run(screen, rig, pipeline, GREEN, FRAME_END_KEEP);
+    }
+
+    screen_run(screen, rig, pipeline, RED, FRAME_END_PRESENT);
+    for (u32 i = 0; i < SCREEN_FRAMES; i++) {
+        GirSyncPoint point;
+        const GirResult result = screen_frame(screen, rig, pipeline, GREEN, FRAME_END_FAIL, &point);
+        CHECK(result == GIR_ERROR_UNSUPPORTED && point.value == 0);
+    }
+
+    screen_run(screen, rig, pipeline, BLUE, FRAME_END_PRESENT);
+    const GirDriver *driver = &rig->driver;
+    for (u32 i = 0; i < SCREEN_FRAMES; i++) {
+        GirDriverFrame *frame;
+        CHECK(driver->begin_frame(driver->user, GIR_NULLPTR, &frame) == GIR_SUCCESS);
+        u32 index = ~0u;
+        GirImage image;
+        CHECK(
+            driver->swapchain_image(frame, &screen->swapchain, 0, &image) ==
+            GIR_ERROR_INVALID_PROGRAM
+        );
+        CHECK(driver->acquire_next_image(frame, &screen->swapchain, &index) == GIR_SUCCESS);
+        CHECK(index == 0);
+        CHECK(driver->swapchain_image(frame, &screen->swapchain, 0, &image) == GIR_SUCCESS);
+        CHECK(image.extent.width == screen->extent.width);
+        CHECK(image.extent.height == screen->extent.height);
+        // a surface has one texture at a time
+        CHECK(
+            driver->acquire_next_image(frame, &screen->swapchain, &index) == GIR_ERROR_UNSUPPORTED
+        );
+        driver->abort_frame(frame);
+    }
+}
+
+static void
+test_presenting(const Env *env) {
+    Screen screen;
+    if (!screen_open(&screen, env)) {
+        printf("SKIP: no window that the adapter presents to\n");
+        screen_close(&screen);
+
+        return;
+    }
+
+    Rig rig;
+    if (!rig_init(&rig, env, "presenting")) {
+        screen_close(&screen);
+
+        return;
+    }
+
+    GirExternalSwapchain rejected;
+    const GirWebgpuSwapchainInfo no_surface = {.format = screen.format, .extent = {SIZE, SIZE}};
+    const GirWebgpuSwapchainInfo no_format = {
+        .surface = screen.surface,
+        .format = GIR_FORMAT_RGB32_FLOAT,
+        .extent = {SIZE, SIZE},
+    };
+    CHECK(gir_webgpu_import_swapchain(rig.webgpu, &no_surface, &rejected) == GIR_ERROR_DRIVER);
+    CHECK(gir_webgpu_import_swapchain(rig.webgpu, &no_format, &rejected) == GIR_ERROR_DRIVER);
+
+    const GirPipelineId pipeline = make_rect(&rig);
+    const u32 colors[] = {RED, GREEN, BLUE};
+    screen_configure(&screen, &rig, SIZE, SIZE);
+    for (u32 i = 0; i < SCREEN_FRAMES; i++) {
+        screen_run(&screen, &rig, pipeline, colors[i % 3], FRAME_END_PRESENT);
+    }
+
+    // the swapchain's image changes from frame to frame, and the plan does not
+    CHECK(gir_context_stats(rig.context).misses == 1);
+    test_unpresented(&screen, &rig, pipeline);
+
+    // the last frame kept its texture, which has to be gone before the surface is configured again
+    screen_resize_window(&screen, 96, 80);
+    screen_release(&screen, &rig);
+    screen_configure(&screen, &rig, 96, 80);
+    for (u32 i = 0; i < SCREEN_FRAMES; i++) {
+        screen_run(&screen, &rig, pipeline, colors[i % 3], FRAME_END_PRESENT);
+    }
+
+    // a window of another size than its surface shows up in what a frame returns
+    screen_resize_window(&screen, 48, 32);
+    GirResult result = GIR_SUCCESS;
+    for (u32 i = 0; i < SCREEN_FRAMES && result == GIR_SUCCESS; i++) {
+        GirSyncPoint point;
+        result = screen_frame(&screen, &rig, pipeline, GREEN, FRAME_END_PRESENT, &point);
+        CHECK((point.value != 0) == (result == GIR_SUCCESS || result == GIR_SUBOPTIMAL));
+    }
+
+    CHECK(result == GIR_ERROR_OUT_OF_DATE || result == GIR_SUBOPTIMAL);
+    screen_release(&screen, &rig);
+    screen_configure(&screen, &rig, 48, 32);
+    screen_run(&screen, &rig, pipeline, BLUE, FRAME_END_PRESENT);
+
+    screen_release(&screen, &rig);
+    wgpuSurfaceUnconfigure(screen.surface);
+    free_pipeline(&rig, pipeline);
+    rig_free(&rig);
+    screen_close(&screen);
+}
+
+#else
+
+static void
+test_presenting(const Env *env) {
+    (void)env;
+    printf("SKIP: no window system support in this test\n");
+}
+
+#endif
+
 int
 main(void) {
     test_parser();
     Env env;
-    if (!env_init(&env)) {
+    const GIR_BOOL has_device = env_init(&env);
+    if (!has_device) {
         printf("SKIP: no usable WebGPU adapter or device\n");
     } else {
         test_registry(&env);
@@ -2324,6 +2695,7 @@ main(void) {
         test_odd_copies(&env);
         test_unsupported(&env);
         test_wrapped(&env);
+        test_presenting(&env);
     }
 
     env_free(&env);
@@ -2331,5 +2703,9 @@ main(void) {
         fprintf(stderr, "%d WebGPU errors\n", webgpu_errors);
     }
 
-    return gir_test_failed ? 1 : 0;
+    if (gir_test_failed) {
+        return 1;
+    }
+
+    return has_device ? 0 : SKIPPED;
 }

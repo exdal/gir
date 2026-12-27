@@ -6,6 +6,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 # CI turns this on, so a machine without Vulkan or a device fails instead of skipping test_vulkan
 option(GIR_REQUIRE_VULKAN_TESTS "Fail when test_vulkan cannot build or finds no device" OFF)
+option(GIR_REQUIRE_WEBGPU_TESTS "Fail when test_webgpu cannot build, finds no device or has no window to present to" OFF)
 # the header-only C++23 API in bindings/cpp, off leaves a C-only build
 option(GIR_BUILD_CPP "Add the gir_cpp target and its tests, which need a C++23 compiler" ON)
 option(GIR_BUILD_EXAMPLES "Build the examples in examples/, which fetch GLFW" OFF)
@@ -219,10 +220,19 @@ find_library(GIR_WGPU_NATIVE_LIBRARY wgpu_native)
 if(GIR_WGPU_NATIVE_LIBRARY)
     add_executable(test_webgpu tests/test_webgpu.c)
     target_include_directories(test_webgpu PRIVATE src)
-    target_link_libraries(test_webgpu PRIVATE gir_webgpu gir ${GIR_WGPU_NATIVE_LIBRARY})
+    # libX11 is loaded as the test runs
+    target_link_libraries(test_webgpu PRIVATE gir_webgpu gir ${GIR_WGPU_NATIVE_LIBRARY} ${CMAKE_DL_LIBS})
     target_compile_options(test_webgpu PRIVATE ${GIR_TEST_WARNINGS})
     add_test(NAME test_webgpu COMMAND test_webgpu)
     set_tests_properties(test_webgpu PROPERTIES TIMEOUT 120)
+    if(GIR_REQUIRE_WEBGPU_TESTS)
+        set_tests_properties(test_webgpu PROPERTIES FAIL_REGULAR_EXPRESSION "SKIP:")
+    else()
+        # without a device CTest reports it as skipped, not as passed
+        set_tests_properties(test_webgpu PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+elseif(GIR_REQUIRE_WEBGPU_TESTS)
+    message(FATAL_ERROR "wgpu-native not found, and GIR_REQUIRE_WEBGPU_TESTS is on")
 else()
     message(STATUS "wgpu-native not found, skipping test_webgpu")
 endif()
